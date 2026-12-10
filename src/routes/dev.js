@@ -1,0 +1,84 @@
+// DEVELOPMENT ONLY. Stand-ins for the admin panel and the payment webhook so the apps can be
+// tested end to end. Mounted only when NODE_ENV != production and ENABLE_DEV_ROUTES=true,
+// and every request needs header  x-dev-key: <DEV_ROUTES_KEY>.
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { db } from '../db/knex.js';
+import { env } from '../config/env.js';
+import { AppError, validation, notFound } from '../lib/errors.js';
+import { z, parse } from '../lib/validate.js';
+import { parseId } from '../lib/ids.js';
+import { account } from '../services/serializers.js';
+import { reviewHost } from '../services/hosts.js';
+import { markOrderPaid, markOrderFailed } from '../services/payments.js';
+import { setRoomPaid } from '../services/rooms.js';
+import { settlePayout } from '../services/earnings.js';
+import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
+
+const router = Router();
+
+router.use((req, res, next) => {
+  const given = Buffer.from(String(req.get('x-dev-key') ?? ''));
+  const expected = Buffer.from(env.devRoutesKey);
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+    throw new AppError(401, 'UNAUTHORIZED', 'Missing or wrong x-dev-key');
+  }
+  next();
+});
+
+function idOf(prefix, value) {
+  const id = parseId(prefix, value);
+  if (!id) throw notFound();
+  return id;
+}
+
+router.post('/hosts/:id/approve', async (req, res) => res.json(await reviewHost(idOf('usr', req.params.id), 'approved')));
+router.post('/hosts/:id/reject', async (req, res) =>
+  res.json(await reviewHost(idOf('usr', req.params.id), 'rejected', req.body?.reason ?? null)),
+);
+
+router.post('/payments/orders/:id/mark-paid', async (req, res) => res.json(await markOrderPaid(idOf('ord', req.params.id))));
+router.post('/payments/orders/:id/mark-failed', async (req, res) =>
+  res.json(await markOrderFailed(idOf('ord', req.params.id))),
+);
+
+router.post('/rooms/:id/paid', async (req, res) => {
+  const { isPaid } = parse(z.object({ isPaid: z.boolean('isPaid must be true or false') }), req.body);
+  res.json(await setRoomPaid(idOf('room', req.params.id), isPaid));
+});
+
+router.post('/payouts/:id/paid', async (req, res) => res.json(await settlePayout(idOf('pay', req.params.id), 'paid')));
+router.post('/payouts/:id/reject', async (req, res) =>
+  res.json(await settlePayout(idOf('pay', req.params.id), 'rejected', req.body?.reason ?? null)),
+);
+
+router.post('/users/:id/status', async (req, res) => {
+  const { status } = parse(z.object({ status: z.enum(['active', 'suspended', 'blocked'], 'Invalid status') }), req.body);
+  const id = idOf('usr', req.params.id);
+  const updated = await db('users').where({ id }).update({ status, updated_at: new Date() });
+  if (!updated) throw notFound('User not found');
+  res.json(account(await db('users').where({ id }).first()));
+});
+
+const settingsSchema = z
+  .object({
+    voiceCoinsPerMinute: z.number().int().positive(),
+    videoCoinsPerMinute: z.number().int().positive(),
+    hostSharePercent: z.number().int().min(0).max(100),
+    vipName: z.string().trim().min(1).max(30),
+    vipPriceInr: z.number().int().positive(),
+    vipValidityDays: z.number().int().positive(),
+    vipBenefits: z.array(z.string().min(1)).min(1),
+    roomEntryFeeCoins: z.number().int().positive().nullable(),
+  })
+  .partial()
+  .strict();
+
+router.patch('/config', async (req, res) => {
+  const patch = parse(settingsSchema, req.body);
+  if (!Object.keys(patch).length) throw validation('Send at least one setting');
+  await updateSettings(patch);
+  res.json(publicConfig(await getSettings()));
+});
+
+export default router;

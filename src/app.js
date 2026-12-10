@@ -1,0 +1,29 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import morgan from 'morgan';
+import { env } from './config/env.js';
+import { apiRouter } from './routes/index.js';
+import { notFoundHandler, errorHandler } from './middleware/errors.js';
+
+export function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  if (env.trustProxy) app.set('trust proxy', env.trustProxy);
+
+  // Images and voice notes are loaded cross-origin by the admin panel.
+  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.use(cors({ origin: env.corsOrigins.length ? env.corsOrigins : !env.isProd }));
+  app.use(morgan(env.isProd ? 'combined' : 'dev'));
+  app.use(express.json({ limit: '100kb' }));
+
+  // Avatars and voice notes. KYC documents live in storage/private and are never served.
+  app.use('/uploads', express.static(env.uploadsDir, { index: false, dotfiles: 'deny', maxAge: '7d' }));
+
+  app.get('/health', (req, res) => res.json({ ok: true }));
+  app.use('/v1', apiRouter());
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}

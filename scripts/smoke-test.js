@@ -1,0 +1,446 @@
+// End-to-end check of the whole API against a running dev server.
+// Start the server with short timers first, e.g. (PowerShell):
+//   $env:BILLING_INTERVAL_SECONDS=3; $env:RING_TIMEOUT_SECONDS=4; npm start
+// then: npm run smoke
+// Creates throwaway accounts in the dev database. Never run against production.
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { io } from 'socket.io-client';
+
+dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.env'), quiet: true });
+
+const BASE = process.env.SMOKE_BASE_URL ?? `http://localhost:${process.env.PORT ?? 3112}`;
+const DEV_KEY = process.env.DEV_ROUTES_KEY;
+const OTP = process.env.OTP_DEV_CODE;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let passed = 0;
+const failures = [];
+let originalConfig = null;
+function check(name, cond, detail) {
+  if (cond) {
+    passed++;
+    console.log(`  ok   ${name}`);
+  } else {
+    failures.push(name);
+    console.log(`  FAIL ${name}${detail !== undefined ? ` -> ${JSON.stringify(detail).slice(0, 400)}` : ''}`);
+  }
+}
+const section = (s) => console.log(`\n# ${s}`);
+
+async function api(method, p, { token, body, form, dev } = {}) {
+  const headers = {};
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (dev) headers['x-dev-key'] = DEV_KEY;
+  let payload;
+  if (form) payload = form;
+  else if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+  const res = await fetch(`${BASE}/v1${p}`, { method, headers, body: payload });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = text;
+  }
+  return { status: res.status, body: json };
+}
+const code = (r) => r.body?.error?.code;
+const randPhone = () => `9${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`;
+
+async function login(phone = randPhone()) {
+  const p = { countryIso: 'IN', dialCode: '91', phone };
+  const s = await api('POST', '/auth/otp/send', { body: p });
+  if (s.status !== 200) throw new Error(`otp send failed ${JSON.stringify(s.body)}`);
+  const v = await api('POST', '/auth/otp/verify', { body: { ...p, code: OTP } });
+  if (v.status !== 200) throw new Error(`otp verify failed ${JSON.stringify(v.body)}`);
+  return { token: v.body.accessToken, refresh: v.body.refreshToken, id: v.body.account.id, phone };
+}
+
+function connect(token) {
+  const events = [];
+  const socket = io(BASE, { auth: { token }, transports: ['websocket'], reconnection: false });
+  socket.onAny((event, payload) => events.push({ event, payload }));
+  const ready = new Promise((resolve, reject) => {
+    socket.on('connect', resolve);
+    socket.on('connect_error', reject);
+  });
+  async function waitFor(event, pred = () => true, ms = 4000) {
+    const start = Date.now();
+    while (Date.now() - start < ms) {
+      const hit = events.find((e) => e.event === event && pred(e.payload));
+      if (hit) return hit.payload;
+      await sleep(50);
+    }
+    return null;
+  }
+  return { socket, events, ready, waitFor };
+}
+
+function adtsAudio(seconds) {
+  const frames = Math.round((seconds * 44100) / 1024);
+  const len = 17;
+  const out = [];
+  for (let i = 0; i < frames; i++) {
+    out.push(
+      Buffer.from([0xff, 0xf1, 0x50, (1 << 6) | ((len >> 11) & 3), (len >> 3) & 0xff, ((len & 7) << 5) | 0x1f, 0xfc]),
+      Buffer.alloc(10),
+    );
+  }
+  return Buffer.concat(out);
+}
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+const fileForm = (fields, files) => {
+  const f = new FormData();
+  for (const [k, v] of Object.entries(fields)) f.append(k, String(v));
+  for (const [k, [buf, name, type]] of Object.entries(files)) f.append(k, new Blob([buf], { type }), name);
+  return f;
+};
+
+async function waitUntil(fn, ms = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < ms) {
+    const v = await fn();
+    if (v) return v;
+    await sleep(300);
+  }
+  return null;
+}
+
+async function main() {
+  if (!OTP || !DEV_KEY) throw new Error('Smoke test needs OTP_DEV_CODE and DEV_ROUTES_KEY in .env');
+
+  section('Public');
+  check('GET /health', (await api('GET', '/health')).status === 200);
+  const cfg = await api('GET', '/config');
+  originalConfig = cfg.body;
+  check('GET /config', cfg.status === 200 && cfg.body.hostSharePercent + cfg.body.platformSharePercent === 100, cfg.body);
+
+  section('Auth validation');
+  const bad = async (body) => code(await api('POST', '/auth/otp/send', { body }));
+  check('phone starting with 5 rejected', (await bad({ countryIso: 'IN', dialCode: '91', phone: '5876543210' })) === 'VALIDATION');
+  check('dialCode mismatch rejected', (await bad({ countryIso: 'IN', dialCode: '1', phone: '9876543210' })) === 'VALIDATION');
+  check('fake country rejected', (await bad({ countryIso: 'XX', dialCode: '91', phone: '9876543210' })) === 'VALIDATION');
+  check('leading 0 rejected', (await bad({ countryIso: 'GB', dialCode: '44', phone: '07911123456' })) === 'VALIDATION');
+  check('US number accepted', (await api('POST', '/auth/otp/send', { body: { countryIso: 'US', dialCode: '1', phone: '2025550143' } })).status === 200);
+  const wrongPhone = randPhone();
+  await api('POST', '/auth/otp/send', { body: { countryIso: 'IN', dialCode: '91', phone: wrongPhone } });
+  const wrong = await api('POST', '/auth/otp/verify', { body: { countryIso: 'IN', dialCode: '91', phone: wrongPhone, code: OTP === '000000' ? '111111' : '000000' } });
+  check('wrong code -> OTP_INVALID', code(wrong) === 'OTP_INVALID', wrong.body);
+  check('no token -> 401', (await api('GET', '/me')).status === 401);
+
+  section('Accounts');
+  const A = await login();
+  const H = await login();
+  const C = await login();
+  const me = await api('GET', '/me', { token: A.token });
+  check('GET /me', me.status === 200 && me.body.coinBalance === 0 && me.body.hostVerification === 'none', me.body);
+  check('relogin same phone = same account', (await login(A.phone)).id === A.id);
+  check('call before name/age -> AGE_NOT_CONFIRMED', code(await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } })) === 'AGE_NOT_CONFIRMED');
+  for (const [u, name] of [[A, 'Asha'], [H, 'Maya'], [C, 'Ria']]) {
+    await api('PATCH', '/me', { token: u.token, body: { displayName: name, bio: 'Hello' } });
+    await api('POST', '/me/age-confirmation', { token: u.token, body: { confirmed: true } });
+  }
+  check('blank displayName rejected', code(await api('PATCH', '/me', { token: A.token, body: { displayName: '   ' } })) === 'VALIDATION');
+  check('age confirmed=false rejected', code(await api('POST', '/me/age-confirmation', { token: A.token, body: { confirmed: false } })) === 'VALIDATION');
+  const av = await api('POST', '/me/avatar', { token: A.token, form: fileForm({}, { file: [PNG, 'a.png', 'image/png'] }) });
+  check('avatar upload', av.status === 200 && av.body.avatarUrl.includes('/uploads/avatars/'), av.body);
+  const avFile = await fetch(av.body.avatarUrl);
+  check('avatar is served', avFile.status === 200);
+  check('avatar must be an image', code(await api('POST', '/me/avatar', { token: A.token, form: fileForm({}, { file: [PDF, 'a.png', 'image/png'] }) })) === 'VALIDATION');
+  check('device token', (await api('PUT', '/me/device', { token: A.token, body: { token: `fcm-${A.id}`, platform: 'android' } })).body?.ok === true);
+
+  section('Host verification');
+  check('not approved -> availability 403', code(await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } })) === 'HOST_NOT_APPROVED');
+  check('apply under 18 rejected', code(await api('POST', '/host/verification', { token: H.token, form: fileForm({ age: 17, fullName: 'Maya R' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }) })) === 'VALIDATION');
+  const apply = await api('POST', '/host/verification', { token: H.token, form: fileForm({ age: 24, fullName: 'Maya Rao' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }) });
+  check('apply as host -> pending', apply.status === 200 && apply.body.status === 'pending', apply.body);
+  check('apply again while pending -> 403', code(await api('POST', '/host/verification', { token: H.token, form: fileForm({ age: 24, fullName: 'Maya' }, { identity: [PNG, 'i.png', 'image/png'], ageProof: [PNG, 'p.png', 'image/png'] }) })) === 'FORBIDDEN');
+  check('verification status', (await api('GET', '/host/verification', { token: H.token })).body.status === 'pending');
+  check('dev route needs key', (await api('POST', `/dev/hosts/${H.id}/approve`)).status === 401);
+  check('dev approve', (await api('POST', `/dev/hosts/${H.id}/approve`, { dev: true })).body.status === 'approved');
+  const online = await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } });
+  check('host goes online', online.body.availability === 'online', online.body);
+  check('app cannot send busy', code(await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'busy' } })) === 'VALIDATION');
+
+  section('Host list');
+  const hosts = await api('GET', '/hosts?availability=online&limit=50', { token: A.token });
+  const listed = hosts.body.items?.find((h) => h.id === H.id);
+  check('host list has the new host', !!listed && listed.isHost === true && !('phone' in listed), hosts.body);
+  check('host detail', (await api('GET', `/hosts/${H.id}`, { token: A.token })).body.displayName === 'Maya');
+  check('non-host detail -> 404', (await api('GET', `/hosts/${C.id}`, { token: A.token })).status === 404);
+  check('bad limit -> 400', (await api('GET', '/hosts?limit=500', { token: A.token })).status === 400);
+
+  section('Coins');
+  check('call with 0 coins -> 402', code(await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } })) === 'INSUFFICIENT_COINS');
+  const pkgs = await api('GET', '/coin-packages', { token: A.token });
+  check('coin packages', pkgs.body.items?.length > 0, pkgs.body);
+  const pkg = pkgs.body.items.find((p) => p.coins === 100) ?? pkgs.body.items[0];
+  const buy = async (u) => {
+    const o = await api('POST', '/payments/orders', { token: u.token, body: { purpose: 'coins', packageId: pkg.id } });
+    await api('POST', `/dev/payments/orders/${o.body.id}/mark-paid`, { dev: true });
+    return o;
+  };
+  const order = await api('POST', '/payments/orders', { token: A.token, body: { purpose: 'coins', packageId: pkg.id } });
+  check('order pending', order.body.status === 'pending' && order.body.provider === 'pending', order.body);
+  const w0 = await api('GET', '/wallet', { token: A.token });
+  check('pending purchase in wallet, balance unchanged', w0.body.coinBalance === 0 && w0.body.items[0]?.status === 'pending', w0.body);
+  await api('POST', `/dev/payments/orders/${order.body.id}/mark-paid`, { dev: true });
+  await api('POST', `/dev/payments/orders/${order.body.id}/mark-paid`, { dev: true }); // idempotent
+  check('order paid', (await api('GET', `/payments/orders/${order.body.id}`, { token: A.token })).body.status === 'paid');
+  const w1 = await api('GET', '/wallet', { token: A.token });
+  check('coins credited once', w1.body.coinBalance === pkg.coins && w1.body.items[0]?.status === 'success', w1.body);
+  check('other user cannot read order', (await api('GET', `/payments/orders/${order.body.id}`, { token: C.token })).status === 404);
+
+  section('Sockets');
+  const sA = connect(A.token);
+  const sH = connect(H.token);
+  await Promise.all([sA.ready, sH.ready]);
+  check('sockets connected', sA.socket.connected && sH.socket.connected);
+  const badSock = connect('nope');
+  check('socket rejects bad token', await badSock.ready.then(() => false, () => true));
+  badSock.socket.close();
+
+  section('Call: accept, per-minute billing, hangup');
+  const call = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } });
+  check('start call -> ringing, no charge', call.body.status === 'ringing' && call.body.coinsCharged === 0 && call.body.ratePerMinute === cfg.body.voiceCoinsPerMinute, call.body);
+  check('host got call.incoming', !!(await sH.waitFor('call.incoming', (p) => p.id === call.body.id)));
+  check('host is busy while ringing', (await api('GET', `/hosts/${H.id}`, { token: C.token })).body.availability === 'busy');
+  check('second caller -> HOST_UNAVAILABLE', code(await api('POST', '/calls', { token: C.token, body: { calleeId: H.id, type: 'voice' } })) === 'HOST_UNAVAILABLE');
+  check('caller cannot accept', (await api('POST', `/calls/${call.body.id}/accept`, { token: A.token })).status === 403);
+  check('rtc before active -> 409', (await api('POST', `/calls/${call.body.id}/rtc`, { token: A.token })).status === 409);
+  const acc = await api('POST', `/calls/${call.body.id}/accept`, { token: H.token });
+  const rate = cfg.body.voiceCoinsPerMinute;
+  check('accept -> active, minute 1 charged', acc.body.status === 'active' && acc.body.coinsCharged === rate, acc.body);
+  check('caller got call.accepted', !!(await sA.waitFor('call.accepted', (p) => p.id === call.body.id)));
+  const rtc = await api('POST', `/calls/${call.body.id}/rtc`, { token: A.token });
+  check('rtc token shape', rtc.body.provider === 'pending' && rtc.body.channel === call.body.id, rtc.body);
+  const twoMin = await waitUntil(async () => {
+    const c = await api('GET', `/calls/${call.body.id}`, { token: A.token });
+    return c.body.coinsCharged >= rate * 2 ? c.body : null;
+  });
+  check('server charged minute 2 on its own', !!twoMin, twoMin);
+  const end = await api('POST', `/calls/${call.body.id}/end`, { token: A.token });
+  check('end -> ended/hangup', end.body.status === 'ended' && end.body.endReason === 'hangup', end.body);
+  check('host got call.ended', !!(await sH.waitFor('call.ended', (p) => p.id === call.body.id)));
+  const charged = end.body.coinsCharged;
+  const wA = await api('GET', '/wallet', { token: A.token });
+  check('wallet = paid - charged', wA.body.coinBalance === pkg.coins - charged, { balance: wA.body.coinBalance, charged });
+  check('one wallet row for the call', wA.body.items.filter((i) => i.type === 'call_charge').length === 1 && wA.body.items[0].coins === charged, wA.body.items);
+  const hist = await api('GET', '/calls', { token: A.token });
+  check('call history', hist.body.items[0]?.id === call.body.id && hist.body.items[0].durationSeconds >= 0, hist.body.items[0]);
+  const perMin = Math.round((rate * cfg.body.hostSharePercent) / 100);
+  const hostView = await api('GET', `/calls/${call.body.id}`, { token: H.token });
+  check('host earnings on call = minutes x share', hostView.body.hostEarnings === perMin * (charged / rate), hostView.body);
+  check('host back online after call', (await api('GET', `/hosts/${H.id}`, { token: C.token })).body.availability === 'online');
+
+  section('Call: reject, cancel, missed');
+  const c2 = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'video' } });
+  const rej = await api('POST', `/calls/${c2.body.id}/reject`, { token: H.token });
+  check('reject', rej.body.status === 'rejected' && rej.body.coinsCharged === 0, rej.body);
+  check('caller got call.rejected', !!(await sA.waitFor('call.rejected', (p) => p.id === c2.body.id)));
+  const c3 = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } });
+  const can = await api('POST', `/calls/${c3.body.id}/cancel`, { token: A.token });
+  check('cancel', can.body.status === 'cancelled' && can.body.endReason === 'cancelled', can.body);
+  check('cancel again -> 409', (await api('POST', `/calls/${c3.body.id}/cancel`, { token: A.token })).status === 409);
+  const c4 = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } });
+  const missed = await waitUntil(async () => {
+    const c = await api('GET', `/calls/${c4.body.id}`, { token: A.token });
+    return c.body.status === 'missed' ? c.body : null;
+  }, 40000);
+  check('unanswered call -> missed', !!missed && missed.coinsCharged === 0, missed);
+
+  section('Call: low balance auto-end');
+  await buy(C);
+  await api('PATCH', '/dev/config', { dev: true, body: { voiceCoinsPerMinute: 40 } });
+  const sC = connect(C.token);
+  await sC.ready;
+  const c5 = await api('POST', '/calls', { token: C.token, body: { calleeId: H.id, type: 'voice' } });
+  await api('POST', `/calls/${c5.body.id}/accept`, { token: H.token });
+  check('call.low_balance sent', !!(await sC.waitFor('call.low_balance', (p) => p.callId === c5.body.id, 10000)));
+  const autoEnd = await sC.waitFor('call.ended', (p) => p.id === c5.body.id, 15000);
+  check('call ended with insufficient_coins', autoEnd?.endReason === 'insufficient_coins' && autoEnd.coinsCharged === 80, autoEnd);
+  await api('PATCH', '/dev/config', { dev: true, body: { voiceCoinsPerMinute: cfg.body.voiceCoinsPerMinute } });
+  check('no partial minute (balance 20 left)', (await api('GET', '/me', { token: C.token })).body.coinBalance === pkg.coins - 80);
+
+  section('Chat');
+  const conv = await api('POST', '/conversations', { token: A.token, body: { userId: H.id } });
+  check('open conversation', conv.status === 200 && conv.body.peer?.id === H.id, conv.body);
+  check('same conversation again', (await api('POST', '/conversations', { token: A.token, body: { userId: H.id } })).body.id === conv.body.id);
+  check('chat with self rejected', code(await api('POST', '/conversations', { token: A.token, body: { userId: A.id } })) === 'VALIDATION');
+  const msg = await api('POST', `/conversations/${conv.body.id}/messages`, { token: A.token, body: { type: 'text', text: 'Hey' } });
+  check('send text', msg.body.type === 'text' && msg.body.text === 'Hey', msg.body);
+  check('host got chat.message', !!(await sH.waitFor('chat.message', (p) => p.message.id === msg.body.id)));
+  check('empty text rejected', code(await api('POST', `/conversations/${conv.body.id}/messages`, { token: A.token, body: { type: 'text', text: '  ' } })) === 'VALIDATION');
+  const hConvs = await api('GET', '/conversations', { token: H.token });
+  check('unread count 1', hConvs.body.items.find((c) => c.id === conv.body.id)?.unreadCount === 1, hConvs.body);
+  const voice = await api('POST', `/conversations/${conv.body.id}/voice-notes`, { token: H.token, form: fileForm({}, { file: [adtsAudio(3), 'v.aac', 'audio/aac'] }) });
+  check('voice note', voice.body.type === 'voice' && voice.body.durationSeconds === 3 && voice.body.voiceUrl, voice.body);
+  check('voice > 60s rejected', code(await api('POST', `/conversations/${conv.body.id}/voice-notes`, { token: H.token, form: fileForm({}, { file: [adtsAudio(75), 'v.aac', 'audio/aac'] }) })) === 'VALIDATION');
+  check('image as voice rejected', code(await api('POST', `/conversations/${conv.body.id}/voice-notes`, { token: H.token, form: fileForm({}, { file: [PNG, 'v.m4a', 'audio/mp4'] }) })) === 'VALIDATION');
+  await api('POST', `/conversations/${conv.body.id}/read`, { token: H.token });
+  const hConvs2 = await api('GET', '/conversations', { token: H.token });
+  check('read clears unread', hConvs2.body.items.find((c) => c.id === conv.body.id)?.unreadCount === 0);
+  const aConvs = await api('GET', '/conversations', { token: A.token });
+  check('voice preview text', aConvs.body.items.find((c) => c.id === conv.body.id)?.lastMessage?.preview === 'Voice note', aConvs.body.items[0]);
+  const msgs = await api('GET', `/conversations/${conv.body.id}/messages?limit=1`, { token: A.token });
+  check('messages paginate', msgs.body.items.length === 1 && msgs.body.nextCursor, msgs.body);
+  const msgs2 = await api('GET', `/conversations/${conv.body.id}/messages?limit=1&cursor=${msgs.body.nextCursor}`, { token: A.token });
+  check('messages page 2', msgs2.body.items[0]?.id === msg.body.id, msgs2.body);
+  check('outsider cannot read', code(await api('GET', `/conversations/${conv.body.id}/messages`, { token: C.token })) === 'FORBIDDEN');
+
+  section('Block');
+  await api('POST', `/users/${H.id}/block`, { token: A.token });
+  check('blocked: send -> USER_BLOCKED', code(await api('POST', `/conversations/${conv.body.id}/messages`, { token: H.token, body: { type: 'text', text: 'hi' } })) === 'USER_BLOCKED');
+  check('blocked: call -> USER_BLOCKED', code(await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } })) === 'USER_BLOCKED');
+  check('blocked: thread hidden', !(await api('GET', '/conversations', { token: H.token })).body.items.some((c) => c.id === conv.body.id));
+  check('blocked: host not listed', !(await api('GET', '/hosts?limit=50', { token: A.token })).body.items.some((h) => h.id === H.id));
+  check('block self rejected', code(await api('POST', `/users/${A.id}/block`, { token: A.token })) === 'VALIDATION');
+  await api('DELETE', `/users/${H.id}/block`, { token: A.token });
+  check('unblock restores thread', (await api('GET', '/conversations', { token: H.token })).body.items.some((c) => c.id === conv.body.id));
+
+  section('Rooms and gifts');
+  check('non-host cannot create room', code(await api('POST', '/rooms', { token: A.token, body: { name: 'x' } })) === 'HOST_NOT_APPROVED');
+  const room = await api('POST', '/rooms', { token: H.token, body: { name: 'Night talk' } });
+  check('create room', room.body.status === 'live' && room.body.entryFee === 0 && room.body.listenerCount === 0, room.body);
+  check('second live room -> 409', code(await api('POST', '/rooms', { token: H.token, body: { name: 'Two' } })) === 'ALREADY_IN_CALL');
+  check('host busy during room', (await api('GET', `/hosts/${H.id}`, { token: A.token })).body.availability === 'busy');
+  check('room listed', (await api('GET', '/rooms', { token: A.token })).body.items.some((r) => r.id === room.body.id));
+  const join = await api('POST', `/rooms/${room.body.id}/join`, { token: A.token });
+  check('join free room', join.body.listenerCount === 1 && join.body.listeners[0]?.id === A.id, join.body);
+  check('host got room.listener_joined', !!(await sH.waitFor('room.listener_joined', (p) => p.roomId === room.body.id)));
+  const balBefore = (await api('GET', '/me', { token: A.token })).body.coinBalance;
+  await api('POST', `/rooms/${room.body.id}/join`, { token: A.token });
+  check('join twice does not charge or duplicate', (await api('GET', `/rooms/${room.body.id}`, { token: A.token })).body.listenerCount === 1 && (await api('GET', '/me', { token: A.token })).body.coinBalance === balBefore);
+  check('cannot make room paid before fee is set', (await api('POST', `/dev/rooms/${room.body.id}/paid`, { dev: true, body: { isPaid: true } })).status === 409);
+  await api('PATCH', '/dev/config', { dev: true, body: { roomEntryFeeCoins: 20 } });
+  const paid = await api('POST', `/dev/rooms/${room.body.id}/paid`, { dev: true, body: { isPaid: true } });
+  check('room is now paid', paid.body.isPaid === true && paid.body.entryFee === 20, paid.body);
+  const cJoin = await api('POST', `/rooms/${room.body.id}/join`, { token: C.token });
+  check('paid join charges fee', cJoin.status === 200 && (await api('GET', '/me', { token: C.token })).body.coinBalance === pkg.coins - 80 - 20, cJoin.body);
+  await api('POST', `/rooms/${room.body.id}/leave`, { token: C.token });
+  const cRejoin = await api('POST', `/rooms/${room.body.id}/join`, { token: C.token });
+  check('rejoin charges again -> 402 with 0 coins', code(cRejoin) === 'INSUFFICIENT_COINS', cRejoin.body);
+  check('failed join leaves user out', !(await api('GET', `/rooms/${room.body.id}`, { token: C.token })).body.listeners.some((l) => l.id === C.id));
+  const gifts = await api('GET', '/gifts', { token: A.token });
+  check('gift list', gifts.body.items?.length > 0, gifts.body);
+  const g = gifts.body.items[0];
+  const sent = await api('POST', `/rooms/${room.body.id}/gifts`, { token: A.token, body: { giftId: g.id } });
+  check('send gift', sent.body.coinsCharged === g.priceCoins && sent.body.coinBalance === balBefore - g.priceCoins, sent.body);
+  check('room got room.gift', !!(await sH.waitFor('room.gift', (p) => p.roomId === room.body.id)));
+  check('non-listener gift -> 403', code(await api('POST', `/rooms/${room.body.id}/gifts`, { token: C.token, body: { giftId: g.id } })) === 'FORBIDDEN');
+  const hostRtc = await api('POST', `/rooms/${room.body.id}/rtc`, { token: H.token });
+  check('room rtc host = publisher', hostRtc.body.role === 'publisher', hostRtc.body);
+  check('only host removes', code(await api('POST', `/rooms/${room.body.id}/listeners/${A.id}/remove`, { token: C.token })) === 'HOST_NOT_APPROVED');
+  const rm = await api('POST', `/rooms/${room.body.id}/listeners/${A.id}/remove`, { token: H.token });
+  check('host removes listener', rm.body.ok === true && rm.body.listenerCount === 0, rm.body);
+  check('removed user got event', !!(await sA.waitFor('room.listener_left', (p) => p.userId === A.id && p.removed)));
+  check('removed user cannot rejoin', code(await api('POST', `/rooms/${room.body.id}/join`, { token: A.token })) === 'FORBIDDEN');
+  const ended = await api('POST', `/rooms/${room.body.id}/end`, { token: H.token });
+  check('end room', ended.body.status === 'ended', ended.body);
+  check('join ended room -> ROOM_ENDED', code(await api('POST', `/rooms/${room.body.id}/join`, { token: C.token })) === 'ROOM_ENDED');
+  check('host online after room', (await api('GET', `/hosts/${H.id}`, { token: A.token })).body.availability === 'online');
+  await api('PATCH', '/dev/config', { dev: true, body: { roomEntryFeeCoins: null } });
+
+  section('Random match');
+  const m1 = await api('POST', '/match/start', { token: A.token });
+  check('match offered', m1.body.status === 'offered' && m1.body.offerId, m1.body);
+  if (m1.body.status === 'offered') {
+    const again = await api('POST', '/match/start', { token: A.token });
+    check('start again returns same offer', again.body.offerId === m1.body.offerId, again.body);
+    const sk = await api('POST', '/match/skip', { token: A.token, body: { offerId: m1.body.offerId } });
+    check('skip -> next or searching', ['offered', 'searching'].includes(sk.body.status), sk.body);
+    if (sk.body.status === 'offered') check('skipped host not offered again', sk.body.host.id !== m1.body.host.id);
+    check('cancel search', (await api('POST', '/match/cancel', { token: A.token })).body.status === 'left');
+    const m2 = await api('POST', '/match/start', { token: A.token });
+    check('decline', (await api('POST', '/match/decline', { token: A.token, body: { offerId: m2.body.offerId } })).body.status === 'left');
+    const m3 = await api('POST', '/match/start', { token: A.token });
+    const before = (await api('GET', '/me', { token: A.token })).body.coinBalance;
+    const ma = await api('POST', '/match/accept', { token: A.token, body: { offerId: m3.body.offerId } });
+    check('accept -> active video call + rtc', ma.body.status === 'active' && ma.body.type === 'video' && ma.body.rtc?.channel === ma.body.id, ma.body);
+    check('minute 1 charged', (await api('GET', '/me', { token: A.token })).body.coinBalance === before - cfg.body.videoCoinsPerMinute);
+    if (m3.body.host?.id === H.id) check('host got match.accepted', !!(await sH.waitFor('match.accepted', (p) => p.call.id === ma.body.id)));
+    check('accept twice -> OFFER_EXPIRED', code(await api('POST', '/match/accept', { token: A.token, body: { offerId: m3.body.offerId } })) === 'OFFER_EXPIRED');
+    await api('POST', `/calls/${ma.body.id}/end`, { token: A.token });
+  }
+
+  section('VIP');
+  const vip0 = await api('GET', '/vip', { token: A.token });
+  check('vip inactive', vip0.body.active === false && vip0.body.priceInr === cfg.body.vipPriceInr, vip0.body);
+  const vo = await api('POST', '/vip/orders', { token: A.token });
+  check('vip order', vo.body.purpose === 'vip' && vo.body.coins === null && vo.body.amountInr === cfg.body.vipPriceInr, vo.body);
+  await api('POST', `/dev/payments/orders/${vo.body.id}/mark-paid`, { dev: true });
+  const vip1 = await api('GET', '/vip', { token: A.token });
+  check('vip active after payment', vip1.body.active === true && vip1.body.expiresAt, vip1.body);
+  const vo2 = await api('POST', '/vip/orders', { token: A.token });
+  await api('POST', `/dev/payments/orders/${vo2.body.id}/mark-paid`, { dev: true });
+  const vip2 = await api('GET', '/vip', { token: A.token });
+  const days = (new Date(vip2.body.expiresAt) - new Date(vip1.body.expiresAt)) / 86_400_000;
+  check('renewal adds days on top', Math.round(days) === cfg.body.vipValidityDays, { days });
+  const wv = await api('GET', '/wallet', { token: A.token });
+  check('vip ledger row has 0 coins', wv.body.items.find((i) => i.type === 'vip')?.coins === 0);
+  check('isVip on /me', (await api('GET', '/me', { token: A.token })).body.isVip === true);
+
+  section('Earnings and payouts');
+  const earn = await api('GET', '/host/earnings', { token: H.token });
+  check('earnings', earn.body.earningsBalance > 0 && earn.body.today === earn.body.thisMonth && earn.body.items.length > 0, earn.body);
+  check('earn types', earn.body.items.every((i) => ['call_earn', 'room_entry_earn', 'gift_earn'].includes(i.type)), earn.body.items);
+  check('non-host earnings -> 403', code(await api('GET', '/host/earnings', { token: A.token })) === 'HOST_NOT_APPROVED');
+  check('payout over balance -> 402', code(await api('POST', '/host/payouts', { token: H.token, body: { coins: earn.body.earningsBalance + 1, method: 'upi', details: { vpa: 'maya@upi' } } })) === 'INSUFFICIENT_COINS');
+  check('bad IFSC -> 400', code(await api('POST', '/host/payouts', { token: H.token, body: { coins: 1, method: 'bank', details: { accountName: 'Maya', accountNumber: '123456789', ifsc: 'BAD' } } })) === 'VALIDATION');
+  const po = await api('POST', '/host/payouts', { token: H.token, body: { coins: 1, method: 'upi', details: { vpa: 'maya@upi' } } });
+  check('payout request', po.body.status === 'pending' && po.body.coins === 1, po.body);
+  check('earnings debited', (await api('GET', '/host/earnings', { token: H.token })).body.earningsBalance === earn.body.earningsBalance - 1);
+  await api('POST', `/dev/payouts/${po.body.id}/reject`, { dev: true, body: { reason: 'Test' } });
+  check('reject credits back', (await api('GET', '/host/earnings', { token: H.token })).body.earningsBalance === earn.body.earningsBalance);
+  check('payout list', (await api('GET', '/host/payouts', { token: H.token })).body.items[0]?.status === 'rejected');
+
+  section('Reports');
+  const rep = await api('POST', '/reports', { token: A.token, body: { targetType: 'user', targetId: H.id, contextType: 'chat', contextId: conv.body.id, reason: 'Spam or scam', details: '' } });
+  check('report', rep.body.status === 'open' && rep.body.id?.startsWith('rpt_'), rep.body);
+  check('bad reason -> 400', code(await api('POST', '/reports', { token: A.token, body: { targetType: 'user', targetId: H.id, contextType: 'chat', contextId: conv.body.id, reason: 'meh' } })) === 'VALIDATION');
+
+  section('Suspension');
+  await api('POST', `/dev/users/${C.id}/status`, { dev: true, body: { status: 'suspended' } });
+  const cm = await api('GET', '/me', { token: C.token });
+  check('suspended: GET /me still works', cm.status === 200 && cm.body.status === 'suspended', cm.body);
+  check('suspended: other routes 403', code(await api('GET', '/hosts', { token: C.token })) === 'ACCOUNT_SUSPENDED');
+  await api('POST', `/dev/users/${C.id}/status`, { dev: true, body: { status: 'active' } });
+
+  section('Refresh and logout');
+  const r1 = await api('POST', '/auth/refresh', { body: { refreshToken: A.refresh } });
+  check('refresh', r1.status === 200 && r1.body.accessToken && r1.body.refreshToken !== A.refresh, r1.body);
+  check('old refresh token stops working', (await api('POST', '/auth/refresh', { body: { refreshToken: A.refresh } })).status === 401);
+  check('logout', (await api('POST', '/auth/logout', { token: r1.body.accessToken })).body.ok === true);
+  check('access token dead after logout', (await api('GET', '/me', { token: r1.body.accessToken })).status === 401);
+  check('refresh dead after logout', (await api('POST', '/auth/refresh', { body: { refreshToken: r1.body.refreshToken } })).status === 401);
+
+  for (const s of [sA, sH, sC]) s.socket.close();
+}
+
+try {
+  await main();
+} catch (err) {
+  failures.push(`crashed: ${err.message}`);
+  console.error(err);
+} finally {
+  // Put shared config back even if a step failed.
+  if (originalConfig) {
+    const { voiceCoinsPerMinute, roomEntryFeeCoins } = originalConfig;
+    await api('PATCH', '/dev/config', { dev: true, body: { voiceCoinsPerMinute, roomEntryFeeCoins } }).catch(() => {});
+  }
+  console.log(`\n${passed} passed, ${failures.length} failed`);
+  if (failures.length) {
+    for (const f of failures) console.log(`  - ${f}`);
+    process.exitCode = 1;
+  }
+  process.exit();
+}

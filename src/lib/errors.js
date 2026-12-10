@@ -1,0 +1,28 @@
+// Every failure leaves the API as: { "error": { "code": "...", "message": "..." } }
+export class AppError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export const validation = (m) => new AppError(400, 'VALIDATION', m);
+export const unauthorized = (m = 'Please log in again') => new AppError(401, 'UNAUTHORIZED', m);
+export const forbidden = (m = 'You are not allowed to do this') => new AppError(403, 'FORBIDDEN', m);
+export const notFound = (m = 'Not found') => new AppError(404, 'NOT_FOUND', m);
+export const insufficientCoins = (m = 'Not enough coins. Please recharge.') =>
+  new AppError(402, 'INSUFFICIENT_COINS', m);
+export const userBlocked = (m = 'You cannot interact with this user') => new AppError(403, 'USER_BLOCKED', m);
+export const hostNotApproved = (m = 'Host verification is not approved') =>
+  new AppError(403, 'HOST_NOT_APPROVED', m);
+export const ageNotConfirmed = () => new AppError(403, 'AGE_NOT_CONFIRMED', 'Please confirm you are 18 or older');
+export const profileIncomplete = () => new AppError(403, 'PROFILE_INCOMPLETE', 'Please add a display name first');
+export const alreadyInCall = (m = 'You are already in a call') => new AppError(409, 'ALREADY_IN_CALL', m);
+export const hostUnavailable = (m = 'This host is not available right now') =>
+  new AppError(409, 'HOST_UNAVAILABLE', m);
+export const invalidState = (m) => new AppError(409, 'INVALID_STATE', m);
+export const roomEnded = () => new AppError(409, 'ROOM_ENDED', 'This room has ended');
+export const offerExpired = (m = 'This match offer has expired') => new AppError(409, 'OFFER_EXPIRED', m);
+export const tooManyRequests = (m = 'Too many requests. Please try again later.') =>
+  new AppError(429, 'TOO_MANY_REQUESTS', m);

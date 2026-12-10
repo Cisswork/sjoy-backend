@@ -1,0 +1,165 @@
+import crypto from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import { isSupportedCountry, getCountryCallingCode } from 'libphonenumber-js';
+import { db } from '../db/knex.js';
+import { env } from '../config/env.js';
+import { AppError, validation, unauthorized, tooManyRequests } from '../lib/errors.js';
+import { z, parse, digitString } from '../lib/validate.js';
+import { addSeconds } from '../lib/time.js';
+import { account } from './serializers.js';
+import { sendOtpSms } from './sms.js';
+
+const OTP_TTL_SECONDS = 300;
+const OTP_MAX_SENDS_PER_HOUR = 5;
+const OTP_MAX_ATTEMPTS = 5;
+
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const otpHash = (dialCode, phone, code) =>
+  crypto.createHmac('sha256', env.otpSecret).update(`${dialCode}:${phone}:${code}`).digest('hex');
+
+const phoneSchema = z.object({
+  countryIso: z.string({ message: 'countryIso is required' }),
+  dialCode: digitString('dialCode'),
+  phone: digitString('phone'),
+});
+
+// Account key is dialCode + phone. Rules from the API contract.
+function parsePhone(body) {
+  const { countryIso, dialCode, phone } = parse(phoneSchema, body);
+  const iso = countryIso.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(iso) || !isSupportedCountry(iso)) throw validation('Select a valid country');
+  if (!/^\d{1,4}$/.test(dialCode) || getCountryCallingCode(iso) !== dialCode) {
+    throw validation('Country code does not match the selected country');
+  }
+  if (!/^\d+$/.test(phone) || phone.startsWith('0')) throw validation('Enter a valid mobile number');
+  if (iso === 'IN') {
+    if (!/^[6-9]\d{9}$/.test(phone)) throw validation('Enter a valid mobile number');
+  } else if (phone.length < 6 || phone.length > 15 || dialCode.length + phone.length > 15) {
+    throw validation('Enter a valid mobile number');
+  }
+  return { countryIso: iso, dialCode, phone };
+}
+
+export async function sendOtp(body) {
+  const { dialCode, phone } = parsePhone(body);
+  const now = new Date();
+  const { n } = await db('otp_codes')
+    .where({ dial_code: dialCode, phone })
+    .andWhere('created_at', '>', addSeconds(now, -3600))
+    .count({ n: '*' })
+    .first();
+  if (n >= OTP_MAX_SENDS_PER_HOUR) throw tooManyRequests('Too many codes requested. Try again in an hour.');
+
+  const code = env.otpDevCode ?? String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+  await db('otp_codes').insert({
+    dial_code: dialCode,
+    phone,
+    code_hash: otpHash(dialCode, phone, code),
+    expires_at: addSeconds(now, OTP_TTL_SECONDS),
+    created_at: now,
+  });
+  await sendOtpSms({ dialCode, phone, code });
+  return { sent: true, expiresInSeconds: OTP_TTL_SECONDS };
+}
+
+export function signAccessToken(userId, sessionId) {
+  return jwt.sign({ sid: sessionId }, env.jwtAccessSecret, {
+    subject: String(userId),
+    expiresIn: env.accessTokenTtlSeconds,
+    algorithm: 'HS256',
+  });
+}
+
+async function createSession(userId) {
+  const refreshToken = crypto.randomBytes(48).toString('base64url');
+  const now = new Date();
+  const [sessionId] = await db('sessions').insert({
+    user_id: userId,
+    refresh_hash: sha256(refreshToken),
+    expires_at: addSeconds(now, env.refreshTokenTtlDays * 86400),
+    last_used_at: now,
+    created_at: now,
+  });
+  return { sessionId, refreshToken };
+}
+
+export async function verifyOtp(body) {
+  const { countryIso, dialCode, phone } = parsePhone(body);
+  const { code } = parse(z.object({ code: digitString('code') }), body);
+  if (!/^\d{6}$/.test(code)) throw validation('Enter the 6-digit code');
+
+  const otp = await db('otp_codes').where({ dial_code: dialCode, phone }).orderBy('id', 'desc').first();
+  const now = new Date();
+  if (!otp || otp.consumed_at) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
+  if (new Date(otp.expires_at) <= now) throw new AppError(401, 'OTP_EXPIRED', 'Code expired. Request a new one.');
+  if (otp.attempts >= OTP_MAX_ATTEMPTS) throw tooManyRequests('Too many wrong attempts. Request a new code.');
+
+  const expected = Buffer.from(otp.code_hash, 'hex');
+  const actual = Buffer.from(otpHash(dialCode, phone, code), 'hex');
+  if (!crypto.timingSafeEqual(expected, actual)) {
+    await db('otp_codes').where({ id: otp.id }).increment('attempts', 1);
+    throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
+  }
+  // Burn the code. The WHERE makes a second concurrent verify fail.
+  const burned = await db('otp_codes').where({ id: otp.id }).whereNull('consumed_at').update({ consumed_at: now });
+  if (!burned) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
+
+  let user = await db('users').where({ dial_code: dialCode, phone }).first();
+  if (!user) {
+    try {
+      await db('users').insert({ country_iso: countryIso, dial_code: dialCode, phone, created_at: now, updated_at: now });
+    } catch (err) {
+      if (err.code !== 'ER_DUP_ENTRY') throw err;
+    }
+    user = await db('users').where({ dial_code: dialCode, phone }).first();
+  }
+
+  const { sessionId, refreshToken } = await createSession(user.id);
+  return { accessToken: signAccessToken(user.id, sessionId), refreshToken, account: account(user) };
+}
+
+export async function refresh(body) {
+  const { refreshToken } = parse(z.object({ refreshToken: z.string().min(1, 'refreshToken is required') }), body);
+  const oldHash = sha256(refreshToken);
+  const session = await db('sessions').where({ refresh_hash: oldHash }).first();
+  const now = new Date();
+  if (!session || session.revoked_at || new Date(session.expires_at) <= now) throw unauthorized();
+
+  // Rotate: the old refresh token stops working.
+  const next = crypto.randomBytes(48).toString('base64url');
+  const updated = await db('sessions')
+    .where({ id: session.id, refresh_hash: oldHash })
+    .whereNull('revoked_at')
+    .update({
+      refresh_hash: sha256(next),
+      last_used_at: now,
+      expires_at: addSeconds(now, env.refreshTokenTtlDays * 86400),
+    });
+  if (!updated) throw unauthorized();
+  return { accessToken: signAccessToken(session.user_id, session.id), refreshToken: next };
+}
+
+export async function logout(sessionId) {
+  await db('sessions').where({ id: sessionId }).whereNull('revoked_at').update({ revoked_at: new Date() });
+  await db('devices').where({ session_id: sessionId }).del();
+  return { ok: true };
+}
+
+// Used by HTTP middleware and the socket handshake.
+export async function verifyAccessToken(token) {
+  if (!token) throw unauthorized();
+  let payload;
+  try {
+    payload = jwt.verify(token, env.jwtAccessSecret, { algorithms: ['HS256'] });
+  } catch {
+    throw unauthorized();
+  }
+  const userId = Number(payload.sub);
+  const sessionId = Number(payload.sid);
+  if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(sessionId)) throw unauthorized();
+  const session = await db('sessions').where({ id: sessionId }).first('user_id', 'revoked_at');
+  if (!session || session.revoked_at || session.user_id !== userId) throw unauthorized();
+  const user = await db('users').where({ id: userId }).first();
+  if (!user) throw unauthorized();
+  return { user, sessionId };
+}

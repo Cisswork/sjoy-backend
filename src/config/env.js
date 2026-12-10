@@ -1,0 +1,79 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+dotenv.config({ path: path.join(rootDir, '.env'), quiet: true });
+
+function str(name, fallback = '') {
+  const v = process.env[name];
+  return v === undefined || v === '' ? fallback : v;
+}
+
+function int(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) throw new Error(`Env ${name} must be an integer`);
+  return n;
+}
+
+function bool(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  return raw === 'true' || raw === '1';
+}
+
+const nodeEnv = str('NODE_ENV', 'development');
+const isProd = nodeEnv === 'production';
+const port = int('PORT', 3112);
+
+function secret(name) {
+  const v = str(name);
+  const weak = !v || v.startsWith('change-me') || (isProd && v.length < 32);
+  if (weak) throw new Error(`Env ${name} must be set to a random value (32+ characters)`);
+  return v;
+}
+
+const otpDevCode = isProd ? null : str('OTP_DEV_CODE') || null;
+if (otpDevCode && !/^\d{6}$/.test(otpDevCode)) throw new Error('OTP_DEV_CODE must be 6 digits');
+
+const devRoutesEnabled = !isProd && bool('ENABLE_DEV_ROUTES', false);
+const devRoutesKey = devRoutesEnabled ? str('DEV_ROUTES_KEY') : '';
+if (devRoutesEnabled && (!devRoutesKey || devRoutesKey.startsWith('change-me'))) {
+  throw new Error('ENABLE_DEV_ROUTES=true needs DEV_ROUTES_KEY set to a random value');
+}
+
+export const env = Object.freeze({
+  nodeEnv,
+  isProd,
+  port,
+  publicBaseUrl: str('PUBLIC_BASE_URL', `http://localhost:${port}`).replace(/\/+$/, ''),
+  trustProxy: int('TRUST_PROXY', 0),
+  corsOrigins: str('CORS_ORIGINS')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  db: Object.freeze({
+    host: str('DB_HOST', '127.0.0.1'),
+    port: int('DB_PORT', 3306),
+    user: str('DB_USER', 'root'),
+    password: str('DB_PASSWORD'),
+    database: str('DB_NAME', 'video_calling'),
+  }),
+  jwtAccessSecret: secret('JWT_ACCESS_SECRET'),
+  otpSecret: secret('OTP_SECRET'),
+  accessTokenTtlSeconds: int('ACCESS_TOKEN_TTL_SECONDS', 3600),
+  refreshTokenTtlDays: int('REFRESH_TOKEN_TTL_DAYS', 30),
+  otpDevCode,
+  devRoutesKey: devRoutesEnabled ? devRoutesKey : null,
+  billingIntervalSeconds: int('BILLING_INTERVAL_SECONDS', 60),
+  ringTimeoutSeconds: int('RING_TIMEOUT_SECONDS', 30),
+  matchOfferSeconds: int('MATCH_OFFER_SECONDS', 20),
+  disconnectGraceSeconds: int('DISCONNECT_GRACE_SECONDS', 60),
+  reportingUtcOffsetMinutes: int('REPORTING_UTC_OFFSET_MINUTES', 330),
+  firebaseServiceAccountPath: str('FIREBASE_SERVICE_ACCOUNT_PATH') || null,
+  rootDir,
+  uploadsDir: path.join(rootDir, 'uploads'),
+  privateDir: path.join(rootDir, 'storage', 'private'),
+});

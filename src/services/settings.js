@@ -1,0 +1,67 @@
+import { db } from '../db/knex.js';
+
+// Admin-controlled values. Stored as JSON in the settings table.
+const DEFAULTS = Object.freeze({
+  voiceCoinsPerMinute: 4,
+  videoCoinsPerMinute: 6,
+  hostSharePercent: 40,
+  vipName: 'VIP',
+  vipPriceInr: 299,
+  vipValidityDays: 30,
+  vipBenefits: ['VIP badge on your profile, in chat, and in voice rooms'],
+  roomEntryFeeCoins: null,
+});
+
+export const SETTING_KEYS = Object.keys(DEFAULTS);
+
+export async function getSettings(q = db) {
+  const rows = await q('settings').select('key', 'value');
+  const s = { ...DEFAULTS };
+  for (const r of rows) {
+    if (!(r.key in DEFAULTS)) continue;
+    try {
+      s[r.key] = JSON.parse(r.value);
+    } catch {
+      // keep default
+    }
+  }
+  return s;
+}
+
+export async function updateSettings(patch, q = db) {
+  const now = new Date();
+  for (const [key, value] of Object.entries(patch)) {
+    await q('settings')
+      .insert({ key, value: JSON.stringify(value), updated_at: now })
+      .onConflict('key')
+      .merge({ value: JSON.stringify(value), updated_at: now });
+  }
+}
+
+export function publicConfig(s) {
+  return {
+    voiceCoinsPerMinute: s.voiceCoinsPerMinute,
+    videoCoinsPerMinute: s.videoCoinsPerMinute,
+    hostSharePercent: s.hostSharePercent,
+    platformSharePercent: 100 - s.hostSharePercent,
+    vipName: s.vipName,
+    vipPriceInr: s.vipPriceInr,
+    vipValidityDays: s.vipValidityDays,
+    vipBenefits: s.vipBenefits,
+    roomEntryFeeCoins: s.roomEntryFeeCoins,
+  };
+}
+
+export const rateFor = (s, type) => (type === 'video' ? s.videoCoinsPerMinute : s.voiceCoinsPerMinute);
+
+// Host credit = round(coins * percent / 100). Platform keeps the rest.
+export function splitShare(coins, hostPercent) {
+  const host = Math.round((coins * hostPercent) / 100);
+  return { host, platform: coins - host };
+}
+
+// The fee a paid room charges right now, or 0.
+export function roomFee(room, s) {
+  const fee = s.roomEntryFeeCoins;
+  return room.is_paid && Number.isInteger(fee) && fee > 0 ? fee : 0;
+}
