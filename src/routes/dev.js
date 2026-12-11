@@ -1,5 +1,5 @@
 // DEVELOPMENT ONLY. Stand-ins for the admin panel and the payment webhook so the apps can be
-// tested end to end. Mounted only when NODE_ENV != production and ENABLE_DEV_ROUTES=true,
+// tested end to end. Mounted only when NODE_ENV=development and ENABLE_DEV_ROUTES=true,
 // and every request needs header  x-dev-key: <DEV_ROUTES_KEY>.
 import crypto from 'node:crypto';
 import { Router } from 'express';
@@ -14,6 +14,8 @@ import { markOrderPaid, markOrderFailed } from '../services/payments.js';
 import { setRoomPaid } from '../services/rooms.js';
 import { settlePayout } from '../services/earnings.js';
 import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
+import { endUserActivity } from '../services/presence.js';
+import { disconnectUser } from '../services/realtime.js';
 
 const router = Router();
 
@@ -57,6 +59,11 @@ router.post('/users/:id/status', async (req, res) => {
   const id = idOf('usr', req.params.id);
   const updated = await db('users').where({ id }).update({ status, updated_at: new Date() });
   if (!updated) throw notFound('User not found');
+  if (status !== 'active') {
+    // Stop billing and earning right away, tell the other side, then drop the sockets.
+    await endUserActivity(id, { admin: true });
+    disconnectUser(id);
+  }
   res.json(account(await db('users').where({ id }).first()));
 });
 

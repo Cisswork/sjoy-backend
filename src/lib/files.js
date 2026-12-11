@@ -32,3 +32,24 @@ export function mediaUrl(stored) {
   if (/^https?:\/\//.test(stored)) return stored;
   return `${env.publicBaseUrl}/uploads/${stored}`;
 }
+
+// Private media (voice notes) live in storage/private and are served by /v1/media with a signed,
+// expiring link, so a player can load them without an auth header but a leaked link dies.
+export const MEDIA_URL_TTL_SECONDS = 24 * 3600;
+const mediaKey = crypto.hkdfSync('sha256', env.jwtAccessSecret, Buffer.alloc(0), 'sjoy-media-url-v1', 32);
+const mediaSig = (stored, exp) =>
+  crypto.createHmac('sha256', Buffer.from(mediaKey)).update(`${stored}\n${exp}`).digest('base64url');
+
+export function signedMediaUrl(stored, now = Date.now()) {
+  if (!stored) return '';
+  const exp = Math.floor(now / 1000) + MEDIA_URL_TTL_SECONDS;
+  return `${env.publicBaseUrl}/v1/media/${stored}?exp=${exp}&sig=${mediaSig(stored, exp)}`;
+}
+
+export function verifyMediaSignature(stored, exp, sig, now = Date.now()) {
+  const e = Number(exp);
+  if (!Number.isSafeInteger(e) || e * 1000 <= now || typeof sig !== 'string') return false;
+  const given = Buffer.from(sig);
+  const expected = Buffer.from(mediaSig(stored, e));
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}

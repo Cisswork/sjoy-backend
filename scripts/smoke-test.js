@@ -10,7 +10,7 @@ import { io } from 'socket.io-client';
 
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.env'), quiet: true });
 
-const BASE = process.env.SMOKE_BASE_URL ?? `http://localhost:${process.env.PORT ?? 3112}`;
+const BASE = process.env.SMOKE_BASE_URL ?? `http://localhost:${process.env.PORT ?? 3115}`;
 const DEV_KEY = process.env.DEV_ROUTES_KEY;
 const OTP = process.env.OTP_DEV_CODE;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -135,6 +135,15 @@ async function main() {
   await api('POST', '/auth/otp/send', { body: { countryIso: 'IN', dialCode: '91', phone: wrongPhone } });
   const wrong = await api('POST', '/auth/otp/verify', { body: { countryIso: 'IN', dialCode: '91', phone: wrongPhone, code: OTP === '000000' ? '111111' : '000000' } });
   check('wrong code -> OTP_INVALID', code(wrong) === 'OTP_INVALID', wrong.body);
+  // 12 wrong guesses at once: exactly 5 may be checked, the rest must be refused.
+  const raceP = { countryIso: 'IN', dialCode: '91', phone: randPhone() };
+  await api('POST', '/auth/otp/send', { body: raceP });
+  const guesses = await Promise.all(
+    Array.from({ length: 12 }, (_, i) => api('POST', '/auth/otp/verify', { body: { ...raceP, code: String(100000 + i) === OTP ? '999998' : String(100000 + i) } })),
+  );
+  const guessCodes = guesses.map(code);
+  check('parallel guesses: only 5 checked', guessCodes.filter((c) => c === 'OTP_INVALID').length === 5 && guessCodes.filter((c) => c === 'TOO_MANY_REQUESTS').length === 7, guessCodes);
+  check('right code after 5 wrong -> 429', code(await api('POST', '/auth/otp/verify', { body: { ...raceP, code: OTP } })) === 'TOO_MANY_REQUESTS');
   check('no token -> 401', (await api('GET', '/me')).status === 401);
 
   section('Accounts');
@@ -284,6 +293,17 @@ async function main() {
   check('unread count 1', hConvs.body.items.find((c) => c.id === conv.body.id)?.unreadCount === 1, hConvs.body);
   const voice = await api('POST', `/conversations/${conv.body.id}/voice-notes`, { token: H.token, form: fileForm({}, { file: [adtsAudio(3), 'v.aac', 'audio/aac'] }) });
   check('voice note', voice.body.type === 'voice' && voice.body.durationSeconds === 3 && voice.body.voiceUrl, voice.body);
+  const vUrl = new URL(voice.body.voiceUrl);
+  check('voice url is a signed /v1/media link', vUrl.pathname.startsWith('/v1/media/voice/') && vUrl.searchParams.get('sig'), voice.body.voiceUrl);
+  const vFile = await fetch(`${BASE}${vUrl.pathname}${vUrl.search}`);
+  check('signed voice link plays', vFile.status === 200 && vFile.headers.get('content-type')?.startsWith('audio/aac'), vFile.status);
+  const vRange = await fetch(`${BASE}${vUrl.pathname}${vUrl.search}`, { headers: { range: 'bytes=0-9' } });
+  check('voice link supports Range', vRange.status === 206);
+  const tampered = new URL(vUrl);
+  tampered.searchParams.set('exp', String(Number(vUrl.searchParams.get('exp')) + 3600));
+  check('tampered voice link -> 403', (await fetch(`${BASE}${tampered.pathname}${tampered.search}`)).status === 403);
+  check('voice link without signature -> 403', (await fetch(`${BASE}${vUrl.pathname}`)).status === 403);
+  check('voice not public under /uploads', (await fetch(`${BASE}/uploads${vUrl.pathname.replace('/v1/media', '')}`)).status === 404);
   check('voice > 60s rejected', code(await api('POST', `/conversations/${conv.body.id}/voice-notes`, { token: H.token, form: fileForm({}, { file: [adtsAudio(75), 'v.aac', 'audio/aac'] }) })) === 'VALIDATION');
   check('image as voice rejected', code(await api('POST', `/conversations/${conv.body.id}/voice-notes`, { token: H.token, form: fileForm({}, { file: [PNG, 'v.m4a', 'audio/mp4'] }) })) === 'VALIDATION');
   await api('POST', `/conversations/${conv.body.id}/read`, { token: H.token });
@@ -303,6 +323,7 @@ async function main() {
   check('blocked: call -> USER_BLOCKED', code(await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } })) === 'USER_BLOCKED');
   check('blocked: thread hidden', !(await api('GET', '/conversations', { token: H.token })).body.items.some((c) => c.id === conv.body.id));
   check('blocked: host not listed', !(await api('GET', '/hosts?limit=50', { token: A.token })).body.items.some((h) => h.id === H.id));
+  check('blocked: host detail -> 404', (await api('GET', `/hosts/${H.id}`, { token: A.token })).status === 404);
   check('block self rejected', code(await api('POST', `/users/${A.id}/block`, { token: A.token })) === 'VALIDATION');
   await api('DELETE', `/users/${H.id}/block`, { token: A.token });
   check('unblock restores thread', (await api('GET', '/conversations', { token: H.token })).body.items.some((c) => c.id === conv.body.id));
@@ -414,6 +435,13 @@ async function main() {
   check('suspended: GET /me still works', cm.status === 200 && cm.body.status === 'suspended', cm.body);
   check('suspended: other routes 403', code(await api('GET', '/hosts', { token: C.token })) === 'ACCOUNT_SUSPENDED');
   await api('POST', `/dev/users/${C.id}/status`, { dev: true, body: { status: 'active' } });
+  const live = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } });
+  await api('POST', `/calls/${live.body.id}/accept`, { token: H.token });
+  await api('POST', `/dev/users/${H.id}/status`, { dev: true, body: { status: 'suspended' } });
+  const adminEnd = await sA.waitFor('call.ended', (p) => p.id === live.body.id);
+  check('suspending the host ends the live call (admin)', adminEnd?.status === 'ended' && adminEnd.endReason === 'admin', adminEnd ?? live.body);
+  check('suspended account socket dropped', !!(await waitUntil(async () => !sH.socket.connected, 3000)));
+  await api('POST', `/dev/users/${H.id}/status`, { dev: true, body: { status: 'active' } });
 
   section('Refresh and logout');
   const r1 = await api('POST', '/auth/refresh', { body: { refreshToken: A.refresh } });

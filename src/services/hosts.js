@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { db } from '../db/knex.js';
 import { env } from '../config/env.js';
 import { validation, forbidden, notFound, invalidState } from '../lib/errors.js';
@@ -9,6 +11,7 @@ import { pageParams, finishPage } from '../lib/pagination.js';
 import { account, hostItem, iso } from './serializers.js';
 import { lockUser } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
+import { isBlockedEitherWay } from './blocks.js';
 import { pushToUser } from './push.js';
 
 // ---------- Verification ----------
@@ -52,24 +55,32 @@ export async function applyAsHost(user, body, files) {
 
   // KYC documents go to private storage. They are never served publicly.
   const dir = `kyc/${user.id}`;
-  const identityFile = await storeFile(env.privateDir, dir, identityExt, identity.buffer);
-  const ageProofFile = await storeFile(env.privateDir, dir, ageProofExt, ageProof.buffer);
+  const stored = [];
+  try {
+    stored.push(await storeFile(env.privateDir, dir, identityExt, identity.buffer));
+    stored.push(await storeFile(env.privateDir, dir, ageProofExt, ageProof.buffer));
+    const [identityFile, ageProofFile] = stored;
 
-  await withTx(async (trx) => {
-    const u = await lockUser(trx, user.id);
-    if (!['none', 'rejected'].includes(u.host_verification)) throw forbidden('You cannot apply right now');
-    const now = new Date();
-    await trx('host_verifications').insert({
-      user_id: user.id,
-      age,
-      full_name: fullName,
-      identity_file: identityFile,
-      age_proof_file: ageProofFile,
-      status: 'pending',
-      submitted_at: now,
+    await withTx(async (trx) => {
+      const u = await lockUser(trx, user.id);
+      if (!['none', 'rejected'].includes(u.host_verification)) throw forbidden('You cannot apply right now');
+      const now = new Date();
+      await trx('host_verifications').insert({
+        user_id: user.id,
+        age,
+        full_name: fullName,
+        identity_file: identityFile,
+        age_proof_file: ageProofFile,
+        status: 'pending',
+        submitted_at: now,
+      });
+      await trx('users').where({ id: user.id }).update({ host_verification: 'pending', updated_at: now });
     });
-    await trx('users').where({ id: user.id }).update({ host_verification: 'pending', updated_at: now });
-  });
+  } catch (err) {
+    // No orphaned ID documents on disk when the application is not saved.
+    await Promise.all(stored.map((f) => fs.rm(path.join(env.privateDir, f), { force: true }).catch(() => {})));
+    throw err;
+  }
   return serializeVerification(await latestVerification(db, user.id));
 }
 
@@ -153,10 +164,11 @@ export async function listHosts(user, query) {
   return { items: page.items.map(hostItem), nextCursor: page.nextCursor };
 }
 
-export async function getHost(idParam) {
+export async function getHost(viewer, idParam) {
   const id = parseId('usr', idParam);
   if (!id) throw notFound('Host not found');
   const u = await db('users').where({ id, host_verification: 'approved', status: 'active' }).first();
-  if (!u) throw notFound('Host not found');
+  // Blocked either way looks the same as missing, like the host list.
+  if (!u || (await isBlockedEitherWay(db, viewer.id, id))) throw notFound('Host not found');
   return hostItem(u);
 }

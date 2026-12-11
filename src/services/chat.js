@@ -5,7 +5,7 @@ import { validation, forbidden, notFound, userBlocked } from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId, toId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
-import { sniffType, storeFile, mediaUrl } from '../lib/files.js';
+import { sniffType, storeFile, signedMediaUrl } from '../lib/files.js';
 import { pageParams, finishPage, cursorId } from '../lib/pagination.js';
 import { peer, iso, loadUsers } from './serializers.js';
 import { isBlockedEitherWay } from './blocks.js';
@@ -22,7 +22,8 @@ export function serializeMessage(m) {
     senderId: toId('usr', m.sender_id),
     type: m.type,
     text: m.type === 'text' ? m.text : null,
-    voiceUrl: m.type === 'voice' ? mediaUrl(m.voice_file) : null,
+    // Private file, signed link valid for 24 h. Lists and socket events always carry a fresh one.
+    voiceUrl: m.type === 'voice' ? signedMediaUrl(m.voice_file) : null,
     durationSeconds: m.type === 'voice' ? m.duration_seconds : null,
     createdAt: iso(m.created_at),
   };
@@ -126,9 +127,15 @@ async function insertMessage(user, conv, fields) {
   const now = new Date();
   const messageId = await withTx(async (trx) => {
     const [id] = await trx('messages').insert({ conversation_id: conv.id, sender_id: user.id, ...fields, created_at: now });
+    // GREATEST: when two messages commit out of order, the pointers never move back.
+    const readField = myReadField(conv, user.id);
     await trx('conversations')
       .where({ id: conv.id })
-      .update({ last_message_id: id, last_activity_at: now, [myReadField(conv, user.id)]: id });
+      .update({
+        last_message_id: trx.raw('GREATEST(COALESCE(last_message_id, 0), ?)', [id]),
+        last_activity_at: now,
+        [readField]: trx.raw('GREATEST(??, ?)', [readField, id]),
+      });
     return id;
   });
   const message = serializeMessage(await db('messages').where({ id: messageId }).first());
@@ -180,7 +187,7 @@ export async function sendVoice(user, idParam, file) {
   if (duration > MAX_VOICE_SECONDS + 0.5) throw validation(`Voice note can be at most ${MAX_VOICE_SECONDS} seconds`);
 
   if (await isBlockedEitherWay(db, conv.user_a_id, conv.user_b_id)) throw userBlocked();
-  const stored = await storeFile(env.uploadsDir, 'voice', kind, file.buffer);
+  const stored = await storeFile(env.privateDir, 'voice', kind, file.buffer);
   return insertMessage(user, conv, {
     type: 'voice',
     voice_file: stored,

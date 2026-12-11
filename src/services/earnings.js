@@ -6,6 +6,7 @@ import { z, parse } from '../lib/validate.js';
 import { toId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
 import { periodStarts } from '../lib/time.js';
+import { encryptJson } from '../lib/secretBox.js';
 import { pageParams, finishPage, cursorId } from '../lib/pagination.js';
 import { lockUser } from './wallet.js';
 import { iso } from './serializers.js';
@@ -110,7 +111,7 @@ export async function requestPayout(user, body) {
       host_id: u.id,
       coins,
       method,
-      details: JSON.stringify(details),
+      details: encryptJson(details), // read with decryptJson (admin panel)
       status: 'pending',
       created_at: now,
     });

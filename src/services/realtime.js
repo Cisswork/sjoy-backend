@@ -26,6 +26,11 @@ export function closeVoiceRoom(roomId) {
   io?.in(`vroom:${roomId}`).socketsLeave(`vroom:${roomId}`);
 }
 
+// Used when an admin suspends or blocks an account.
+export function disconnectUser(userId) {
+  io?.in(`user:${userId}`).disconnectSockets(true);
+}
+
 export async function isUserConnected(userId) {
   if (!io) return false;
   const sockets = await io.in(`user:${userId}`).fetchSockets();

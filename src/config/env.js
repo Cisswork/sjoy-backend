@@ -24,9 +24,12 @@ function bool(name, fallback) {
   return raw === 'true' || raw === '1';
 }
 
-const nodeEnv = str('NODE_ENV', 'development');
+// Unset NODE_ENV means production, so a server started without it never runs with dev shortcuts.
+const nodeEnv = str('NODE_ENV', 'production');
 const isProd = nodeEnv === 'production';
-const port = int('PORT', 3112);
+// Dev shortcuts (fixed OTP, /v1/dev routes) need NODE_ENV=development exactly, not just "not production".
+const isDev = nodeEnv === 'development';
+const port = int('PORT', 3115);
 
 function secret(name) {
   const v = str(name);
@@ -35,10 +38,10 @@ function secret(name) {
   return v;
 }
 
-const otpDevCode = isProd ? null : str('OTP_DEV_CODE') || null;
+const otpDevCode = isDev ? str('OTP_DEV_CODE') || null : null;
 if (otpDevCode && !/^\d{6}$/.test(otpDevCode)) throw new Error('OTP_DEV_CODE must be 6 digits');
 
-const devRoutesEnabled = !isProd && bool('ENABLE_DEV_ROUTES', false);
+const devRoutesEnabled = isDev && bool('ENABLE_DEV_ROUTES', false);
 const devRoutesKey = devRoutesEnabled ? str('DEV_ROUTES_KEY') : '';
 if (devRoutesEnabled && (!devRoutesKey || devRoutesKey.startsWith('change-me'))) {
   throw new Error('ENABLE_DEV_ROUTES=true needs DEV_ROUTES_KEY set to a random value');
@@ -47,6 +50,7 @@ if (devRoutesEnabled && (!devRoutesKey || devRoutesKey.startsWith('change-me')))
 export const env = Object.freeze({
   nodeEnv,
   isProd,
+  isDev,
   port,
   publicBaseUrl: str('PUBLIC_BASE_URL', `http://localhost:${port}`).replace(/\/+$/, ''),
   trustProxy: int('TRUST_PROXY', 0),
@@ -63,6 +67,8 @@ export const env = Object.freeze({
   }),
   jwtAccessSecret: secret('JWT_ACCESS_SECRET'),
   otpSecret: secret('OTP_SECRET'),
+  // Encrypts payout bank/UPI details at rest. Changing it makes old payout details unreadable.
+  dataEncryptionKey: secret('DATA_ENCRYPTION_KEY'),
   accessTokenTtlSeconds: int('ACCESS_TOKEN_TTL_SECONDS', 3600),
   refreshTokenTtlDays: int('REFRESH_TOKEN_TTL_DAYS', 30),
   otpDevCode,

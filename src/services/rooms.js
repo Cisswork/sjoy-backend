@@ -198,6 +198,10 @@ export async function joinRoom(user, idParam) {
   const result = await withTx(async (trx) => {
     const room = await lockRoom(trx, roomId);
     if (!room) throw notFound('Room not found');
+    // Lock the account before any plain read, so two joins of different rooms by the same user
+    // run one after the other and the second one sees (and leaves) the first room.
+    // Order is always room -> user, the same as gifts and room end.
+    await lockUser(trx, user.id);
     if (room.status !== 'live') throw roomEnded();
     if (room.host_id === user.id) throw forbidden('You are the host of this room');
     if (await currentParticipation(trx, roomId, user.id)) return { joined: false, left: [] };

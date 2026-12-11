@@ -6,11 +6,13 @@ import meRoutes from './me.js';
 import hostRoutes from './host.js';
 import userRoutes from './user.js';
 import devRoutes from './dev.js';
+import mediaRoutes from './media.js';
 
 export function apiRouter() {
   const r = Router();
   r.get('/health', (req, res) => res.json({ ok: true }));
   r.get('/config', async (req, res) => res.json(publicConfig(await getSettings())));
+  r.use('/media', mediaRoutes);
   r.use('/auth', authRoutes);
   r.use('/me', meRoutes);
   r.use('/host', hostRoutes);

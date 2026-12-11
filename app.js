@@ -28,6 +28,18 @@ server.listen(env.port, () => {
   console.log(`API ready on http://localhost:${env.port}/v1 (${env.nodeEnv})`);
   if (env.otpDevCode) console.log(`[dev] OTP code for every number: ${env.otpDevCode}`);
   if (env.devRoutesKey) console.log('[dev] /v1/dev routes enabled (header x-dev-key)');
+  const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.publicBaseUrl);
+  if ((env.otpDevCode || env.devRoutesKey) && !local) {
+    const risks = [
+      env.otpDevCode && `anyone who can reach this server can log in as any number with OTP ${env.otpDevCode}`,
+      env.devRoutesKey && 'anyone with the dev key can add coins and approve hosts',
+    ].filter(Boolean);
+    console.warn(
+      `\n*** WARNING: dev shortcuts are ON and PUBLIC_BASE_URL is ${env.publicBaseUrl}.\n` +
+        risks.map((r) => `*** - ${r}\n`).join('') +
+        '*** Use NODE_ENV=production on a real server.\n',
+    );
+  }
 });
 
 let closing = false;

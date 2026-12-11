@@ -34,11 +34,12 @@ const activeSearch = (trx, userId) =>
 // Picks a random eligible host and creates an offer. Eligible: approved, online, active,
 // not blocked either way, not in a call, not offered in this search, no pending offer elsewhere.
 async function findAndOffer(trx, userId, searchId, rate, now) {
+  const tried = [userId];
   for (let attempt = 0; attempt < 3; attempt++) {
     const cand = await trx('users as u')
       .select('u.id')
       .where({ 'u.host_verification': 'approved', 'u.availability': 'online', 'u.status': 'active' })
-      .whereNot('u.id', userId)
+      .whereNotIn('u.id', tried)
       .whereNotExists(function () {
         this.select(1)
           .from('blocks as b')
@@ -65,12 +66,16 @@ async function findAndOffer(trx, userId, searchId, rate, now) {
       .orderByRaw('RAND()')
       .first();
     if (!cand) return null;
+    tried.push(cand.id);
 
     // Re-check under a lock: another searcher may have taken this host meanwhile.
+    // Both reads must be locking reads: under REPEATABLE READ a plain SELECT returns the
+    // snapshot taken earlier in this transaction and would miss an offer committed since.
     const host = await lockUser(trx, cand.id);
     const pending = await trx('match_offers')
       .where({ host_id: host.id, status: 'offered' })
       .andWhere('expires_at', '>', now)
+      .forUpdate()
       .first('id');
     if (pending || host.availability !== 'online' || host.status !== 'active') continue;
 

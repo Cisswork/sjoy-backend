@@ -1,22 +1,38 @@
-// Background loop: missed-call timeout and per-minute billing. Safe to run on more than one
-// server because every step re-checks the call under a row lock.
+// Background loops. Billing and ring timeout re-check every call under a row lock.
+// The presence sweep relies on this process's sockets, so run one API server
+// (or add a shared Socket.IO adapter first).
 import { ringTimeoutTick, billingTick } from '../services/calls.js';
+import { sweepDisconnected } from '../services/presence.js';
+import { cleanupTick } from '../services/auth.js';
 
 const TICK_MS = 2000;
+const SWEEP_MS = 15_000;
+const CLEANUP_MS = 60 * 60 * 1000;
 
-export function startJobs() {
+// Runs fn every ms; skips a run while the previous one is still going.
+function every(ms, name, fn) {
   let running = false;
-  const timer = setInterval(async () => {
+  return setInterval(async () => {
     if (running) return;
     running = true;
     try {
-      await ringTimeoutTick();
-      await billingTick();
+      await fn();
     } catch (err) {
-      console.error('[jobs]', err);
+      console.error(`[jobs:${name}]`, err);
     } finally {
       running = false;
     }
-  }, TICK_MS);
-  return () => clearInterval(timer);
+  }, ms);
+}
+
+export function startJobs() {
+  const timers = [
+    every(TICK_MS, 'calls', async () => {
+      await ringTimeoutTick();
+      await billingTick();
+    }),
+    every(SWEEP_MS, 'presence', sweepDisconnected),
+    every(CLEANUP_MS, 'cleanup', cleanupTick),
+  ];
+  return () => timers.forEach(clearInterval);
 }

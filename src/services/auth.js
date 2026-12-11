@@ -92,14 +92,18 @@ export async function verifyOtp(body) {
   const now = new Date();
   if (!otp || otp.consumed_at) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
   if (new Date(otp.expires_at) <= now) throw new AppError(401, 'OTP_EXPIRED', 'Code expired. Request a new one.');
-  if (otp.attempts >= OTP_MAX_ATTEMPTS) throw tooManyRequests('Too many wrong attempts. Request a new code.');
+
+  // Count the attempt before comparing, in one statement. Parallel guesses each need their own
+  // row update, so they cannot all slip past the limit by reading the same old count.
+  const counted = await db('otp_codes')
+    .where({ id: otp.id })
+    .andWhere('attempts', '<', OTP_MAX_ATTEMPTS)
+    .increment('attempts', 1);
+  if (!counted) throw tooManyRequests('Too many wrong attempts. Request a new code.');
 
   const expected = Buffer.from(otp.code_hash, 'hex');
   const actual = Buffer.from(otpHash(dialCode, phone, code), 'hex');
-  if (!crypto.timingSafeEqual(expected, actual)) {
-    await db('otp_codes').where({ id: otp.id }).increment('attempts', 1);
-    throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
-  }
+  if (!crypto.timingSafeEqual(expected, actual)) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
   // Burn the code. The WHERE makes a second concurrent verify fail.
   const burned = await db('otp_codes').where({ id: otp.id }).whereNull('consumed_at').update({ consumed_at: now });
   if (!burned) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
@@ -143,6 +147,17 @@ export async function logout(sessionId) {
   await db('sessions').where({ id: sessionId }).whereNull('revoked_at').update({ revoked_at: new Date() });
   await db('devices').where({ session_id: sessionId }).del();
   return { ok: true };
+}
+
+// Hourly housekeeping. OTP rows are only needed for the 1-hour send limit; sessions are kept
+// a week after they expire or are revoked.
+export async function cleanupTick() {
+  const now = new Date();
+  await db('otp_codes').where('created_at', '<', addSeconds(now, -86400)).del();
+  const weekAgo = addSeconds(now, -7 * 86400);
+  await db('sessions')
+    .where((w) => w.where('expires_at', '<', weekAgo).orWhere('revoked_at', '<', weekAgo))
+    .del();
 }
 
 // Used by HTTP middleware and the socket handshake.
