@@ -36,8 +36,9 @@ point `DB_*` at it; `db:setup` creates the database if the user is allowed to.
 The web admin panel (`../sjoy-frontend`) calls these routes. Admins are separate from app users. They sign in
 with an email and password, with no OTP, and their token works only on `/v1/admin`.
 
-Admin accounts are made on the server with the CLI. New and reset passwords are generated and printed once;
-the admin changes it in the panel under *My account*:
+The first Super Admin is made on the server with the CLI; after that a Super Admin adds, edits, disables and
+resets admins in the panel (*Admins*). New and reset passwords are generated and shown once; the admin changes
+it in the panel under *My account*. The CLI stays for when nobody can log in:
 
 ```bash
 npm run admin -- create --email you@example.com --name "Your Name"                    # Super Admin
@@ -49,9 +50,10 @@ npm run admin -- disable --email mod@example.com          # and enable
 
 | Role | Can |
 | --- | --- |
-| Super Admin | everything, including the audit log |
+| Super Admin | everything: also prices and settings, coin packages, gifts, admin accounts and the audit log |
 | Moderator | dashboard, users (suspend / block / reactivate), host KYC review and ID documents |
-| Finance, Support | dashboard, users and host applications, read only. Finance gets payments and payouts in phase 2. |
+| Finance | dashboard, users and hosts read only; payouts (settle, and the bank / UPI details), payments; sees prices |
+| Support | dashboard, users, hosts, payouts and payments, read only (no ID documents, no bank / UPI details) |
 
 The rules are in `src/services/admin/permissions.js`, and Swagger lists the roles on each route.
 
@@ -59,8 +61,14 @@ The rules are in `src/services/admin/permissions.js`, and Swagger lists the role
   or after 2 hours unused. After 5 wrong passwords the account is locked for 15 minutes. The database keeps only
   a SHA-256 of the token.
 - **Audit log:** every change is written to `audit_logs` in the same transaction as the change itself: account
-  status, host approve/reject, opening a KYC document, logins and password changes. Super Admin reads it at
-  `GET /v1/admin/audit-logs`.
+  status, host approve/reject, opening a KYC document or a payout's bank / UPI details, payouts paid or rejected,
+  price and catalog changes (only the fields that changed, before and after), admin accounts, logins and password
+  changes. Super Admin reads it at `GET /v1/admin/audit-logs`.
+- **Payouts** are paid outside the app. `POST /v1/admin/payouts/:id/paid` records the transfer reference (UTR)
+  and the rupees sent (`payout_requests.reference`, `paid_amount_inr`, `processed_by`); reject gives the coins
+  back to the host's earnings. Both send the host a push.
+- **Prices and catalog:** `PATCH /v1/admin/settings` and the coin package / gift routes. Calls, room entries,
+  gifts and orders keep the price they started with. Packages and gifts are hidden, never deleted.
 - **KYC files** are not public. They are served at `GET /v1/admin/hosts/:id/kyc/:kycId/:document` with
   `Cache-Control: no-store`, only to roles that may see them.
 - **Client IPs:** the panel forwards the browser's IP in `X-Forwarded-For`. Run the API with `TRUST_PROXY=1`,
@@ -82,8 +90,10 @@ reports, suspension (ends the live call), refresh/logout, and socket events. It 
 
 `npm run smoke:admin` (same server running) covers the admin API. It covers login and lock-out, sessions,
 the Support and Moderator limits, user search and the detail tabs, suspend/block/reactivate (the app then gets
-`ACCOUNT_SUSPENDED`), KYC approve/reject, document access, the dashboard and the audit log. It creates
-throwaway admins directly in the database, then disables them.
+`ACCOUNT_SUSPENDED`), KYC approve/reject, document access, the dashboard, payouts (who sees bank details, paid
+with a reference, reject returns the coins), payments, settings, coin packages, gifts, admin accounts and the
+audit log. It creates throwaway admins directly in the database, then disables them; it changes one price
+and puts it back.
 
 ## Production checklist
 
@@ -96,7 +106,7 @@ throwaway admins directly in the database, then disables them.
   PM2 cluster mode or several instances need a Socket.IO Redis adapter first.
 - Back up `storage/private` (KYC documents, voice notes) together with the database.
 
-## Dev-only routes (stand-ins for the payment webhook and admin screens not built yet)
+## Dev-only routes (testing stand-ins for the payment webhook and the admin panel)
 
 Enabled only when `NODE_ENV=development` and `ENABLE_DEV_ROUTES=true`.
 Every request needs header `x-dev-key: <DEV_ROUTES_KEY from .env>`.
@@ -158,5 +168,5 @@ never connected) and starts the same timer, so the app must keep its socket conn
   Note: iOS/Play store rules may require in-app purchase for coins and VIP.
 - **RTC provider**: `rtc` objects return `provider: "pending"` and an empty token.
 - **Push**: set `FIREBASE_SERVICE_ACCOUNT_PATH`; without it pushes are only logged.
-- **Admin panel, phases 2 and 3**: payments, payouts, settings (rates, packages, gifts) and reports review.
-  Until then, the dev routes above cover these.
+- **Admin panel, phase 3**: reports review, live calls and rooms, manual coin corrections.
+- **Payout rules**: no minimum payout and no coin-to-rupee rate are set yet; the admin enters the rupees sent.

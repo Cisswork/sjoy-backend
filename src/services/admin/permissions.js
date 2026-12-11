@@ -19,6 +19,15 @@ const PERMISSIONS = Object.freeze({
   // Identity and age-proof files. Every view is written to the audit log.
   'kyc.documents': ['super_admin', 'moderator'],
   'audit.view': ['super_admin'],
+  // Support can see payouts and orders to answer "where is my money" questions.
+  'payouts.view': ['super_admin', 'finance', 'support'],
+  // Settling payouts, and the bank / UPI details they are sent to. Viewing those is audited.
+  'payouts.manage': ['super_admin', 'finance'],
+  'payments.view': ['super_admin', 'finance', 'support'],
+  // Call rates, host share, VIP, room fee, coin packages and gifts.
+  'settings.view': ['super_admin', 'finance'],
+  'settings.edit': ['super_admin'],
+  'admins.manage': ['super_admin'],
 });
 
 export const PERMISSION_NAMES = Object.freeze(Object.keys(PERMISSIONS));

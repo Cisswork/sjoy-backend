@@ -211,6 +211,44 @@ is written to the audit log.
 | POST | [`/v1/admin/hosts/{id}/reject`](#post-v1adminhostsidreject--reject-application) | Reject application |
 | GET | [`/v1/admin/hosts/{id}/kyc/{kycId}/{document}`](#get-v1adminhostsidkyckyciddocument--id-document-file) | ID document file |
 
+**Admin: payouts**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/payouts`](#get-v1adminpayouts--payout-requests) | Payout requests |
+| GET | [`/v1/admin/payouts/{id}`](#get-v1adminpayoutsid--payout-request-detail) | Payout request detail |
+| POST | [`/v1/admin/payouts/{id}/paid`](#post-v1adminpayoutsidpaid--mark-payout-as-paid) | Mark payout as paid |
+| POST | [`/v1/admin/payouts/{id}/reject`](#post-v1adminpayoutsidreject--reject-payout) | Reject payout |
+
+**Admin: payments**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/payments`](#get-v1adminpayments--coin-and-vip-orders) | Coin and VIP orders |
+
+**Admin: settings, coin packages and gifts**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/settings`](#get-v1adminsettings--prices-and-settings) | Prices and settings |
+| PATCH | [`/v1/admin/settings`](#patch-v1adminsettings--change-prices-and-settings) | Change prices and settings |
+| GET | [`/v1/admin/coin-packages`](#get-v1admincoin-packages--coin-packages) | Coin packages |
+| POST | [`/v1/admin/coin-packages`](#post-v1admincoin-packages--add-coin-package) | Add coin package |
+| PATCH | [`/v1/admin/coin-packages/{id}`](#patch-v1admincoin-packagesid--change-or-hide-coin-package) | Change or hide coin package |
+| GET | [`/v1/admin/gifts`](#get-v1admingifts--gifts) | Gifts |
+| POST | [`/v1/admin/gifts`](#post-v1admingifts--add-gift) | Add gift |
+| PATCH | [`/v1/admin/gifts/{id}`](#patch-v1admingiftsid--change-or-hide-gift) | Change or hide gift |
+
+**Admin: admin accounts**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/admins`](#get-v1adminadmins--admin-accounts) | Admin accounts |
+| POST | [`/v1/admin/admins`](#post-v1adminadmins--add-admin) | Add admin |
+| PATCH | [`/v1/admin/admins/{id}`](#patch-v1adminadminsid--change-admin-name-or-role) | Change admin name or role |
+| POST | [`/v1/admin/admins/{id}/status`](#post-v1adminadminsidstatus--disable-or-enable-admin) | Disable or enable admin |
+| POST | [`/v1/admin/admins/{id}/reset-password`](#post-v1adminadminsidreset-password--reset-admin-password) | Reset admin password |
+
 **Admin: audit log**
 
 | Method | Path | What |
@@ -2284,7 +2322,7 @@ Use the voiceUrl from a message as it is. Supports Range requests.
 
 ### POST /v1/admin/auth/login — Admin login
 
-Email and password (admins are created on the server with `npm run admin -- create`). 5 wrong passwords in a row lock the account for 15 minutes.
+Email and password. A Super Admin adds admins in the panel; the first one is created on the server with `npm run admin -- create`. 5 wrong passwords in a row lock the account for 15 minutes.
 
 **Auth:** Public.
 
@@ -3299,6 +3337,866 @@ The uploaded file, not cached. Each view is written to the audit log.
 
 **Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
 
+## Admin: payouts
+
+### GET /v1/admin/payouts — Payout requests
+
+Waiting requests come oldest first (a queue); the others newest first. `q` finds a pay_ id, or the host by name, phone or usr_ id. totalCoins adds up the coins of every matching request (all pages).
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance, Support.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "pending" \| "paid" \| "rejected" \| "all" | no | default pending |
+| `method` | "upi" \| "bank" | no |  |
+| `host` | string | no | Only this host; e.g. `usr_5` |
+| `q` | string | no | Search text; 0-80 characters |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 25 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "pay_9",
+      "coins": 500,
+      "method": "upi",
+      "status": "paid",
+      "rejectReason": null,
+      "reference": "UTR 4455 6677",
+      "paidAmountInr": 250,
+      "processedBy": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      },
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "processedAt": "2026-12-11T09:15:00.000Z",
+      "host": {
+        "id": "usr_12",
+        "displayName": "Asha",
+        "avatarUrl": "",
+        "countryIso": "IN",
+        "dialCode": "91",
+        "phone": "9876543210",
+        "status": "active",
+        "isVip": false,
+        "vipExpiresAt": null,
+        "hostVerification": "none",
+        "availability": "offline",
+        "coinBalance": 250,
+        "earningsBalance": 0,
+        "createdAt": "2026-12-11T06:30:00.000Z"
+      }
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6,
+  "totalCoins": 1800
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+### GET /v1/admin/payouts/{id} — Payout request detail
+
+The UPI / bank details only for Super Admin and Finance; every time they are shown it is written to the audit log (payout.details_view).
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance, Support.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Payout id; e.g. `pay_1` |
+
+**Response 200** — [AdminPayoutDetail](#adminpayoutdetail)
+
+```json
+{
+  "payout": {
+    "id": "pay_9",
+    "coins": 500,
+    "method": "upi",
+    "status": "paid",
+    "rejectReason": null,
+    "reference": "UTR 4455 6677",
+    "paidAmountInr": 250,
+    "processedBy": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "processedAt": "2026-12-11T09:15:00.000Z"
+  },
+  "host": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "details": {
+    "vpa": "asha@okaxis"
+  },
+  "detailsHidden": false,
+  "history": [
+    {
+      "id": "pay_9",
+      "coins": 500,
+      "method": "upi",
+      "status": "paid",
+      "rejectReason": null,
+      "reference": "UTR 4455 6677",
+      "paidAmountInr": 250,
+      "processedBy": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      },
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "processedAt": "2026-12-11T09:15:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+### POST /v1/admin/payouts/{id}/paid — Mark payout as paid
+
+Send the money first (bank or UPI, outside the app), then record it here with the transfer reference (UTR) and the rupees sent. The coins were already taken from the host's earnings when they asked. Sends the host a push.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Payout id; e.g. `pay_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reference` | string | yes | Letters, digits, spaces and . / _ -; 4-100 characters; e.g. `UTR 4455 6677` |
+| `amountInr` | integer | yes | Whole rupees sent; 1 to 10000000; e.g. `250` |
+| `note` | string | no | For the audit log only; 0-500 characters; e.g. `Paid by IMPS` |
+
+```json
+{
+  "reference": "UTR 4455 6677",
+  "amountInr": 250,
+  "note": "Paid by IMPS"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "payout": {
+    "id": "pay_9",
+    "coins": 500,
+    "method": "upi",
+    "status": "paid",
+    "rejectReason": null,
+    "reference": "UTR 4455 6677",
+    "paidAmountInr": 250,
+    "processedBy": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "processedAt": "2026-12-11T09:15:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/payouts/{id}/reject — Reject payout
+
+The coins go back to the host's earnings balance; the app shows the reason. Sends the host a push.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Payout id; e.g. `pay_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | 3-500 characters; e.g. `Account number does not match the name` |
+
+```json
+{
+  "reason": "Account number does not match the name"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "payout": {
+    "id": "pay_9",
+    "coins": 500,
+    "method": "upi",
+    "status": "paid",
+    "rejectReason": null,
+    "reference": "UTR 4455 6677",
+    "paidAmountInr": 250,
+    "processedBy": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "processedAt": "2026-12-11T09:15:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+## Admin: payments
+
+### GET /v1/admin/payments — Coin and VIP orders
+
+Newest first. `q` finds an ord_ id, or the buyer by name, phone or usr_ id. paidAmountInr adds up the paid orders that match the filters (all pages).
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance, Support.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "pending" \| "paid" \| "failed" | no |  |
+| `purpose` | "coins" \| "vip" | no |  |
+| `user` | string | no | Only this user; e.g. `usr_12` |
+| `q` | string | no | Search text; 0-80 characters |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 25 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "ord_15",
+      "purpose": "coins",
+      "packageId": "pkg_2",
+      "amountInr": 99,
+      "coins": 250,
+      "vipDays": null,
+      "status": "paid",
+      "provider": "razorpay",
+      "providerOrderId": "order_Nk2...",
+      "providerPaymentId": "pay_Nk3...",
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "paidAt": "2026-12-11T06:31:00.000Z",
+      "user": {
+        "id": "usr_12",
+        "displayName": "Asha",
+        "avatarUrl": "",
+        "dialCode": "91",
+        "phone": "9876543210"
+      }
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6,
+  "paidAmountInr": 14990
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+## Admin: settings, coin packages and gifts
+
+### GET /v1/admin/settings — Prices and settings
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance.
+
+**Response 200** — [AdminSettings](#adminsettings)
+
+```json
+{
+  "settings": {
+    "voiceCoinsPerMinute": 4,
+    "videoCoinsPerMinute": 6,
+    "hostSharePercent": 40,
+    "vipName": "VIP",
+    "vipPriceInr": 299,
+    "vipValidityDays": 30,
+    "vipBenefits": [
+      "VIP badge on your profile"
+    ],
+    "roomEntryFeeCoins": 20
+  },
+  "updatedAt": "2026-12-11T09:15:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### PATCH /v1/admin/settings — Change prices and settings
+
+Send only what changes. Calls, room entries, gifts and orders already started keep their price; the app reads the new values from GET /config. Only real changes are saved and written to the audit log ({ before, after }); 400 "Nothing changed" otherwise.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `voiceCoinsPerMinute` | integer | no | 1 to 10000; e.g. `4` |
+| `videoCoinsPerMinute` | integer | no | 1 to 10000; e.g. `6` |
+| `hostSharePercent` | integer | no | 0 to 100; e.g. `40` |
+| `vipName` | string | no | 1-30 characters; e.g. `VIP` |
+| `vipPriceInr` | integer | no | 1 to 100000; e.g. `299` |
+| `vipValidityDays` | integer | no | 1 to 3650; e.g. `30` |
+| `vipBenefits` | string[] | no |  |
+| `roomEntryFeeCoins` | integer \| null | no | 1 to 100000; e.g. `20` |
+
+```json
+{
+  "voiceCoinsPerMinute": 4,
+  "videoCoinsPerMinute": 6,
+  "hostSharePercent": 40,
+  "vipName": "VIP",
+  "vipPriceInr": 299,
+  "vipValidityDays": 30,
+  "vipBenefits": [
+    "VIP badge"
+  ],
+  "roomEntryFeeCoins": 20
+}
+```
+
+**Response 200** — [AdminSettings](#adminsettings)
+
+```json
+{
+  "settings": {
+    "voiceCoinsPerMinute": 4,
+    "videoCoinsPerMinute": 6,
+    "hostSharePercent": 40,
+    "vipName": "VIP",
+    "vipPriceInr": 299,
+    "vipValidityDays": 30,
+    "vipBenefits": [
+      "VIP badge on your profile"
+    ],
+    "roomEntryFeeCoins": 20
+  },
+  "updatedAt": "2026-12-11T09:15:00.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### GET /v1/admin/coin-packages — Coin packages
+
+Hidden ones too, in app order.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "pkg_2",
+      "coins": 250,
+      "priceInr": 99,
+      "isPopular": true,
+      "isActive": true,
+      "sortOrder": 2,
+      "sold": 41,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### POST /v1/admin/coin-packages — Add coin package
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `coins` | integer | yes | 1 to 1000000; e.g. `250` |
+| `priceInr` | integer | yes | 1 to 100000; e.g. `99` |
+| `isPopular` | boolean | no | e.g. `false` |
+| `isActive` | boolean | no | e.g. `true` |
+| `sortOrder` | integer | no | 0 to 9999; e.g. `2` |
+
+```json
+{
+  "coins": 250,
+  "priceInr": 99,
+  "isPopular": false,
+  "isActive": true,
+  "sortOrder": 2
+}
+```
+
+**Response 200**
+
+```json
+{
+  "package": {
+    "id": "pkg_2",
+    "coins": 250,
+    "priceInr": 99,
+    "isPopular": true,
+    "isActive": true,
+    "sortOrder": 2,
+    "sold": 41,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### PATCH /v1/admin/coin-packages/{id} — Change or hide coin package
+
+Packages are hidden (isActive false), never deleted. Orders already started keep their price.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Coin package id; e.g. `pkg_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `coins` | integer | no | 1 to 1000000; e.g. `250` |
+| `priceInr` | integer | no | 1 to 100000; e.g. `99` |
+| `isPopular` | boolean | no | e.g. `false` |
+| `isActive` | boolean | no | e.g. `true` |
+| `sortOrder` | integer | no | 0 to 9999; e.g. `2` |
+
+```json
+{
+  "coins": 250,
+  "priceInr": 99,
+  "isPopular": false,
+  "isActive": true,
+  "sortOrder": 2
+}
+```
+
+**Response 200**
+
+```json
+{
+  "package": {
+    "id": "pkg_2",
+    "coins": 250,
+    "priceInr": 99,
+    "isPopular": true,
+    "isActive": true,
+    "sortOrder": 2,
+    "sold": 41,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+### GET /v1/admin/gifts — Gifts
+
+Hidden ones too, in app order.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "gft_1",
+      "name": "Rose",
+      "icon": "🌹",
+      "priceCoins": 10,
+      "isActive": true,
+      "sortOrder": 1,
+      "sent": 130,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### POST /v1/admin/gifts — Add gift
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `name` | string | yes | 1-40 characters; e.g. `Rose` |
+| `icon` | string | yes | An emoji, up to 16 characters; e.g. `🌹` |
+| `priceCoins` | integer | yes | 1 to 1000000; e.g. `10` |
+| `isActive` | boolean | no | e.g. `true` |
+| `sortOrder` | integer | no | 0 to 9999; e.g. `1` |
+
+```json
+{
+  "name": "Rose",
+  "icon": "🌹",
+  "priceCoins": 10,
+  "isActive": true,
+  "sortOrder": 1
+}
+```
+
+**Response 200**
+
+```json
+{
+  "gift": {
+    "id": "gft_1",
+    "name": "Rose",
+    "icon": "🌹",
+    "priceCoins": 10,
+    "isActive": true,
+    "sortOrder": 1,
+    "sent": 130,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### PATCH /v1/admin/gifts/{id} — Change or hide gift
+
+Gifts are hidden (isActive false), never deleted.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Gift id; e.g. `gft_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `name` | string | no | 1-40 characters; e.g. `Rose` |
+| `icon` | string | no | An emoji, up to 16 characters; e.g. `🌹` |
+| `priceCoins` | integer | no | 1 to 1000000; e.g. `10` |
+| `isActive` | boolean | no | e.g. `true` |
+| `sortOrder` | integer | no | 0 to 9999; e.g. `1` |
+
+```json
+{
+  "name": "Rose",
+  "icon": "🌹",
+  "priceCoins": 10,
+  "isActive": true,
+  "sortOrder": 1
+}
+```
+
+**Response 200**
+
+```json
+{
+  "gift": {
+    "id": "gft_1",
+    "name": "Rose",
+    "icon": "🌹",
+    "priceCoins": 10,
+    "isActive": true,
+    "sortOrder": 1,
+    "sent": 130,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+## Admin: admin accounts
+
+### GET /v1/admin/admins — Admin accounts
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "adm_1",
+      "email": "owner@example.com",
+      "name": "Riya",
+      "role": "super_admin",
+      "roleLabel": "Super Admin",
+      "status": "active",
+      "lastLoginAt": "2026-12-11T06:30:00.000Z",
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "lockedUntil": null
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### POST /v1/admin/admins — Add admin
+
+A password is generated and returned once; they change it under My account.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Rate limit:** 30 per 15 minutes per admin, with reset-password.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `email` | string | yes | 0-190 characters; e.g. `riya@example.com` |
+| `name` | string | yes | 1-80 characters; e.g. `Riya` |
+| `role` | "super_admin" \| "finance" \| "moderator" \| "support" | yes |  |
+
+```json
+{
+  "email": "riya@example.com",
+  "name": "Riya",
+  "role": "support"
+}
+```
+
+**Response 200** — [AdminAccountWithPassword](#adminaccountwithpassword)
+
+```json
+{
+  "admin": {
+    "id": "adm_1",
+    "email": "owner@example.com",
+    "name": "Riya",
+    "role": "super_admin",
+    "roleLabel": "Super Admin",
+    "status": "active",
+    "lastLoginAt": "2026-12-11T06:30:00.000Z",
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "lockedUntil": null
+  },
+  "password": "xY3kP9qLm2Rt8vWz"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### PATCH /v1/admin/admins/{id} — Change admin name or role
+
+A new role applies from their next request. You cannot change your own role, and one active Super Admin must stay.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Admin id; e.g. `adm_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `name` | string | no | 1-80 characters; e.g. `Riya` |
+| `role` | "super_admin" \| "finance" \| "moderator" \| "support" | no |  |
+
+```json
+{
+  "name": "Riya",
+  "role": "support"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "admin": {
+    "id": "adm_1",
+    "email": "owner@example.com",
+    "name": "Riya",
+    "role": "super_admin",
+    "roleLabel": "Super Admin",
+    "status": "active",
+    "lastLoginAt": "2026-12-11T06:30:00.000Z",
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "lockedUntil": null
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/admins/{id}/status — Disable or enable admin
+
+Disabling logs them out everywhere. Not for yourself; one active Super Admin must stay.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Admin id; e.g. `adm_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "active" \| "disabled" | yes |  |
+
+```json
+{
+  "status": "disabled"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "admin": {
+    "id": "adm_1",
+    "email": "owner@example.com",
+    "name": "Riya",
+    "role": "super_admin",
+    "roleLabel": "Super Admin",
+    "status": "active",
+    "lastLoginAt": "2026-12-11T06:30:00.000Z",
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "lockedUntil": null
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/admins/{id}/reset-password — Reset admin password
+
+New password returned once; also unlocks the account and logs them out everywhere. For your own password use POST /admin/auth/password.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Rate limit:** 30 per 15 minutes per admin, with add admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Admin id; e.g. `adm_1` |
+
+**Response 200** — [AdminAccountWithPassword](#adminaccountwithpassword)
+
+```json
+{
+  "admin": {
+    "id": "adm_1",
+    "email": "owner@example.com",
+    "name": "Riya",
+    "role": "super_admin",
+    "roleLabel": "Super Admin",
+    "status": "active",
+    "lastLoginAt": "2026-12-11T06:30:00.000Z",
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "lockedUntil": null
+  },
+  "password": "xY3kP9qLm2Rt8vWz"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
 ## Admin: audit log
 
 ### GET /v1/admin/audit-logs — Audit log
@@ -3313,8 +4211,8 @@ Every admin action, newest first.
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.password_reset" \| "admin.status" | no |  |
-| `target` | string | no | Id of what was changed; e.g. `usr_12` |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" | no |  |
+| `target` | string | no | Id of what was changed: usr_, kyc_, adm_, pay_, pkg_ or gft_; e.g. `usr_12` |
 | `admin` | string | no | Who did it; e.g. `adm_1` |
 | `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
 | `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 50 |
@@ -4041,14 +4939,14 @@ An admin panel account.
 | `token` | string | yes | Send as Authorization: Bearer <token>; e.g. `sjadm_Qm9yZ2V0LW1lLW5vdC1hLXJlYWwtdG9rZW4` |
 | `expiresAt` | string | yes | 12 hours after login. Also ends after 2 hours without a request; e.g. `2026-12-11T18:30:00.000Z` |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view"[] | yes |  |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage"[] | yes |  |
 
 ### AdminMe
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view"[] | yes | What this role may do; hide the rest in the panel |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage"[] | yes | What this role may do; hide the rest in the panel |
 | `session` | object | yes |  |
 | `session.expiresAt` | string | yes | e.g. `2026-12-11T18:30:00.000Z` |
 | `session.idleMinutes` | integer | yes | e.g. `120` |
@@ -4325,10 +5223,136 @@ DaySummary figures added up over the period
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `aud_51` |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.password_reset" \| "admin.status" | yes |  |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" | yes |  |
 | `admin` | [AdminRef](#adminref) \| null | yes |  |
-| `targetType` | "user" \| "admin" \| "verification" \| null | yes |  |
+| `targetType` | "user" \| "admin" \| "verification" \| "payout" \| "package" \| "gift" \| null | yes |  |
 | `targetId` | string \| null | yes | e.g. `usr_12` |
 | `details` | object \| null | yes | Depends on the action, e.g. { before, after, reason } |
 | `ip` | string | yes | e.g. `203.0.113.7` |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminPayout
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `pay_9` |
+| `coins` | integer | yes | e.g. `500` |
+| `method` | "upi" \| "bank" | yes |  |
+| `status` | "pending" \| "paid" \| "rejected" | yes |  |
+| `rejectReason` | string \| null | yes | Shown to the host in the app |
+| `reference` | string \| null | yes | Bank / UPI reference of the transfer, when paid from the panel; e.g. `UTR 4455 6677` |
+| `paidAmountInr` | integer \| null | yes | Rupees sent, when paid from the panel; e.g. `250` |
+| `processedBy` | [AdminRef](#adminref) \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `processedAt` | string \| null | yes | e.g. `2026-12-11T09:15:00.000Z` |
+
+### AdminPayoutItem
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `pay_9` |
+| `coins` | integer | yes | e.g. `500` |
+| `method` | "upi" \| "bank" | yes |  |
+| `status` | "pending" \| "paid" \| "rejected" | yes |  |
+| `rejectReason` | string \| null | yes | Shown to the host in the app |
+| `reference` | string \| null | yes | Bank / UPI reference of the transfer, when paid from the panel; e.g. `UTR 4455 6677` |
+| `paidAmountInr` | integer \| null | yes | Rupees sent, when paid from the panel; e.g. `250` |
+| `processedBy` | [AdminRef](#adminref) \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `processedAt` | string \| null | yes | e.g. `2026-12-11T09:15:00.000Z` |
+| `host` | [AdminUser](#adminuser) | yes |  |
+
+### AdminPayoutDetail
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `payout` | [AdminPayout](#adminpayout) | yes |  |
+| `host` | [AdminUser](#adminuser) | yes |  |
+| `details` | object \| null | yes | Where to send the money: { vpa } for UPI, { accountName, accountNumber, ifsc } for bank. null when your role may not see it (detailsHidden) or it cannot be decrypted on this server. |
+| `detailsHidden` | boolean | yes | true when your role may not see the details; e.g. `false` |
+| `history` | [AdminPayout](#adminpayout)[] | yes | The host's other payout requests, newest first (up to 10) |
+
+### AdminPayment
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `ord_15` |
+| `purpose` | "coins" \| "vip" | yes |  |
+| `packageId` | string \| null | yes | e.g. `pkg_2` |
+| `amountInr` | integer | yes | e.g. `99` |
+| `coins` | integer \| null | yes | e.g. `250` |
+| `vipDays` | integer \| null | yes |  |
+| `status` | "pending" \| "paid" \| "failed" | yes |  |
+| `provider` | string | yes | e.g. `razorpay` |
+| `providerOrderId` | string \| null | yes | e.g. `order_Nk2...` |
+| `providerPaymentId` | string \| null | yes | e.g. `pay_Nk3...` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `paidAt` | string \| null | yes | e.g. `2026-12-11T06:31:00.000Z` |
+| `user` | object | yes |  |
+| `user.id` | string | yes | e.g. `usr_12` |
+| `user.displayName` | string | yes | e.g. `Asha` |
+| `user.avatarUrl` | string | yes |  |
+| `user.dialCode` | string | yes | e.g. `91` |
+| `user.phone` | string | yes | e.g. `9876543210` |
+
+### AdminSettings
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `settings` | object | yes |  |
+| `settings.voiceCoinsPerMinute` | integer | yes | e.g. `4` |
+| `settings.videoCoinsPerMinute` | integer | yes | e.g. `6` |
+| `settings.hostSharePercent` | integer | yes | Host part of every call minute, room entry and gift; SJoy keeps the rest; e.g. `40` |
+| `settings.vipName` | string | yes | e.g. `VIP` |
+| `settings.vipPriceInr` | integer | yes | e.g. `299` |
+| `settings.vipValidityDays` | integer | yes | e.g. `30` |
+| `settings.vipBenefits` | string[] | yes |  |
+| `settings.roomEntryFeeCoins` | integer \| null | yes | Fee to enter a paid room; null = paid rooms are free to enter; e.g. `20` |
+| `updatedAt` | string \| null | yes | Last change to any setting; null = all defaults; e.g. `2026-12-11T09:15:00.000Z` |
+
+### AdminCoinPackage
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `pkg_2` |
+| `coins` | integer | yes | e.g. `250` |
+| `priceInr` | integer | yes | e.g. `99` |
+| `isPopular` | boolean | yes | e.g. `true` |
+| `isActive` | boolean | yes | false = hidden from the app; e.g. `true` |
+| `sortOrder` | integer | yes | Lower first; e.g. `2` |
+| `sold` | integer | yes | Paid orders of this package; e.g. `41` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminGift
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `gft_1` |
+| `name` | string | yes | e.g. `Rose` |
+| `icon` | string | yes | e.g. `🌹` |
+| `priceCoins` | integer | yes | e.g. `10` |
+| `isActive` | boolean | yes | false = hidden from the app; e.g. `true` |
+| `sortOrder` | integer | yes | Lower first; e.g. `1` |
+| `sent` | integer | yes | Times sent; e.g. `130` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminAccount
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `adm_1` |
+| `email` | string | yes | e.g. `owner@example.com` |
+| `name` | string | yes | e.g. `Riya` |
+| `role` | "super_admin" \| "finance" \| "moderator" \| "support" | yes |  |
+| `roleLabel` | string | yes | e.g. `Super Admin` |
+| `status` | "active" \| "disabled" | yes |  |
+| `lastLoginAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `lockedUntil` | string \| null | yes | Locked after 5 wrong passwords until then; a password reset unlocks |
+
+### AdminAccountWithPassword
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `admin` | [AdminAccount](#adminaccount) | yes |  |
+| `password` | string | yes | Shown only in this response. Give it to the admin privately; e.g. `xY3kP9qLm2Rt8vWz` |

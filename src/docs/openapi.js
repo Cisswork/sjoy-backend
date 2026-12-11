@@ -403,6 +403,10 @@ const T = {
   adminDashboard: 'Admin: dashboard',
   adminUsers: 'Admin: users',
   adminHosts: 'Admin: hosts and KYC',
+  adminPayouts: 'Admin: payouts',
+  adminPayments: 'Admin: payments',
+  adminSettings: 'Admin: settings, coin packages and gifts',
+  adminAdmins: 'Admin: admin accounts',
   adminAudit: 'Admin: audit log',
   dev: 'Dev only (testing stand-ins)',
 };
@@ -944,7 +948,7 @@ const paths = {
 };
 
 // Admin panel API lives in its own file.
-const admin = adminSpec({ S, obj, orNull, str, strOrNull, int, bool, oneOfStr, id, time, timeOrNull, arr, op, pathId, T });
+const admin = adminSpec({ S, obj, orNull, str, strOrNull, int, intOrNull, bool, oneOfStr, id, time, timeOrNull, arr, op, pathId, T });
 Object.assign(schemas, admin.schemas);
 Object.assign(paths, admin.paths);
 

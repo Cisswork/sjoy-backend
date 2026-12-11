@@ -56,7 +56,9 @@ const adminApi = (token) => ({
   token,
   get: (p) => api('GET', `/admin${p}`, { token }),
   post: (p, body = {}) => api('POST', `/admin${p}`, { token, body }),
+  patch: (p, body = {}) => api('PATCH', `/admin${p}`, { token, body }),
 });
+const numId = (publicId) => Number(publicId.split('_')[1]);
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
@@ -83,8 +85,8 @@ async function appLogin(name) {
 }
 
 const created = [];
-async function makeAdmin(role, password) {
-  const email = `smoke-${role}-${RUN}@test.local`;
+async function makeAdmin(role, password, tag = role) {
+  const email = `smoke-${tag}-${RUN}@test.local`;
   const now = new Date();
   const [id] = await db('admins').insert({
     email,
@@ -110,6 +112,7 @@ async function main() {
   const supportA = await makeAdmin('support', PW);
   const modA = await makeAdmin('moderator', PW);
   const lockA = await makeAdmin('finance', PW);
+  const finA = await makeAdmin('finance', PW, 'payouts');
 
   section('Login');
   check('wrong password -> 401 INVALID_CREDENTIALS', code(await api('POST', '/admin/auth/login', { body: { email: superA.email, password: 'nope-nope-nope' } })) === 'INVALID_CREDENTIALS');
@@ -269,6 +272,8 @@ async function main() {
   check('bad target -> 400', code(await SA.get('/audit-logs?target=xyz_1')) === 'VALIDATION');
   check('bad action -> 400', code(await SA.get('/audit-logs?action=nope')) === 'VALIDATION');
 
+  await phase2({ SA, SUP, MOD, FIN: adminApi(await adminLogin(finA)), superA, finA, H, U, order, pkgId: pkgs.body.items[0].id });
+
   section('Sessions and password');
   const t2 = await adminLogin(superA);
   check('wrong current password -> 400', code(await SA.post('/auth/password', { currentPassword: 'nope', newPassword: 'Another-pass-22' })) === 'VALIDATION');
@@ -291,6 +296,186 @@ async function main() {
   await db('admins').where({ id: supportA.id }).update({ status: 'disabled' });
   check('disabled admin: token 401', (await api('GET', '/admin/auth/me', { token: supToken })).status === 401);
   check('disabled admin: login 403', code(await api('POST', '/admin/auth/login', { body: { email: supportA.email, password: PW } })) === 'FORBIDDEN');
+}
+
+// Payouts, payments, settings, coin packages, gifts and admin accounts.
+async function phase2({ SA, SUP, MOD, FIN, superA, finA, H, U, order, pkgId }) {
+  section('Payouts');
+  // H was blocked above; earnings are put in straight, as no real call was billed.
+  await SA.post(`/users/${H.id}/status`, { status: 'active' });
+  await db('users').where({ id: numId(H.id) }).update({ earnings_balance: 500 });
+  const ask = (body) => api('POST', '/host/payouts', { token: H.token, body });
+  const p1 = (await ask({ coins: 100, method: 'upi', details: { vpa: 'smoke.host@okaxis' } })).body;
+  const p2 = (await ask({ coins: 50, method: 'bank', details: { accountName: 'Smoke Host', accountNumber: '123456789012', ifsc: 'HDFC0001234' } })).body;
+  const p3 = (await ask({ coins: 30, method: 'upi', details: { vpa: 'smoke.host@ybl' } })).body;
+  check('host made 3 payout requests', [p1, p2, p3].every((p) => p.status === 'pending'), [p1, p2, p3]);
+
+  check('moderator: no payouts', code(await MOD.get('/payouts')) === 'FORBIDDEN');
+  const supList = await SUP.get(`/payouts?host=${H.id}`);
+  check('support: payouts list', supList.status === 200 && supList.body.total === 3, supList.body);
+  const supOne = await SUP.get(`/payouts/${p1.id}`);
+  check('support: no bank / UPI details', supOne.status === 200 && supOne.body.details === null && supOne.body.detailsHidden === true, supOne.body);
+  check('support: cannot mark paid', code(await SUP.post(`/payouts/${p1.id}/paid`, { reference: 'UTR123456', amountInr: 50 })) === 'FORBIDDEN');
+
+  const pend = await FIN.get('/payouts?limit=100');
+  const ids = pend.body.items?.map((p) => p.id) ?? [];
+  check('pending queue oldest first', ids.indexOf(p1.id) > -1 && ids.indexOf(p1.id) < ids.indexOf(p3.id), ids);
+  check('pending total coins', pend.body.totalCoins >= 180 && pend.body.items.every((p) => p.status === 'pending'), pend.body.totalCoins);
+  check('host shown in list', pend.body.items?.find((p) => p.id === p1.id)?.host.displayName === 'Smoke Host');
+  const bank = await FIN.get(`/payouts?host=${H.id}&method=bank`);
+  check('method filter', bank.body.total === 1 && bank.body.items[0].id === p2.id, bank.body);
+  check('search by payout id', (await FIN.get(`/payouts?status=all&q=${p3.id}`)).body.items?.map((p) => p.id).join() === p3.id);
+  check('search by host phone', (await FIN.get(`/payouts?q=${H.phone}`)).body.total === 3);
+  check('bad status -> 400', code(await FIN.get('/payouts?status=maybe')) === 'VALIDATION');
+  check('bad payout id -> 404', (await FIN.get('/payouts/pay_abc')).status === 404);
+  check('unknown payout -> 404', (await FIN.get('/payouts/pay_99999999')).status === 404);
+
+  const d1 = await FIN.get(`/payouts/${p1.id}`);
+  check('finance: UPI details', d1.body.details?.vpa === 'smoke.host@okaxis' && d1.body.detailsHidden === false, d1.body);
+  check('payout detail: host and history', d1.body.host?.id === H.id && d1.body.history?.length === 2, d1.body);
+  const d2 = await FIN.get(`/payouts/${p2.id}`);
+  check('finance: bank details', d2.body.details?.accountNumber === '123456789012' && d2.body.details.ifsc === 'HDFC0001234', d2.body.details);
+
+  check('paid without reference -> 400', code(await FIN.post(`/payouts/${p1.id}/paid`, { amountInr: 50 })) === 'VALIDATION');
+  check('paid with 0 rupees -> 400', code(await FIN.post(`/payouts/${p1.id}/paid`, { reference: 'UTR123456', amountInr: 0 })) === 'VALIDATION');
+  check('paid with odd reference -> 400', code(await FIN.post(`/payouts/${p1.id}/paid`, { reference: 'UTR<script>', amountInr: 50 })) === 'VALIDATION');
+  const paid = await FIN.post(`/payouts/${p1.id}/paid`, { reference: 'UTR 4455 6677', amountInr: 50, note: 'Paid by IMPS' });
+  check(
+    'finance marks paid',
+    paid.body.payout?.status === 'paid' && paid.body.payout.reference === 'UTR 4455 6677' && paid.body.payout.paidAmountInr === 50 && paid.body.payout.processedBy?.email === finA.email,
+    paid.body,
+  );
+  check('paid again -> 409', code(await FIN.post(`/payouts/${p1.id}/paid`, { reference: 'UTR123456', amountInr: 50 })) === 'INVALID_STATE');
+  check('reject paid one -> 409', code(await FIN.post(`/payouts/${p1.id}/reject`, { reason: 'late' })) === 'INVALID_STATE');
+  check('reject without reason -> 400', code(await FIN.post(`/payouts/${p2.id}/reject`, {})) === 'VALIDATION');
+  const rej = await SA.post(`/payouts/${p2.id}/reject`, { reason: 'Account number does not match the name' });
+  check('super admin rejects', rej.body.payout?.status === 'rejected' && rej.body.payout.rejectReason === 'Account number does not match the name', rej.body);
+  const hostNow = await SA.get(`/users/${H.id}`);
+  check('rejected coins back in earnings', hostNow.body.user?.earningsBalance === 500 - 100 - 30, hostNow.body.user?.earningsBalance);
+  const appPays = await api('GET', '/host/payouts', { token: H.token });
+  const byId = Object.fromEntries((appPays.body.items ?? []).map((p) => [p.id, p]));
+  check('app sees paid and rejected', byId[p1.id]?.status === 'paid' && byId[p2.id]?.rejectReason === 'Account number does not match the name', appPays.body);
+  const devPaid = await api('POST', `/dev/payouts/${p3.id}/paid`, { dev: true });
+  check('dev route still settles', devPaid.body.status === 'paid', devPaid.body);
+  check('paid list', (await FIN.get(`/payouts?status=paid&host=${H.id}`)).body.total === 2);
+  const payAud = await SA.get(`/audit-logs?target=${p1.id}`);
+  const payActions = payAud.body.items?.map((a) => a.action) ?? [];
+  check('payout audit: details views and paid', payActions.includes('payout.paid') && payActions.filter((a) => a === 'payout.details_view').length === 1, payActions);
+  check(
+    'payout audit has rupees and reference',
+    payAud.body.items?.find((a) => a.action === 'payout.paid')?.details?.reference === 'UTR 4455 6677' && payAud.body.items[0].targetId === p1.id,
+    payAud.body.items?.[0],
+  );
+  check('reject logged', (await SA.get(`/audit-logs?target=${p2.id}&action=payout.reject`)).body.total === 1);
+
+  section('Payments');
+  check('moderator: no payments', code(await MOD.get('/payments')) === 'FORBIDDEN');
+  check('support: payments', (await SUP.get('/payments')).status === 200);
+  const vip = await api('POST', '/payments/orders', { token: U.token, body: { purpose: 'vip' } });
+  const mine = await FIN.get(`/payments?user=${U.id}`);
+  check('orders of one user', mine.body.total === 2 && mine.body.items[0].id === vip.body.id && mine.body.items[0].user.id === U.id, mine.body);
+  check('paid amount adds only paid orders', mine.body.paidAmountInr === order.body.amountInr, mine.body.paidAmountInr);
+  check('status filter', (await FIN.get(`/payments?user=${U.id}&status=pending`)).body.items?.map((o) => o.id).join() === vip.body.id);
+  check('purpose filter', (await FIN.get(`/payments?user=${U.id}&purpose=coins`)).body.items?.map((o) => o.id).join() === order.body.id);
+  check('search by order id', (await FIN.get(`/payments?q=${order.body.id}`)).body.items?.map((o) => o.id).join() === order.body.id);
+  check('search by phone', (await FIN.get(`/payments?q=${U.phone}`)).body.total === 2);
+  check('bad purpose -> 400', code(await FIN.get('/payments?purpose=gift')) === 'VALIDATION');
+
+  section('Settings');
+  check('support: no settings', code(await SUP.get('/settings')) === 'FORBIDDEN');
+  const s0 = await FIN.get('/settings');
+  check('finance: reads settings', s0.status === 200 && Number.isInteger(s0.body.settings?.videoCoinsPerMinute), s0.body);
+  const orig = s0.body.settings;
+  check('finance: cannot change', code(await FIN.patch('/settings', { videoCoinsPerMinute: 9 })) === 'FORBIDDEN');
+  check('empty change -> 400', code(await SA.patch('/settings', {})) === 'VALIDATION');
+  check('unknown setting -> 400', code(await SA.patch('/settings', { freeCoins: 5 })) === 'VALIDATION');
+  check('host share over 100 -> 400', code(await SA.patch('/settings', { hostSharePercent: 101 })) === 'VALIDATION');
+  check('no VIP benefits -> 400', code(await SA.patch('/settings', { vipBenefits: [] })) === 'VALIDATION');
+  check('same value -> 400', code(await SA.patch('/settings', { hostSharePercent: orig.hostSharePercent })) === 'VALIDATION');
+  const s1 = await SA.patch('/settings', { videoCoinsPerMinute: orig.videoCoinsPerMinute + 1, roomEntryFeeCoins: 25, voiceCoinsPerMinute: orig.voiceCoinsPerMinute });
+  check('change settings', s1.body.settings?.videoCoinsPerMinute === orig.videoCoinsPerMinute + 1 && s1.body.settings.roomEntryFeeCoins === 25, s1.body);
+  const cfg = await api('GET', '/config');
+  check('app config uses it', cfg.body.videoCoinsPerMinute === orig.videoCoinsPerMinute + 1 && cfg.body.roomEntryFeeCoins === 25, cfg.body);
+  const sAud = (await SA.get('/audit-logs?action=settings.update&limit=1')).body.items?.[0];
+  check(
+    'settings audit has only the changes',
+    sAud?.details?.after?.videoCoinsPerMinute === orig.videoCoinsPerMinute + 1 && !('voiceCoinsPerMinute' in (sAud.details.after ?? {})) && sAud.details.before.videoCoinsPerMinute === orig.videoCoinsPerMinute,
+    sAud,
+  );
+  const restore = await SA.patch('/settings', { videoCoinsPerMinute: orig.videoCoinsPerMinute, roomEntryFeeCoins: orig.roomEntryFeeCoins });
+  check('settings put back', restore.body.settings?.videoCoinsPerMinute === orig.videoCoinsPerMinute && restore.body.settings.roomEntryFeeCoins === orig.roomEntryFeeCoins, restore.body);
+
+  section('Coin packages and gifts');
+  const pk0 = await FIN.get('/coin-packages');
+  check('packages with sold counts', pk0.body.items?.find((p) => p.id === pkgId)?.sold >= 1, pk0.body.items);
+  check('finance: cannot add package', code(await FIN.post('/coin-packages', { coins: 10, priceInr: 5 })) === 'FORBIDDEN');
+  check('package price 0 -> 400', code(await SA.post('/coin-packages', { coins: 10, priceInr: 0 })) === 'VALIDATION');
+  check('package unknown field -> 400', code(await SA.post('/coin-packages', { coins: 10, priceInr: 5, bonus: 3 })) === 'VALIDATION');
+  const pk = await SA.post('/coin-packages', { coins: 999, priceInr: 77, sortOrder: 99 });
+  check('add package', pk.body.package?.coins === 999 && pk.body.package.isActive === true && pk.body.package.isPopular === false && pk.body.package.sold === 0, pk.body);
+  const appPk = () => api('GET', '/coin-packages', { token: U.token }).then((r) => r.body.items.some((p) => p.id === pk.body.package.id));
+  check('app sees new package', await appPk());
+  const pkOff = await SA.patch(`/coin-packages/${pk.body.package.id}`, { isActive: false, priceInr: 79 });
+  check('hide package', pkOff.body.package?.isActive === false && pkOff.body.package.priceInr === 79, pkOff.body);
+  check('app no longer sees it', !(await appPk()));
+  check('package same values -> 400', code(await SA.patch(`/coin-packages/${pk.body.package.id}`, { isActive: false })) === 'VALIDATION');
+  check('unknown package -> 404', (await SA.patch('/coin-packages/pkg_99999999', { coins: 5 })).status === 404);
+  const pkAud = await SA.get(`/audit-logs?target=${pk.body.package.id}`);
+  const upd = pkAud.body.items?.find((a) => a.action === 'package.update');
+  check('package audit with API names', upd?.details?.before?.priceInr === 77 && upd.details.after.isActive === false && pkAud.body.total === 2, pkAud.body.items);
+
+  check('gift icon too long -> 400', code(await SA.post('/gifts', { name: 'Big', icon: '🎈'.repeat(17), priceCoins: 5 })) === 'VALIDATION');
+  const gift = await SA.post('/gifts', { name: `Smoke ${RUN}`, icon: '🎈', priceCoins: 7 });
+  check('add gift', gift.body.gift?.icon === '🎈' && gift.body.gift.priceCoins === 7 && gift.body.gift.isActive === true, gift.body);
+  const appGift = () => api('GET', '/gifts', { token: U.token }).then((r) => r.body.items.some((g) => g.id === gift.body.gift.id));
+  check('app sees new gift', await appGift());
+  const gOff = await SA.patch(`/gifts/${gift.body.gift.id}`, { isActive: false });
+  check('hide gift', gOff.body.gift?.isActive === false && !(await appGift()), gOff.body);
+  check('gifts list', (await FIN.get('/gifts')).body.items?.some((g) => g.id === gift.body.gift.id && g.sent === 0));
+
+  section('Admin accounts');
+  check('finance: no admins list', code(await FIN.get('/admins')) === 'FORBIDDEN');
+  const list = await SA.get('/admins');
+  check('admins list', list.body.items?.some((a) => a.email === superA.email && a.lockedUntil === null), list.body);
+  const newEmail = `smoke-new-${RUN}@test.local`;
+  check('bad email -> 400', code(await SA.post('/admins', { email: 'nope', name: 'X', role: 'support' })) === 'VALIDATION');
+  check('bad role -> 400', code(await SA.post('/admins', { email: newEmail, name: 'X', role: 'owner' })) === 'VALIDATION');
+  const na = await SA.post('/admins', { email: ` ${newEmail.toUpperCase()} `, name: 'Smoke New', role: 'support' });
+  if (na.body.admin) created.push(numId(na.body.admin.id));
+  check('create admin, password once', na.body.admin?.email === newEmail && na.body.admin.role === 'support' && na.body.password?.length === 16, na.body);
+  check('same email again -> 409', code(await SA.post('/admins', { email: newEmail, name: 'Again', role: 'support' })) === 'INVALID_STATE');
+  const naId = na.body.admin.id;
+  const naToken = await adminLogin({ email: newEmail, password: na.body.password });
+  check('new admin can log in', !!naToken);
+  check('new support admin: no audit', code(await api('GET', '/admin/audit-logs', { token: naToken })) === 'FORBIDDEN');
+  const promoted = await SA.patch(`/admins/${naId}`, { role: 'moderator', name: 'Smoke Mod' });
+  check('change role and name', promoted.body.admin?.role === 'moderator' && promoted.body.admin.name === 'Smoke Mod', promoted.body);
+  const naMe = await api('GET', '/admin/auth/me', { token: naToken });
+  check('new role applies at once', naMe.body.permissions?.includes('hosts.review'), naMe.body.permissions);
+  check('own role -> 400', code(await SA.patch(`/admins/adm_${superA.id}`, { role: 'support' })) === 'VALIDATION');
+  check('nothing changed -> 400', code(await SA.patch(`/admins/${naId}`, { role: 'moderator' })) === 'VALIDATION');
+  const reset = await SA.post(`/admins/${naId}/reset-password`);
+  check('reset password', reset.body.password?.length === 16 && reset.body.password !== na.body.password, reset.body);
+  check('reset logs them out', (await api('GET', '/admin/auth/me', { token: naToken })).status === 401);
+  check('old password fails after reset', code(await api('POST', '/admin/auth/login', { body: { email: newEmail, password: na.body.password } })) === 'INVALID_CREDENTIALS');
+  const naToken2 = await adminLogin({ email: newEmail, password: reset.body.password });
+  check('own reset -> 400', code(await SA.post(`/admins/adm_${superA.id}/reset-password`)) === 'VALIDATION');
+  check('disable self -> 400', code(await SA.post(`/admins/adm_${superA.id}/status`, { status: 'disabled' })) === 'VALIDATION');
+  const dis = await SA.post(`/admins/${naId}/status`, { status: 'disabled' });
+  check('disable admin', dis.body.admin?.status === 'disabled', dis.body);
+  check('disabled: token dead', (await api('GET', '/admin/auth/me', { token: naToken2 })).status === 401);
+  check('disabled: login 403', code(await api('POST', '/admin/auth/login', { body: { email: newEmail, password: reset.body.password } })) === 'FORBIDDEN');
+  check('disable again -> 409', code(await SA.post(`/admins/${naId}/status`, { status: 'disabled' })) === 'INVALID_STATE');
+  check('enable admin', (await SA.post(`/admins/${naId}/status`, { status: 'active' })).body.admin?.status === 'active');
+  check('unknown admin -> 404', (await SA.patch('/admins/adm_99999999', { name: 'X' })).status === 404);
+  const adAud = await SA.get(`/audit-logs?target=${naId}&limit=50`);
+  const adActions = new Set(adAud.body.items?.map((a) => a.action));
+  check(
+    'admin changes logged with who',
+    ['admin.create', 'admin.update', 'admin.password_reset', 'admin.status'].every((a) => adActions.has(a)) &&
+      adAud.body.items.filter((a) => a.action !== 'auth.login').every((a) => a.admin?.email === superA.email),
+    adAud.body.items?.map((a) => [a.action, a.admin?.email]),
+  );
 }
 
 try {

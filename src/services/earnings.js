@@ -137,16 +137,25 @@ export async function listPayouts(user) {
   return { items: rows.map(serializePayout) };
 }
 
-// Admin: paid, or rejected (earnings are credited back).
-export async function settlePayout(payoutId, decision, reason = null) {
+// Admin: paid, or rejected (earnings are credited back). The panel also passes the bank/UPI
+// reference, the rupees sent, its admin id, and inTx to write the audit row in the same transaction.
+export async function settlePayout(payoutId, decision, reason = null, { reference = null, amountInr = null, adminId = null, inTx } = {}) {
   const payout = await withTx(async (trx) => {
     const p = await trx('payout_requests').where({ id: payoutId }).forUpdate().first();
     if (!p) throw notFound('Payout not found');
     if (p.status !== 'pending') throw invalidState('This payout is already settled');
     const now = new Date();
+    const paid = decision === 'paid';
     await trx('payout_requests')
       .where({ id: p.id })
-      .update({ status: decision, reject_reason: decision === 'rejected' ? reason || 'Rejected' : null, processed_at: now });
+      .update({
+        status: decision,
+        reject_reason: paid ? null : reason || 'Rejected',
+        reference: paid ? reference : null,
+        paid_amount_inr: paid ? amountInr : null,
+        processed_by: adminId,
+        processed_at: now,
+      });
     if (decision === 'rejected') {
       await lockUser(trx, p.host_id);
       await trx('users')
@@ -165,6 +174,7 @@ export async function settlePayout(payoutId, decision, reason = null) {
         updated_at: now,
       });
     }
+    if (inTx) await inTx(trx, p);
     return p;
   });
   pushToUser(payout.host_id, {

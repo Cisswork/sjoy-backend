@@ -4,7 +4,7 @@ import { ROLES, ROLE_LABELS, PERMISSION_NAMES, rolesFor } from '../services/admi
 import { AUDIT_ACTIONS } from '../services/admin/actions.js';
 
 export function adminSpec(h) {
-  const { S, obj, orNull, str, strOrNull, int, bool, oneOfStr, id, time, timeOrNull, arr, op, pathId, T } = h;
+  const { S, obj, orNull, str, strOrNull, int, intOrNull, bool, oneOfStr, id, time, timeOrNull, arr, op, pathId, T } = h;
 
   const offsetPageOf = (item) =>
     obj({
@@ -234,7 +234,7 @@ export function adminSpec(h) {
       id: id('aud', 51),
       action: oneOfStr(AUDIT_ACTIONS, 'user.status'),
       admin: orNull(S('AdminRef')),
-      targetType: { type: ['string', 'null'], enum: ['user', 'admin', 'verification', null], example: 'user' },
+      targetType: { type: ['string', 'null'], enum: ['user', 'admin', 'verification', 'payout', 'package', 'gift', null], example: 'user' },
       targetId: strOrNull('usr_12'),
       details: {
         type: ['object', 'null'],
@@ -244,7 +244,116 @@ export function adminSpec(h) {
       ip: str('203.0.113.7'),
       createdAt: time(),
     }),
+
+    AdminPayout: obj({
+      id: id('pay', 9),
+      coins: int(500),
+      method: oneOfStr(['upi', 'bank']),
+      status: oneOfStr(['pending', 'paid', 'rejected'], 'paid'),
+      rejectReason: strOrNull(null, { description: 'Shown to the host in the app' }),
+      reference: strOrNull('UTR 4455 6677', { description: 'Bank / UPI reference of the transfer, when paid from the panel' }),
+      paidAmountInr: intOrNull(250, { description: 'Rupees sent, when paid from the panel' }),
+      processedBy: orNull(S('AdminRef')),
+      createdAt: time(),
+      processedAt: timeOrNull('2026-12-11T09:15:00.000Z'),
+    }),
+    AdminPayoutItem: { allOf: [S('AdminPayout'), obj({ host: S('AdminUser') })] },
+    AdminPayoutDetail: obj({
+      payout: S('AdminPayout'),
+      host: S('AdminUser'),
+      details: {
+        type: ['object', 'null'],
+        description:
+          'Where to send the money: { vpa } for UPI, { accountName, accountNumber, ifsc } for bank. ' +
+          'null when your role may not see it (detailsHidden) or it cannot be decrypted on this server.',
+        example: { vpa: 'asha@okaxis' },
+      },
+      detailsHidden: bool(false, { description: 'true when your role may not see the details' }),
+      history: arr(S('AdminPayout'), { description: "The host's other payout requests, newest first (up to 10)" }),
+    }),
+    AdminPayment: {
+      allOf: [
+        S('AdminOrder'),
+        obj({
+          user: obj({ id: id('usr', 12), displayName: str('Asha'), avatarUrl: str(''), dialCode: str('91'), phone: str('9876543210') }),
+        }),
+      ],
+    },
+    AdminSettings: obj({
+      settings: obj({
+        voiceCoinsPerMinute: int(4),
+        videoCoinsPerMinute: int(6),
+        hostSharePercent: int(40, { description: 'Host part of every call minute, room entry and gift; SJoy keeps the rest' }),
+        vipName: str('VIP'),
+        vipPriceInr: int(299),
+        vipValidityDays: int(30),
+        vipBenefits: arr(str('VIP badge on your profile')),
+        roomEntryFeeCoins: intOrNull(20, { description: 'Fee to enter a paid room; null = paid rooms are free to enter' }),
+      }),
+      updatedAt: timeOrNull('2026-12-11T09:15:00.000Z', { description: 'Last change to any setting; null = all defaults' }),
+    }),
+    AdminCoinPackage: obj({
+      id: id('pkg', 2),
+      coins: int(250),
+      priceInr: int(99),
+      isPopular: bool(true),
+      isActive: bool(true, { description: 'false = hidden from the app' }),
+      sortOrder: int(2, { description: 'Lower first' }),
+      sold: int(41, { description: 'Paid orders of this package' }),
+      createdAt: time(),
+    }),
+    AdminGift: obj({
+      id: id('gft', 1),
+      name: str('Rose'),
+      icon: str('🌹'),
+      priceCoins: int(10),
+      isActive: bool(true, { description: 'false = hidden from the app' }),
+      sortOrder: int(1, { description: 'Lower first' }),
+      sent: int(130, { description: 'Times sent' }),
+      createdAt: time(),
+    }),
+    AdminAccount: {
+      allOf: [
+        S('Admin'),
+        obj({ lockedUntil: timeOrNull(null, { description: 'Locked after 5 wrong passwords until then; a password reset unlocks' }) }),
+      ],
+    },
+    AdminAccountWithPassword: obj({
+      admin: S('AdminAccount'),
+      password: str('xY3kP9qLm2Rt8vWz', { description: 'Shown only in this response. Give it to the admin privately' }),
+    }),
   };
+
+  const settingsBody = obj(
+    {
+      voiceCoinsPerMinute: int(4, { minimum: 1, maximum: 10000 }),
+      videoCoinsPerMinute: int(6, { minimum: 1, maximum: 10000 }),
+      hostSharePercent: int(40, { minimum: 0, maximum: 100 }),
+      vipName: str('VIP', { minLength: 1, maxLength: 30 }),
+      vipPriceInr: int(299, { minimum: 1, maximum: 100000 }),
+      vipValidityDays: int(30, { minimum: 1, maximum: 3650 }),
+      vipBenefits: arr(str('VIP badge', { maxLength: 120 }), { minItems: 1, maxItems: 10 }),
+      roomEntryFeeCoins: intOrNull(20, { minimum: 1, maximum: 100000 }),
+    },
+    { optional: ['voiceCoinsPerMinute', 'videoCoinsPerMinute', 'hostSharePercent', 'vipName', 'vipPriceInr', 'vipValidityDays', 'vipBenefits', 'roomEntryFeeCoins'] },
+  );
+  const packageFields = {
+    coins: int(250, { minimum: 1, maximum: 1000000 }),
+    priceInr: int(99, { minimum: 1, maximum: 100000 }),
+    isPopular: bool(false),
+    isActive: bool(true),
+    sortOrder: int(2, { minimum: 0, maximum: 9999 }),
+  };
+  const giftFields = {
+    name: str('Rose', { minLength: 1, maxLength: 40 }),
+    icon: str('🌹', { description: 'An emoji, up to 16 characters' }),
+    priceCoins: int(10, { minimum: 1, maximum: 1000000 }),
+    isActive: bool(true),
+    sortOrder: int(1, { minimum: 0, maximum: 9999 }),
+  };
+  const allOptional = (fields) => Object.keys(fields);
+  const adminName = str('Riya', { minLength: 1, maxLength: 80 });
+  const roleField = oneOfStr(ROLES, 'support');
 
   const A = (o) => op({ auth: 'admin', ...o });
 
@@ -254,7 +363,7 @@ export function adminSpec(h) {
         tag: T.adminAuth,
         summary: 'Admin login',
         description:
-          'Email and password (admins are created on the server with `npm run admin -- create`). ' +
+          'Email and password. A Super Admin adds admins in the panel; the first one is created on the server with `npm run admin -- create`. ' +
           '5 wrong passwords in a row lock the account for 15 minutes.',
         auth: 'none',
         body: obj({ email: str('owner@example.com'), password: str('correct horse battery') }),
@@ -413,6 +522,205 @@ export function adminSpec(h) {
       }),
     },
 
+    '/admin/payouts': {
+      get: A({
+        tag: T.adminPayouts,
+        summary: 'Payout requests',
+        description:
+          'Waiting requests come oldest first (a queue); the others newest first. `q` finds a pay_ id, or the host by name, phone or usr_ id. ' +
+          'totalCoins adds up the coins of every matching request (all pages).',
+        roles: roles('payouts.view'),
+        query: [
+          { name: 'status', schema: { type: 'string', enum: ['pending', 'paid', 'rejected', 'all'], default: 'pending' } },
+          { name: 'method', schema: { type: 'string', enum: ['upi', 'bank'] } },
+          { name: 'host', description: 'Only this host', schema: { type: 'string', example: 'usr_5' } },
+          { name: 'q', description: 'Search text', schema: { type: 'string', maxLength: 80 } },
+          ...pageQ(),
+        ],
+        response: {
+          allOf: [offsetPageOf(S('AdminPayoutItem')), obj({ totalCoins: int(1800, { description: 'Coins of all matching requests' }) })],
+        },
+        errors: ['VALIDATION', 'NOT_FOUND'],
+      }),
+    },
+    '/admin/payouts/{id}': {
+      get: A({
+        tag: T.adminPayouts,
+        summary: 'Payout request detail',
+        description:
+          `The UPI / bank details only for ${rolesFor('payouts.manage').map((r) => ROLE_LABELS[r]).join(' and ')}; ` +
+          'every time they are shown it is written to the audit log (payout.details_view).',
+        roles: roles('payouts.view'),
+        path: [pathId('pay', 'Payout')],
+        response: S('AdminPayoutDetail'),
+        errors: ['NOT_FOUND'],
+      }),
+    },
+    '/admin/payouts/{id}/paid': {
+      post: A({
+        tag: T.adminPayouts,
+        summary: 'Mark payout as paid',
+        description:
+          'Send the money first (bank or UPI, outside the app), then record it here with the transfer reference (UTR) and the rupees sent. ' +
+          'The coins were already taken from the host\'s earnings when they asked. Sends the host a push.',
+        roles: roles('payouts.manage'),
+        path: [pathId('pay', 'Payout')],
+        body: obj(
+          {
+            reference: str('UTR 4455 6677', { minLength: 4, maxLength: 100, description: 'Letters, digits, spaces and . / _ -' }),
+            amountInr: int(250, { minimum: 1, maximum: 10000000, description: 'Whole rupees sent' }),
+            note: str('Paid by IMPS', { maxLength: 500, description: 'For the audit log only' }),
+          },
+          { optional: ['note'] },
+        ),
+        response: obj({ payout: S('AdminPayout') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/payouts/{id}/reject': {
+      post: A({
+        tag: T.adminPayouts,
+        summary: 'Reject payout',
+        description: 'The coins go back to the host\'s earnings balance; the app shows the reason. Sends the host a push.',
+        roles: roles('payouts.manage'),
+        path: [pathId('pay', 'Payout')],
+        body: obj({ reason: str('Account number does not match the name', { minLength: 3, maxLength: 500 }) }),
+        response: obj({ payout: S('AdminPayout') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+
+    '/admin/payments': {
+      get: A({
+        tag: T.adminPayments,
+        summary: 'Coin and VIP orders',
+        description:
+          'Newest first. `q` finds an ord_ id, or the buyer by name, phone or usr_ id. ' +
+          'paidAmountInr adds up the paid orders that match the filters (all pages).',
+        roles: roles('payments.view'),
+        query: [
+          { name: 'status', schema: { type: 'string', enum: ['pending', 'paid', 'failed'] } },
+          { name: 'purpose', schema: { type: 'string', enum: ['coins', 'vip'] } },
+          { name: 'user', description: 'Only this user', schema: { type: 'string', example: 'usr_12' } },
+          { name: 'q', description: 'Search text', schema: { type: 'string', maxLength: 80 } },
+          ...pageQ(),
+        ],
+        response: { allOf: [offsetPageOf(S('AdminPayment')), obj({ paidAmountInr: int(14990) })] },
+        errors: ['VALIDATION', 'NOT_FOUND'],
+      }),
+    },
+
+    '/admin/settings': {
+      get: A({ tag: T.adminSettings, summary: 'Prices and settings', roles: roles('settings.view'), response: S('AdminSettings') }),
+      patch: A({
+        tag: T.adminSettings,
+        summary: 'Change prices and settings',
+        description:
+          'Send only what changes. Calls, room entries, gifts and orders already started keep their price; the app reads the new values from GET /config. ' +
+          'Only real changes are saved and written to the audit log ({ before, after }); 400 "Nothing changed" otherwise.',
+        roles: roles('settings.edit'),
+        body: settingsBody,
+        response: S('AdminSettings'),
+        errors: ['VALIDATION'],
+      }),
+    },
+    '/admin/coin-packages': {
+      get: A({ tag: T.adminSettings, summary: 'Coin packages', description: 'Hidden ones too, in app order.', roles: roles('settings.view'), response: obj({ items: arr(S('AdminCoinPackage')) }) }),
+      post: A({
+        tag: T.adminSettings,
+        summary: 'Add coin package',
+        roles: roles('settings.edit'),
+        body: obj(packageFields, { optional: ['isPopular', 'isActive', 'sortOrder'] }),
+        response: obj({ package: S('AdminCoinPackage') }),
+        errors: ['VALIDATION'],
+      }),
+    },
+    '/admin/coin-packages/{id}': {
+      patch: A({
+        tag: T.adminSettings,
+        summary: 'Change or hide coin package',
+        description: 'Packages are hidden (isActive false), never deleted. Orders already started keep their price.',
+        roles: roles('settings.edit'),
+        path: [pathId('pkg', 'Coin package')],
+        body: obj(packageFields, { optional: allOptional(packageFields) }),
+        response: obj({ package: S('AdminCoinPackage') }),
+        errors: ['VALIDATION', 'NOT_FOUND'],
+      }),
+    },
+    '/admin/gifts': {
+      get: A({ tag: T.adminSettings, summary: 'Gifts', description: 'Hidden ones too, in app order.', roles: roles('settings.view'), response: obj({ items: arr(S('AdminGift')) }) }),
+      post: A({
+        tag: T.adminSettings,
+        summary: 'Add gift',
+        roles: roles('settings.edit'),
+        body: obj(giftFields, { optional: ['isActive', 'sortOrder'] }),
+        response: obj({ gift: S('AdminGift') }),
+        errors: ['VALIDATION'],
+      }),
+    },
+    '/admin/gifts/{id}': {
+      patch: A({
+        tag: T.adminSettings,
+        summary: 'Change or hide gift',
+        description: 'Gifts are hidden (isActive false), never deleted.',
+        roles: roles('settings.edit'),
+        path: [pathId('gft', 'Gift')],
+        body: obj(giftFields, { optional: allOptional(giftFields) }),
+        response: obj({ gift: S('AdminGift') }),
+        errors: ['VALIDATION', 'NOT_FOUND'],
+      }),
+    },
+
+    '/admin/admins': {
+      get: A({ tag: T.adminAdmins, summary: 'Admin accounts', roles: roles('admins.manage'), response: obj({ items: arr(S('AdminAccount')) }) }),
+      post: A({
+        tag: T.adminAdmins,
+        summary: 'Add admin',
+        description: 'A password is generated and returned once; they change it under My account.',
+        roles: roles('admins.manage'),
+        body: obj({ email: str('riya@example.com', { maxLength: 190 }), name: adminName, role: roleField }),
+        response: S('AdminAccountWithPassword'),
+        errors: ['VALIDATION', 'INVALID_STATE'],
+        limit: '30 per 15 minutes per admin, with reset-password',
+      }),
+    },
+    '/admin/admins/{id}': {
+      patch: A({
+        tag: T.adminAdmins,
+        summary: 'Change admin name or role',
+        description: 'A new role applies from their next request. You cannot change your own role, and one active Super Admin must stay.',
+        roles: roles('admins.manage'),
+        path: [pathId('adm', 'Admin')],
+        body: obj({ name: adminName, role: roleField }, { optional: ['name', 'role'] }),
+        response: obj({ admin: S('AdminAccount') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/admins/{id}/status': {
+      post: A({
+        tag: T.adminAdmins,
+        summary: 'Disable or enable admin',
+        description: 'Disabling logs them out everywhere. Not for yourself; one active Super Admin must stay.',
+        roles: roles('admins.manage'),
+        path: [pathId('adm', 'Admin')],
+        body: obj({ status: oneOfStr(['active', 'disabled'], 'disabled') }),
+        response: obj({ admin: S('AdminAccount') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/admins/{id}/reset-password': {
+      post: A({
+        tag: T.adminAdmins,
+        summary: 'Reset admin password',
+        description: 'New password returned once; also unlocks the account and logs them out everywhere. For your own password use POST /admin/auth/password.',
+        roles: roles('admins.manage'),
+        path: [pathId('adm', 'Admin')],
+        response: S('AdminAccountWithPassword'),
+        errors: ['VALIDATION', 'NOT_FOUND'],
+        limit: '30 per 15 minutes per admin, with add admin',
+      }),
+    },
+
     '/admin/audit-logs': {
       get: A({
         tag: T.adminAudit,
@@ -421,7 +729,7 @@ export function adminSpec(h) {
         roles: roles('audit.view'),
         query: [
           { name: 'action', schema: { type: 'string', enum: AUDIT_ACTIONS } },
-          { name: 'target', description: 'Id of what was changed', schema: { type: 'string', example: 'usr_12' } },
+          { name: 'target', description: 'Id of what was changed: usr_, kyc_, adm_, pay_, pkg_ or gft_', schema: { type: 'string', example: 'usr_12' } },
           { name: 'admin', description: 'Who did it', schema: { type: 'string', example: 'adm_1' } },
           ...pageQ(50),
         ],

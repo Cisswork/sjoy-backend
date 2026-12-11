@@ -17,6 +17,19 @@ import {
 } from '../services/admin/users.js';
 import { listHostApplications, getHostApplication, approveHost, rejectHost, kycDocument } from '../services/admin/hosts.js';
 import { listAudit } from '../services/admin/audit.js';
+import { listPayouts, getPayout, markPayoutPaid, rejectPayout } from '../services/admin/payouts.js';
+import { listPayments } from '../services/admin/payments.js';
+import {
+  adminSettings,
+  patchSettings,
+  listCoinPackages,
+  createCoinPackage,
+  updateCoinPackage,
+  listGifts,
+  createGift,
+  updateGift,
+} from '../services/admin/catalog.js';
+import { listAdmins, createAdmin, updateAdmin, setAdminStatus, resetAdminPassword } from '../services/admin/admins.js';
 
 const router = Router();
 
@@ -72,6 +85,40 @@ router.get('/hosts/:id/kyc/:kycId/:document', allow('kyc.documents'), async (req
   });
   res.sendFile(file, { dotfiles: 'deny' });
 });
+
+router.get('/payouts', allow('payouts.view'), async (req, res) => res.json(await listPayouts(req.query)));
+router.get('/payouts/:id', allow('payouts.view'), async (req, res) => res.json(await getPayout(req.ctx, req.params.id)));
+router.post('/payouts/:id/paid', allow('payouts.manage'), async (req, res) =>
+  res.json(await markPayoutPaid(req.ctx, req.params.id, req.body)),
+);
+router.post('/payouts/:id/reject', allow('payouts.manage'), async (req, res) =>
+  res.json(await rejectPayout(req.ctx, req.params.id, req.body)),
+);
+
+router.get('/payments', allow('payments.view'), async (req, res) => res.json(await listPayments(req.query)));
+
+router.get('/settings', allow('settings.view'), async (req, res) => res.json(await adminSettings()));
+router.patch('/settings', allow('settings.edit'), async (req, res) => res.json(await patchSettings(req.ctx, req.body)));
+router.get('/coin-packages', allow('settings.view'), async (req, res) => res.json(await listCoinPackages()));
+router.post('/coin-packages', allow('settings.edit'), async (req, res) => res.json(await createCoinPackage(req.ctx, req.body)));
+router.patch('/coin-packages/:id', allow('settings.edit'), async (req, res) =>
+  res.json(await updateCoinPackage(req.ctx, req.params.id, req.body)),
+);
+router.get('/gifts', allow('settings.view'), async (req, res) => res.json(await listGifts()));
+router.post('/gifts', allow('settings.edit'), async (req, res) => res.json(await createGift(req.ctx, req.body)));
+router.patch('/gifts/:id', allow('settings.edit'), async (req, res) => res.json(await updateGift(req.ctx, req.params.id, req.body)));
+
+// New and reset passwords are in the response once, so these are rate limited like logins.
+const passwordLimit = perAdmin(30, 15 * MINUTE);
+router.get('/admins', allow('admins.manage'), async (req, res) => res.json(await listAdmins()));
+router.post('/admins', allow('admins.manage'), passwordLimit, async (req, res) => res.json(await createAdmin(req.ctx, req.body)));
+router.patch('/admins/:id', allow('admins.manage'), async (req, res) => res.json(await updateAdmin(req.ctx, req.params.id, req.body)));
+router.post('/admins/:id/status', allow('admins.manage'), async (req, res) =>
+  res.json(await setAdminStatus(req.ctx, req.params.id, req.body)),
+);
+router.post('/admins/:id/reset-password', allow('admins.manage'), passwordLimit, async (req, res) =>
+  res.json(await resetAdminPassword(req.ctx, req.params.id)),
+);
 
 router.get('/audit-logs', allow('audit.view'), async (req, res) => res.json(await listAudit(req.query)));
 
