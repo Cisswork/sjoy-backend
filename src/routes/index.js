@@ -10,6 +10,9 @@ import mediaRoutes from './media.js';
 
 export function apiRouter() {
   const r = Router();
+  r.get('/', (req, res) =>
+    res.json({ name: 'SJoy API', version: 'v1', docs: env.apiDocs ? `${env.publicBaseUrl}/docs` : null }),
+  );
   r.get('/health', (req, res) => res.json({ ok: true }));
   r.get('/config', async (req, res) => res.json(publicConfig(await getSettings())));
   r.use('/media', mediaRoutes);

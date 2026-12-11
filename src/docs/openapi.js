@@ -1,0 +1,983 @@
+// OpenAPI 3.1 description of the API.
+// Served as Swagger UI at /docs and raw at /docs/openapi.json; `npm run docs` turns it into API.md
+// and fails if a route in src/routes is missing here. Keep it in step with the routes.
+// No imports from config: this file must load without a .env.
+
+// ---------- Error codes ----------
+
+export const ERRORS = {
+  VALIDATION: [400, 'A field is missing or invalid; the message says which'],
+  UNAUTHORIZED: [401, 'No, expired or logged-out access token (or wrong x-dev-key)'],
+  OTP_INVALID: [401, 'Wrong code, or the code was already used'],
+  OTP_EXPIRED: [401, 'Code older than 5 minutes; request a new one'],
+  INSUFFICIENT_COINS: [402, 'Not enough coins (or earnings, for payouts)'],
+  FORBIDDEN: [403, 'Not allowed for this account (message says why)'],
+  USER_BLOCKED: [403, 'One of the two users has blocked the other'],
+  HOST_NOT_APPROVED: [403, 'Needs an approved host account'],
+  AGE_NOT_CONFIRMED: [403, 'Call POST /me/age-confirmation first'],
+  PROFILE_INCOMPLETE: [403, 'Set a display name first (PATCH /me)'],
+  ACCOUNT_SUSPENDED: [403, 'Account suspended by admin; only GET /me and logout work'],
+  ACCOUNT_BLOCKED: [403, 'Account blocked by admin; only GET /me and logout work'],
+  LINK_EXPIRED: [403, 'Signed media link expired or changed; reload the messages'],
+  NOT_FOUND: [404, 'The item does not exist (or is hidden because of a block)'],
+  ALREADY_IN_CALL: [409, 'You already have an open call (or a live room)'],
+  HOST_UNAVAILABLE: [409, 'Host is offline, busy or suspended'],
+  INVALID_STATE: [409, 'Not possible in the current state (message says why)'],
+  ROOM_ENDED: [409, 'The room has ended'],
+  OFFER_EXPIRED: [409, 'Match offer expired, was used, or the host left'],
+  TOO_MANY_REQUESTS: [429, 'Rate limit hit, or 5 wrong OTP attempts'],
+  INTERNAL: [500, 'Server error'],
+  SMS_NOT_CONFIGURED: [503, 'Production only: SMS provider not set up yet'],
+};
+
+// ---------- Small schema helpers ----------
+
+const S = (name) => ({ $ref: `#/components/schemas/${name}` });
+const orNull = (schema) => ({ anyOf: [schema, { type: 'null' }] });
+const str = (example, extra = {}) => ({ type: 'string', example, ...extra });
+const strOrNull = (example, extra = {}) => ({ type: ['string', 'null'], example, ...extra });
+const int = (example, extra = {}) => ({ type: 'integer', example, ...extra });
+const intOrNull = (example, extra = {}) => ({ type: ['integer', 'null'], example, ...extra });
+const bool = (example, extra = {}) => ({ type: 'boolean', example, ...extra });
+const oneOfStr = (values, example = values[0], extra = {}) => ({ type: 'string', enum: values, example, ...extra });
+const id = (prefix, n = 1, extra = {}) => ({ type: 'string', example: `${prefix}_${n}`, ...extra });
+const time = (example = '2026-12-11T06:30:00.000Z', extra = {}) => ({ type: 'string', format: 'date-time', example, ...extra });
+const timeOrNull = (example = null, extra = {}) => ({ type: ['string', 'null'], format: 'date-time', example, ...extra });
+const arr = (items, extra = {}) => ({ type: 'array', items, ...extra });
+
+// Object with every property required unless listed in `optional`.
+function obj(properties, { optional = [], description } = {}) {
+  return {
+    type: 'object',
+    ...(description ? { description } : {}),
+    required: Object.keys(properties).filter((k) => !optional.includes(k)),
+    properties,
+  };
+}
+
+const page = (item, extra = {}) =>
+  obj({
+    ...extra,
+    items: arr(item),
+    nextCursor: strOrNull(null, { description: 'Send as ?cursor= to get the next page; null = no more pages' }),
+  });
+
+// ---------- Components ----------
+
+const schemas = {
+  Error: obj({
+    error: obj({ code: str('VALIDATION', { enum: Object.keys(ERRORS) }), message: str('phone is required') }),
+  }),
+  Ok: obj({ ok: { type: 'boolean', const: true, example: true } }),
+
+  Account: obj(
+    {
+      id: id('usr', 12),
+      countryIso: str('IN'),
+      dialCode: str('91'),
+      phone: str('9876543210'),
+      displayName: str('Asha', { description: 'Empty string until set with PATCH /me' }),
+      bio: str('Hello there'),
+      avatarUrl: str('https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg', {
+        description: 'Empty string when no photo',
+      }),
+      ageConfirmed: bool(true),
+      status: oneOfStr(['active', 'suspended', 'blocked']),
+      isVip: bool(false),
+      vipExpiresAt: timeOrNull(),
+      hostVerification: oneOfStr(['none', 'pending', 'approved', 'rejected']),
+      availability: oneOfStr(['online', 'offline', 'busy'], 'offline', {
+        description: 'Hosts only. "busy" is set by the server during a call or a live room',
+      }),
+      coinBalance: int(250),
+    },
+    { description: 'Your own account. Never shown to other users.' },
+  ),
+  Peer: obj(
+    {
+      id: id('usr', 5),
+      displayName: str('Maya'),
+      avatarUrl: str('https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png'),
+      isVip: bool(false),
+    },
+    { description: 'Another user as others see them (no phone, no balance).' },
+  ),
+  PeerWithAvailability: obj({
+    id: id('usr', 5),
+    displayName: str('Maya'),
+    avatarUrl: str(''),
+    isVip: bool(false),
+    availability: oneOfStr(['online', 'offline', 'busy'], 'online'),
+  }),
+  HostItem: obj({
+    id: id('usr', 5),
+    displayName: str('Maya'),
+    bio: str('Let us talk music'),
+    avatarUrl: str(''),
+    availability: oneOfStr(['online', 'busy', 'offline']),
+    isVip: bool(false),
+    isHost: bool(true),
+  }),
+  Verification: obj({
+    status: oneOfStr(['none', 'pending', 'approved', 'rejected'], 'pending'),
+    age: intOrNull(24),
+    fullName: strOrNull('Maya Rao'),
+    rejectReason: strOrNull(null, { description: 'Only when status is rejected' }),
+    submittedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
+  }),
+  Session: obj({
+    accessToken: str('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...', { description: 'JWT, valid 1 hour. Send as Authorization: Bearer <token>' }),
+    refreshToken: str('kq3V0y2s7...', { description: 'Valid 30 days. Use POST /auth/refresh to get new tokens' }),
+    account: S('Account'),
+  }),
+  Tokens: obj({ accessToken: str('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...'), refreshToken: str('Zt8pQ1m4...') }),
+
+  LastMessage: obj({
+    type: oneOfStr(['text', 'voice']),
+    preview: str('See you at 8?', { description: 'Text cut at 100 characters, or "Voice note"' }),
+    createdAt: time(),
+  }),
+  Conversation: obj({
+    id: id('cnv', 3),
+    peer: S('PeerWithAvailability'),
+    lastMessage: orNull(S('LastMessage')),
+    unreadCount: int(2),
+  }),
+  Message: obj({
+    id: id('msg', 41),
+    senderId: id('usr', 12),
+    type: oneOfStr(['text', 'voice']),
+    text: strOrNull('See you at 8?', { description: 'Text messages only' }),
+    voiceUrl: strOrNull(null, {
+      description: 'Voice notes only. Signed link valid 24 hours; after that it returns 403 LINK_EXPIRED, so reload the messages',
+    }),
+    durationSeconds: intOrNull(null, { description: 'Voice notes only, 1-60' }),
+    createdAt: time(),
+  }),
+
+  Call: obj(
+    {
+      id: id('call', 7),
+      type: oneOfStr(['voice', 'video']),
+      status: oneOfStr(['ringing', 'active', 'ended', 'rejected', 'cancelled', 'missed'], 'active'),
+      ratePerMinute: int(4, { description: 'Coins per minute, fixed when the call started' }),
+      callerId: id('usr', 12),
+      calleeId: id('usr', 5),
+      coinsCharged: int(8),
+      peer: S('Peer'),
+      durationSeconds: int(75),
+      endReason: {
+        type: ['string', 'null'],
+        enum: ['hangup', 'rejected', 'cancelled', 'missed', 'insufficient_coins', 'admin', null],
+        example: null,
+      },
+      startedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
+      endedAt: timeOrNull(),
+      createdAt: time('2026-12-11T06:29:52.000Z'),
+      hostEarnings: int(3, { description: 'Only present when you are the host (callee)' }),
+    },
+    { optional: ['hostEarnings'], description: '`peer` is the other person in the call.' },
+  ),
+  Rtc: obj(
+    {
+      provider: str('pending', { description: 'RTC provider not chosen yet: "pending" with an empty token' }),
+      channel: str('call_7'),
+      token: str(''),
+      uid: id('usr', 12),
+      expiresAt: time('2026-12-11T07:30:00.000Z'),
+    },
+    { description: 'Voice/video connection details.' },
+  ),
+  CallWithRtc: { allOf: [S('Call'), obj({ rtc: S('Rtc') })] },
+  RoomRtc: obj({
+    provider: str('pending'),
+    channel: str('room_3'),
+    token: str(''),
+    uid: id('usr', 12),
+    role: oneOfStr(['publisher', 'subscriber'], 'subscriber', { description: 'publisher = the host (speaks), subscriber = listener' }),
+    expiresAt: time('2026-12-11T07:30:00.000Z'),
+  }),
+
+  MatchOffered: obj({
+    status: { type: 'string', const: 'offered', example: 'offered' },
+    offerId: id('off', 9),
+    host: S('Peer'),
+    ratePerMinute: int(6),
+    expiresInSeconds: int(20),
+  }),
+  MatchSearching: obj({ status: { type: 'string', const: 'searching', example: 'searching' } }),
+  MatchLeft: obj({ status: { type: 'string', const: 'left', example: 'left' } }),
+
+  Room: obj({
+    id: id('room', 3),
+    name: str('Night talk'),
+    status: oneOfStr(['live', 'ended']),
+    isPaid: bool(false),
+    entryFee: int(0, { description: 'Coins charged on each join; 0 = free' }),
+    listenerCount: int(4),
+    host: S('Peer'),
+  }),
+  RoomDetail: { allOf: [S('Room'), obj({ listeners: arr(S('Peer')) })] },
+  Gift: obj({ id: id('gft', 1), name: str('Rose'), icon: str('🌹'), priceCoins: int(10) }),
+  GiftSent: obj({ gift: S('Gift'), coinsCharged: int(10), coinBalance: int(230) }),
+
+  CoinPackage: obj({ id: id('pkg', 2), coins: int(250), priceInr: int(99), isPopular: bool(true) }),
+  Order: obj({
+    id: id('ord', 15),
+    purpose: oneOfStr(['coins', 'vip']),
+    amountInr: int(99),
+    coins: intOrNull(250, { description: 'null for VIP orders' }),
+    status: oneOfStr(['pending', 'paid', 'failed']),
+    provider: str('pending', { description: 'Payment provider not chosen yet' }),
+    providerPayload: { type: 'object', example: {}, description: 'Will carry the payment SDK data' },
+  }),
+  LedgerItem: obj({
+    id: id('led', 30),
+    type: oneOfStr(['purchase', 'call_charge', 'room_entry', 'gift', 'vip', 'refund', 'correction'], 'call_charge'),
+    direction: oneOfStr(['credit', 'debit'], 'debit'),
+    coins: int(8, { description: 'One row per call that grows each billed minute' }),
+    title: str('Voice call'),
+    status: oneOfStr(['pending', 'success', 'failed'], 'success'),
+    createdAt: time(),
+  }),
+  VipStatus: obj({
+    name: str('VIP'),
+    priceInr: int(299),
+    validityDays: int(30),
+    benefits: arr(str('VIP badge on your profile, in chat, and in voice rooms')),
+    active: bool(false),
+    expiresAt: timeOrNull(),
+  }),
+  EarningItem: obj({
+    id: id('led', 31),
+    type: oneOfStr(['call_earn', 'room_entry_earn', 'gift_earn']),
+    coins: int(2),
+    title: str('Voice call'),
+    createdAt: time(),
+  }),
+  Payout: obj({
+    id: id('pay', 2),
+    coins: int(500),
+    method: oneOfStr(['upi', 'bank']),
+    status: oneOfStr(['pending', 'paid', 'rejected']),
+    rejectReason: strOrNull(null),
+    createdAt: time(),
+  }),
+  Config: obj({
+    voiceCoinsPerMinute: int(4),
+    videoCoinsPerMinute: int(6),
+    hostSharePercent: int(40),
+    platformSharePercent: int(60),
+    vipName: str('VIP'),
+    vipPriceInr: int(299),
+    vipValidityDays: int(30),
+    vipBenefits: arr(str('VIP badge on your profile, in chat, and in voice rooms')),
+    roomEntryFeeCoins: intOrNull(null, { description: 'Fee for rooms marked paid; null = no paid rooms' }),
+  }),
+};
+
+// ---------- Operation builder ----------
+
+const AUTH_TEXT = {
+  none: 'Public.',
+  any: 'Bearer token. Works for suspended and blocked accounts too.',
+  active: 'Bearer token, active account.',
+  host: 'Bearer token, active account with an approved host application.',
+  dev: 'Development server only. Header `x-dev-key`.',
+  signed: 'No token: the link signature is the permission.',
+};
+
+function op({ tag, summary, description, auth = 'active', path = [], query = [], body, multipart, response, example, errors = [], limit }) {
+  const codes = [...errors];
+  if (['any', 'active', 'host', 'dev'].includes(auth)) codes.push('UNAUTHORIZED');
+  if (auth === 'active' || auth === 'host') codes.push('ACCOUNT_SUSPENDED', 'ACCOUNT_BLOCKED');
+  if (auth === 'host') codes.push('HOST_NOT_APPROVED');
+  if (limit) codes.push('TOO_MANY_REQUESTS');
+  const unique = [...new Set(codes)].sort((a, b) => ERRORS[a][0] - ERRORS[b][0]);
+
+  const responses = {};
+  if (response) {
+    responses[200] = response.content
+      ? response
+      : { description: 'OK', content: { 'application/json': { schema: response, ...(example ? { example } : {}) } } };
+  }
+  for (const code of unique) {
+    const [status, text] = ERRORS[code];
+    const r = (responses[status] ??= { description: '', content: { 'application/json': { schema: S('Error'), examples: {} } } });
+    r.description += `${r.description ? '; ' : ''}${code}: ${text}`;
+    r.content['application/json'].examples[code] = { value: { error: { code, message: text } } };
+  }
+
+  const notes = [description, `**Auth:** ${AUTH_TEXT[auth]}`, limit && `**Rate limit:** ${limit}.`].filter(Boolean);
+  const o = {
+    tags: [tag],
+    summary,
+    description: notes.join('\n\n'),
+    security: ['any', 'active', 'host'].includes(auth) ? [{ bearerAuth: [] }] : auth === 'dev' ? [{ devKey: [] }] : [],
+    'x-auth': auth,
+    'x-error-codes': unique,
+    responses,
+  };
+  const params = [
+    ...path.map((p) => ({ in: 'path', required: true, ...p })),
+    ...query.map((p) => ({ in: 'query', required: false, ...p })),
+  ];
+  if (params.length) o.parameters = params;
+  if (body) o.requestBody = { required: true, content: { 'application/json': { schema: body } } };
+  if (multipart) o.requestBody = { required: true, content: { 'multipart/form-data': { schema: multipart } } };
+  return o;
+}
+
+// Call examples as each action returns them (caller usr_12 calls host usr_5, voice, 4 coins/min, host share 40%).
+const callPeerHost = { id: 'usr_5', displayName: 'Maya', avatarUrl: '', isVip: false };
+const callPeerCaller = { id: 'usr_12', displayName: 'Asha', avatarUrl: '', isVip: false };
+const callBase = {
+  id: 'call_7', type: 'voice', status: 'ringing', ratePerMinute: 4, callerId: 'usr_12', calleeId: 'usr_5',
+  coinsCharged: 0, peer: callPeerHost, durationSeconds: 0, endReason: null,
+  startedAt: null, endedAt: null, createdAt: '2026-12-11T06:29:52.000Z',
+};
+const started = { startedAt: '2026-12-11T06:30:00.000Z' };
+const callEx = {
+  ringing: callBase,
+  cancelled: { ...callBase, status: 'cancelled', endReason: 'cancelled', endedAt: '2026-12-11T06:29:58.000Z' },
+  acceptedByHost: { ...callBase, ...started, status: 'active', coinsCharged: 4, peer: callPeerCaller, hostEarnings: 2 },
+  rejectedByHost: { ...callBase, status: 'rejected', endReason: 'rejected', endedAt: '2026-12-11T06:29:58.000Z', peer: callPeerCaller, hostEarnings: 0 },
+  ended: { ...callBase, ...started, status: 'ended', endReason: 'hangup', coinsCharged: 8, durationSeconds: 75, endedAt: '2026-12-11T06:31:15.000Z' },
+  matched: {
+    ...callBase, ...started, id: 'call_8', type: 'video', status: 'active', ratePerMinute: 6, coinsCharged: 6,
+    createdAt: '2026-12-11T06:30:00.000Z',
+    rtc: { provider: 'pending', channel: 'call_8', token: '', uid: 'usr_12', expiresAt: '2026-12-11T07:30:00.000Z' },
+  },
+};
+
+// Common parameters
+const pathId =(prefix, what, name = 'id') => ({
+  name,
+  description: `${what} id`,
+  schema: { type: 'string', pattern: `^${prefix}_[1-9][0-9]*$`, example: `${prefix}_1` },
+});
+const cursor = { name: 'cursor', description: 'nextCursor from the previous page. Leave out for the first page.', schema: { type: 'string' } };
+const limitQ = (max, def) => ({ name: 'limit', description: `Page size, 1-${max}`, schema: { type: 'integer', minimum: 1, maximum: max, default: def } });
+const paging = (max = 50, def = 20) => [cursor, limitQ(max, def)];
+const phoneFields = {
+  countryIso: str('IN', { description: 'ISO country code, 2 letters' }),
+  dialCode: str('91', { description: 'Country calling code, digits only (a number is also accepted). Must match countryIso' }),
+  phone: str('9876543210', { description: 'Digits only, no leading 0. India: 10 digits starting 6-9. Others: 6-15 digits' }),
+};
+const fileField = (description) => ({ type: 'string', format: 'binary', description });
+
+// ---------- Paths ----------
+
+const T = {
+  public: 'Public',
+  auth: 'Auth',
+  me: 'Me (account)',
+  hostSide: 'Host: verification, availability, earnings',
+  hosts: 'Hosts list',
+  chat: 'Chat',
+  block: 'Block',
+  calls: 'Calls',
+  match: 'Random match',
+  rooms: 'Voice rooms and gifts',
+  wallet: 'Coins, wallet and VIP',
+  reports: 'Reports',
+  media: 'Media',
+  dev: 'Dev only (testing stand-ins)',
+};
+
+const paths = {
+  '/': { get: op({ tag: T.public, summary: 'API info', auth: 'none', response: obj({ name: str('SJoy API'), version: str('v1'), docs: strOrNull('https://sjoybackend.cyberimpulses.com/docs') }) }) },
+  '/health': { get: op({ tag: T.public, summary: 'Health check', auth: 'none', response: obj({ ok: bool(true) }) }) },
+  '/config': {
+    get: op({ tag: T.public, summary: 'Prices and app settings', description: 'Call rates, host share, VIP price and benefits, room fee. Changed by admin.', auth: 'none', response: S('Config') }),
+  },
+
+  // Auth
+  '/auth/otp/send': {
+    post: op({
+      tag: T.auth,
+      summary: 'Send login code (OTP)',
+      description:
+        'Sends a 6-digit code valid for 5 minutes. At most 5 codes per number per hour.\n\n' +
+        'Development server: the code is always **123456** (OTP_DEV_CODE) and is printed in the server log; no SMS is sent.',
+      auth: 'none',
+      body: obj(phoneFields),
+      response: obj({ sent: bool(true), expiresInSeconds: int(300) }),
+      errors: ['VALIDATION', 'SMS_NOT_CONFIGURED'],
+      limit: '20 per hour per IP, plus 5 codes per hour per number',
+    }),
+  },
+  '/auth/otp/verify': {
+    post: op({
+      tag: T.auth,
+      summary: 'Verify code and log in',
+      description: 'Creates the account on first login. After 5 wrong codes, request a new code.',
+      auth: 'none',
+      body: obj({ ...phoneFields, code: str('123456', { description: '6 digits' }) }),
+      response: S('Session'),
+      errors: ['VALIDATION', 'OTP_INVALID', 'OTP_EXPIRED'],
+      limit: '60 per 15 minutes per IP',
+    }),
+  },
+  '/auth/refresh': {
+    post: op({
+      tag: T.auth,
+      summary: 'Get new tokens',
+      description: 'Rotates the refresh token: the old one stops working. Call it when an API returns 401.',
+      auth: 'none',
+      body: obj({ refreshToken: str('kq3V0y2s7...') }),
+      response: S('Tokens'),
+      errors: ['VALIDATION', 'UNAUTHORIZED'],
+      limit: '60 per 15 minutes per IP',
+    }),
+  },
+  '/auth/logout': {
+    post: op({ tag: T.auth, summary: 'Log out this device', description: 'Ends the session and removes its push token.', auth: 'any', response: S('Ok') }),
+  },
+
+  // Me
+  '/me': {
+    get: op({ tag: T.me, summary: 'My account', description: 'Use status to show a suspended/blocked screen.', auth: 'any', response: S('Account') }),
+    patch: op({
+      tag: T.me,
+      summary: 'Update display name / bio',
+      description: 'Send only the fields to change. A display name is needed before calls, match, rooms and gifts.',
+      body: obj(
+        {
+          displayName: str('Asha', { minLength: 1, maxLength: 32, description: 'Trimmed; cannot be blank' }),
+          bio: str('Hello there', { maxLength: 160 }),
+        },
+        { optional: ['displayName', 'bio'] },
+      ),
+      response: S('Account'),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/me/avatar': {
+    post: op({
+      tag: T.me,
+      summary: 'Upload profile photo',
+      description: 'JPEG or PNG, max 5 MB. The real file type is checked, not the file name.',
+      multipart: obj({ file: fileField('JPEG or PNG image') }),
+      response: S('Account'),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/me/age-confirmation': {
+    post: op({
+      tag: T.me,
+      summary: 'Confirm 18+',
+      description: 'Needed once before calls, random match, joining rooms and sending gifts.',
+      body: obj({ confirmed: { type: 'boolean', const: true, example: true } }),
+      response: S('Account'),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/me/device': {
+    put: op({
+      tag: T.me,
+      summary: 'Save push (FCM) token',
+      description: 'Call after login and whenever Firebase gives a new token. Removed on logout.',
+      body: obj({ token: str('fcm-token-from-firebase', { minLength: 1, maxLength: 512 }), platform: oneOfStr(['android', 'ios']) }),
+      response: S('Ok'),
+      errors: ['VALIDATION'],
+    }),
+  },
+
+  // Host side
+  '/host/verification': {
+    post: op({
+      tag: T.hostSide,
+      summary: 'Apply to become a host',
+      description: 'Any account can apply when its status is none or rejected. Documents are stored privately (never public). Admin approves or rejects.',
+      multipart: obj({
+        age: int(24, { minimum: 18, maximum: 120 }),
+        fullName: str('Maya Rao', { minLength: 1, maxLength: 80 }),
+        identity: fileField('ID document: JPEG, PNG or PDF, max 5 MB'),
+        ageProof: fileField('Age proof: JPEG, PNG or PDF, max 5 MB'),
+      }),
+      response: S('Verification'),
+      errors: ['VALIDATION', 'FORBIDDEN'],
+    }),
+    get: op({ tag: T.hostSide, summary: 'My host application status', response: S('Verification') }),
+  },
+  '/host/availability': {
+    patch: op({
+      tag: T.hostSide,
+      summary: 'Go online / offline',
+      description: 'Only online or offline. While in a call or live room the server shows busy.',
+      auth: 'host',
+      body: obj({ availability: oneOfStr(['online', 'offline']) }),
+      response: S('Account'),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/host/earnings': {
+    get: op({
+      tag: T.hostSide,
+      summary: 'Earnings balance and history',
+      description: 'today and thisMonth are in IST. Items are earning rows, newest first.',
+      auth: 'host',
+      query: paging(),
+      response: page(S('EarningItem'), { earningsBalance: int(1240), today: int(36), thisMonth: int(980) }),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/host/payouts': {
+    post: op({
+      tag: T.hostSide,
+      summary: 'Request a payout',
+      description: 'The coins leave the earnings balance at once. If admin rejects, they come back. Bank/UPI details are stored encrypted.',
+      auth: 'host',
+      body: {
+        oneOf: [
+          obj({ coins: int(500, { minimum: 1 }), method: { type: 'string', const: 'upi', example: 'upi' }, details: obj({ vpa: str('maya@okaxis') }) }),
+          obj({
+            coins: int(500, { minimum: 1 }),
+            method: { type: 'string', const: 'bank', example: 'bank' },
+            details: obj({
+              accountName: str('Maya Rao', { maxLength: 80 }),
+              accountNumber: str('123456789012', { description: '9-18 digits' }),
+              ifsc: str('HDFC0001234', { description: '4 letters, 0, 6 letters/digits' }),
+            }),
+          }),
+        ],
+      },
+      response: S('Payout'),
+      errors: ['VALIDATION', 'INSUFFICIENT_COINS'],
+    }),
+    get: op({ tag: T.hostSide, summary: 'My payout requests', description: 'Newest first, last 100.', auth: 'host', response: obj({ items: arr(S('Payout')) }) }),
+  },
+
+  // Hosts list
+  '/hosts': {
+    get: op({
+      tag: T.hosts,
+      summary: 'Browse hosts',
+      description: 'Online first, then busy, then offline. Hides yourself and anyone blocked either way.',
+      query: [{ name: 'availability', description: 'Filter', schema: oneOfStr(['online', 'offline', 'busy']) }, ...paging()],
+      response: page(S('HostItem')),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/hosts/{id}': {
+    get: op({ tag: T.hosts, summary: 'Host profile', path: [pathId('usr', 'Host user')], response: S('HostItem'), errors: ['NOT_FOUND'] }),
+  },
+
+  // Chat
+  '/conversations': {
+    get: op({
+      tag: T.chat,
+      summary: 'My chats',
+      description: 'Most recent activity first. Chats without messages and blocked chats are not listed.',
+      query: paging(),
+      response: page(S('Conversation')),
+      errors: ['VALIDATION'],
+    }),
+    post: op({
+      tag: T.chat,
+      summary: 'Open a chat with a user',
+      description: 'Returns the existing chat or creates it (lastMessage is null for a new one).',
+      body: obj({ userId: id('usr', 5) }),
+      response: S('Conversation'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'USER_BLOCKED'],
+      limit: '30 per minute',
+    }),
+  },
+  '/conversations/{id}/messages': {
+    get: op({
+      tag: T.chat,
+      summary: 'Messages of a chat',
+      description: 'Newest first.',
+      path: [pathId('cnv', 'Conversation')],
+      query: paging(100, 30),
+      response: page(S('Message')),
+      errors: ['VALIDATION', 'NOT_FOUND', 'FORBIDDEN'],
+    }),
+    post: op({
+      tag: T.chat,
+      summary: 'Send a text message',
+      description: 'Both users get the `chat.message` socket event; the other user also gets a push.',
+      path: [pathId('cnv', 'Conversation')],
+      body: obj({ type: { type: 'string', const: 'text', example: 'text' }, text: str('See you at 8?', { minLength: 1, maxLength: 2000, description: 'Cannot be blank' }) }),
+      response: S('Message'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'FORBIDDEN', 'USER_BLOCKED'],
+      limit: '60 per minute',
+    }),
+  },
+  '/conversations/{id}/voice-notes': {
+    post: op({
+      tag: T.chat,
+      summary: 'Send a voice note',
+      description: 'm4a or aac, max 60 seconds, max 5 MB. voiceUrl in the reply is a signed link valid 24 hours.',
+      path: [pathId('cnv', 'Conversation')],
+      multipart: obj({ file: fileField('m4a or aac audio') }),
+      response: S('Message'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'FORBIDDEN', 'USER_BLOCKED'],
+      limit: '20 per minute',
+    }),
+  },
+  '/conversations/{id}/read': {
+    post: op({ tag: T.chat, summary: 'Mark chat as read', path: [pathId('cnv', 'Conversation')], response: S('Ok'), errors: ['NOT_FOUND', 'FORBIDDEN'] }),
+  },
+
+  // Block
+  '/users/{id}/block': {
+    post: op({
+      tag: T.block,
+      summary: 'Block a user',
+      description: 'Hides chats and hosts both ways, and stops messages and calls between you.',
+      path: [pathId('usr', 'User')],
+      response: S('Ok'),
+      errors: ['VALIDATION', 'NOT_FOUND'],
+      limit: '30 per minute (with unblock)',
+    }),
+    delete: op({ tag: T.block, summary: 'Unblock a user', path: [pathId('usr', 'User')], response: S('Ok'), errors: ['VALIDATION', 'NOT_FOUND'], limit: '30 per minute (with block)' }),
+  },
+
+  // Calls
+  '/calls': {
+    get: op({ tag: T.calls, summary: 'Call history', description: 'Calls you made or received, newest first.', query: paging(), response: page(S('Call')), errors: ['VALIDATION'] }),
+    post: op({
+      tag: T.calls,
+      summary: 'Call a host',
+      description:
+        'Starts a ringing call; nothing is charged yet. The host gets `call.incoming` and a push. ' +
+        'Unanswered after 30 s it becomes missed. You need coins for at least one minute.\n\n' +
+        'Billing: minute 1 is charged when the host accepts, then each minute at its start. ' +
+        'If the next minute cannot be paid the call ends with endReason insufficient_coins (`call.low_balance` comes first).',
+      body: obj({ calleeId: id('usr', 5), type: oneOfStr(['voice', 'video']) }),
+      response: S('Call'),
+      example: callEx.ringing,
+      errors: ['VALIDATION', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'NOT_FOUND', 'HOST_NOT_APPROVED', 'USER_BLOCKED', 'ALREADY_IN_CALL', 'HOST_UNAVAILABLE', 'INSUFFICIENT_COINS'],
+      limit: '20 per minute',
+    }),
+  },
+  '/calls/{id}': {
+    get: op({ tag: T.calls, summary: 'Call details', path: [pathId('call', 'Call')], response: S('Call'), errors: ['NOT_FOUND', 'FORBIDDEN'] }),
+  },
+  '/calls/{id}/cancel': {
+    post: op({ tag: T.calls, summary: 'Cancel (caller, while ringing)', path: [pathId('call', 'Call')], response: S('Call'), example: callEx.cancelled, errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
+  },
+  '/calls/{id}/end': {
+    post: op({ tag: T.calls, summary: 'Hang up (either side, active call)', description: 'Both sides get `call.ended`.', path: [pathId('call', 'Call')], response: S('Call'), example: callEx.ended, errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
+  },
+  '/calls/{id}/rtc': {
+    post: op({ tag: T.calls, summary: 'Voice/video connection details', description: 'Only for an active call.', path: [pathId('call', 'Call')], response: S('Rtc'), errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
+  },
+  '/calls/{id}/accept': {
+    post: op({
+      tag: T.calls,
+      summary: 'Accept (host)',
+      description: 'Charges minute 1 and makes the call active; the caller gets `call.accepted`. 402 means the caller could not pay (the call ends); 409 means it already stopped ringing.',
+      auth: 'host',
+      path: [pathId('call', 'Call')],
+      response: S('Call'),
+      example: callEx.acceptedByHost,
+      errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE', 'INSUFFICIENT_COINS'],
+    }),
+  },
+  '/calls/{id}/reject': {
+    post: op({ tag: T.calls, summary: 'Reject (host)', description: 'The caller gets `call.rejected`.', auth: 'host', path: [pathId('call', 'Call')], response: S('Call'), example: callEx.rejectedByHost, errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
+  },
+
+  // Random match
+  '/match/start': {
+    post: op({
+      tag: T.match,
+      summary: 'Start / poll a random video match',
+      description:
+        'Returns an offer (a random online host, valid 20 s) or `searching`. While searching, call this again every ~3 s. ' +
+        'While an offer is valid, calling again returns the same offer. Needs coins for one video minute.',
+      response: { oneOf: [S('MatchOffered'), S('MatchSearching')] },
+      errors: ['AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS', 'ALREADY_IN_CALL'],
+      limit: '60 per minute (start, accept and skip together)',
+    }),
+  },
+  '/match/accept': {
+    post: op({
+      tag: T.match,
+      summary: 'Accept the offer',
+      description: 'Creates an active video call and charges minute 1. The host gets `match.accepted`. Same billing as calls.',
+      body: obj({ offerId: id('off', 9) }),
+      response: S('CallWithRtc'),
+      example: callEx.matched,
+      errors: ['VALIDATION', 'NOT_FOUND', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'OFFER_EXPIRED', 'ALREADY_IN_CALL', 'INSUFFICIENT_COINS'],
+      limit: '60 per minute (start, accept and skip together)',
+    }),
+  },
+  '/match/skip': {
+    post: op({
+      tag: T.match,
+      summary: 'Skip to the next host',
+      description: 'A skipped host is not offered again in this search.',
+      body: obj({ offerId: id('off', 9) }),
+      response: { oneOf: [S('MatchOffered'), S('MatchSearching')] },
+      errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE', 'INSUFFICIENT_COINS'],
+      limit: '60 per minute (start, accept and skip together)',
+    }),
+  },
+  '/match/decline': {
+    post: op({ tag: T.match, summary: 'Decline and stop searching', body: obj({ offerId: id('off', 9) }), response: S('MatchLeft'), errors: ['VALIDATION', 'NOT_FOUND'] }),
+  },
+  '/match/cancel': {
+    post: op({ tag: T.match, summary: 'Stop searching', response: S('MatchLeft') }),
+  },
+
+  // Rooms
+  '/rooms': {
+    get: op({ tag: T.rooms, summary: 'Live voice rooms', description: 'Newest first.', query: paging(), response: page(S('Room')), errors: ['VALIDATION'] }),
+    post: op({
+      tag: T.rooms,
+      summary: 'Start a room (host)',
+      description: 'One live room per host; the host shows busy until it ends. Only the host speaks.',
+      auth: 'host',
+      body: obj({ name: str('Night talk', { minLength: 1, maxLength: 32 }) }),
+      response: S('Room'),
+      errors: ['VALIDATION', 'PROFILE_INCOMPLETE', 'ALREADY_IN_CALL'],
+      limit: '30 per minute (with join)',
+    }),
+  },
+  '/rooms/{id}': {
+    get: op({ tag: T.rooms, summary: 'Room with listeners', path: [pathId('room', 'Room')], response: S('RoomDetail'), errors: ['NOT_FOUND'] }),
+  },
+  '/rooms/{id}/join': {
+    post: op({
+      tag: T.rooms,
+      summary: 'Join as listener',
+      description:
+        'Paid rooms charge entryFee on every join (no refund when the room ends). A listener is in one room at a time: joining leaves the other room. ' +
+        'Joining again while inside does nothing. Someone removed by the host cannot rejoin.',
+      path: [pathId('room', 'Room')],
+      response: S('RoomDetail'),
+      errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS'],
+      limit: '30 per minute (with create)',
+    }),
+  },
+  '/rooms/{id}/leave': {
+    post: op({ tag: T.rooms, summary: 'Leave the room', path: [pathId('room', 'Room')], response: S('Ok'), errors: ['NOT_FOUND'] }),
+  },
+  '/rooms/{id}/rtc': {
+    post: op({ tag: T.rooms, summary: 'Room audio connection details', description: 'Host gets publisher, listeners (inside the room) subscriber.', path: [pathId('room', 'Room')], response: S('RoomRtc'), errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN'] }),
+  },
+  '/rooms/{id}/gifts': {
+    post: op({
+      tag: T.rooms,
+      summary: 'Send a gift to the host',
+      description: 'Only listeners inside the room. Everyone in the room gets `room.gift`.',
+      path: [pathId('room', 'Room')],
+      body: obj({ giftId: id('gft', 1) }),
+      response: S('GiftSent'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'AGE_NOT_CONFIRMED', 'INSUFFICIENT_COINS'],
+      limit: '60 per minute',
+    }),
+  },
+  '/rooms/{id}/listeners/{userId}/remove': {
+    post: op({
+      tag: T.rooms,
+      summary: 'Remove a listener (room host)',
+      auth: 'host',
+      path: [pathId('room', 'Room'), pathId('usr', 'Listener user', 'userId')],
+      response: obj({ ok: bool(true), listenerCount: int(3) }),
+      errors: ['NOT_FOUND', 'FORBIDDEN', 'ROOM_ENDED'],
+    }),
+  },
+  '/rooms/{id}/end': {
+    post: op({ tag: T.rooms, summary: 'End the room (room host)', description: 'Everyone gets `room.ended`. Entry fees are not refunded.', auth: 'host', path: [pathId('room', 'Room')], response: S('Room'), errors: ['NOT_FOUND', 'FORBIDDEN'] }),
+  },
+  '/gifts': {
+    get: op({ tag: T.rooms, summary: 'Gift catalogue', response: obj({ items: arr(S('Gift')) }) }),
+  },
+
+  // Wallet
+  '/coin-packages': {
+    get: op({ tag: T.wallet, summary: 'Coin packages', response: obj({ items: arr(S('CoinPackage')) }) }),
+  },
+  '/payments/orders': {
+    post: op({
+      tag: T.wallet,
+      summary: 'Create a payment order',
+      description:
+        'Creates a pending order (it also shows as a pending wallet row). Coins or VIP days are added only when the payment is confirmed ' +
+        '(payment webhook; on the dev server: POST /dev/payments/orders/{id}/mark-paid). purpose vip works like POST /vip/orders.',
+      body: obj({ purpose: oneOfStr(['coins', 'vip']), packageId: id('pkg', 2, { description: 'Required when purpose is coins' }) }, { optional: ['packageId'] }),
+      response: S('Order'),
+      errors: ['VALIDATION'],
+      limit: '20 per hour (with VIP orders)',
+    }),
+  },
+  '/payments/orders/{id}': {
+    get: op({ tag: T.wallet, summary: 'Order status', description: 'Poll after payment until status is paid or failed.', path: [pathId('ord', 'Order')], response: S('Order'), errors: ['NOT_FOUND'] }),
+  },
+  '/wallet': {
+    get: op({ tag: T.wallet, summary: 'Coin balance and first ledger page', query: paging(), response: page(S('LedgerItem'), { coinBalance: int(250) }), errors: ['VALIDATION'] }),
+  },
+  '/wallet/ledger': {
+    get: op({ tag: T.wallet, summary: 'Wallet history (more pages)', description: 'Newest first.', query: paging(), response: page(S('LedgerItem')), errors: ['VALIDATION'] }),
+  },
+  '/vip': {
+    get: op({ tag: T.wallet, summary: 'VIP plan and my VIP status', response: S('VipStatus') }),
+  },
+  '/vip/orders': {
+    post: op({ tag: T.wallet, summary: 'Buy / renew VIP', description: 'Renewing adds days on top of the current expiry.', response: S('Order'), limit: '20 per hour (with coin orders)' }),
+  },
+
+  // Reports
+  '/reports': {
+    post: op({
+      tag: T.reports,
+      summary: 'Report a user, call or room',
+      description: 'Admin reviews reports later. A report does not block anyone or end a call.',
+      body: obj(
+        {
+          targetType: oneOfStr(['user', 'call', 'room']),
+          targetId: id('usr', 5, { description: 'Id of the reported user / call / room' }),
+          contextType: oneOfStr(['chat', 'call', 'room']),
+          contextId: id('cnv', 3, { description: 'Where it happened: conversation / call / room id' }),
+          reason: oneOfStr(['Harassment or bullying', 'Spam or scam', 'Inappropriate content', 'Impersonation', 'Underage user concern', 'Other'], 'Spam or scam'),
+          details: str('Kept asking for money', { maxLength: 1000 }),
+        },
+        { optional: ['details'] },
+      ),
+      response: obj({ id: id('rpt', 4), status: { type: 'string', const: 'open', example: 'open' } }),
+      errors: ['VALIDATION', 'NOT_FOUND'],
+      limit: '20 per hour',
+    }),
+  },
+
+  // Media
+  '/media/voice/{name}': {
+    get: op({
+      tag: T.media,
+      summary: 'Voice note file (signed link)',
+      description: 'Use the voiceUrl from a message as it is. Supports Range requests.',
+      auth: 'signed',
+      path: [{ name: 'name', description: 'File name from voiceUrl', schema: { type: 'string', example: '4f1c2b9a8d7e6f5a4b3c2d1e0f9a8b7c.m4a' } }],
+      query: [
+        { name: 'exp', required: true, description: 'Expiry (unix seconds), from voiceUrl', schema: { type: 'integer' } },
+        { name: 'sig', required: true, description: 'Signature, from voiceUrl', schema: { type: 'string' } },
+      ],
+      response: { description: 'Audio file', content: { 'audio/mp4': { schema: { type: 'string', format: 'binary' } }, 'audio/aac': { schema: { type: 'string', format: 'binary' } } } },
+      errors: ['LINK_EXPIRED', 'NOT_FOUND'],
+    }),
+  },
+
+  // Dev only
+  '/dev/hosts/{id}/approve': {
+    post: op({ tag: T.dev, summary: 'Approve host application', auth: 'dev', path: [pathId('usr', 'User')], response: S('Verification'), errors: ['NOT_FOUND', 'INVALID_STATE'] }),
+  },
+  '/dev/hosts/{id}/reject': {
+    post: op({ tag: T.dev, summary: 'Reject host application', auth: 'dev', path: [pathId('usr', 'User')], body: obj({ reason: str('Document unclear') }, { optional: ['reason'] }), response: S('Verification'), errors: ['NOT_FOUND', 'INVALID_STATE'] }),
+  },
+  '/dev/payments/orders/{id}/mark-paid': {
+    post: op({ tag: T.dev, summary: 'Mark order paid (adds coins / VIP)', description: 'What the payment webhook will do. Safe to repeat.', auth: 'dev', path: [pathId('ord', 'Order')], response: S('Order'), errors: ['NOT_FOUND'] }),
+  },
+  '/dev/payments/orders/{id}/mark-failed': {
+    post: op({ tag: T.dev, summary: 'Mark order failed', auth: 'dev', path: [pathId('ord', 'Order')], response: S('Order'), errors: ['NOT_FOUND'] }),
+  },
+  '/dev/rooms/{id}/paid': {
+    post: op({ tag: T.dev, summary: 'Make a room paid / free', description: 'Paid needs roomEntryFeeCoins set (PATCH /dev/config).', auth: 'dev', path: [pathId('room', 'Room')], body: obj({ isPaid: bool(true) }), response: S('Room'), errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'] }),
+  },
+  '/dev/payouts/{id}/paid': {
+    post: op({ tag: T.dev, summary: 'Mark payout paid', auth: 'dev', path: [pathId('pay', 'Payout')], response: S('Payout'), errors: ['NOT_FOUND', 'INVALID_STATE'] }),
+  },
+  '/dev/payouts/{id}/reject': {
+    post: op({ tag: T.dev, summary: 'Reject payout (credits earnings back)', auth: 'dev', path: [pathId('pay', 'Payout')], body: obj({ reason: str('Wrong UPI id') }, { optional: ['reason'] }), response: S('Payout'), errors: ['NOT_FOUND', 'INVALID_STATE'] }),
+  },
+  '/dev/users/{id}/status': {
+    post: op({
+      tag: T.dev,
+      summary: 'Suspend / block / reactivate a user',
+      description: 'Suspend or block also ends their calls, room and match search, and disconnects their sockets.',
+      auth: 'dev',
+      path: [pathId('usr', 'User')],
+      body: obj({ status: oneOfStr(['active', 'suspended', 'blocked'], 'suspended') }),
+      response: S('Account'),
+      errors: ['VALIDATION', 'NOT_FOUND'],
+    }),
+  },
+  '/dev/config': {
+    patch: op({
+      tag: T.dev,
+      summary: 'Change rates and settings',
+      description: 'Send at least one field.',
+      auth: 'dev',
+      body: obj(
+        {
+          voiceCoinsPerMinute: int(4, { minimum: 1 }),
+          videoCoinsPerMinute: int(6, { minimum: 1 }),
+          hostSharePercent: int(40, { minimum: 0, maximum: 100 }),
+          vipName: str('VIP', { minLength: 1, maxLength: 30 }),
+          vipPriceInr: int(299, { minimum: 1 }),
+          vipValidityDays: int(30, { minimum: 1 }),
+          vipBenefits: arr(str('VIP badge'), { minItems: 1 }),
+          roomEntryFeeCoins: intOrNull(20, { minimum: 1 }),
+        },
+        { optional: ['voiceCoinsPerMinute', 'videoCoinsPerMinute', 'hostSharePercent', 'vipName', 'vipPriceInr', 'vipValidityDays', 'vipBenefits', 'roomEntryFeeCoins'] },
+      ),
+      response: S('Config'),
+      errors: ['VALIDATION'],
+    }),
+  },
+};
+
+// ---------- Document ----------
+
+export const SOCKET_EVENTS = [
+  ['chat.message', '{ conversationId, message: Message }', 'New message in one of your chats (also your own)'],
+  ['call.incoming', 'Call', 'Host: someone is calling you'],
+  ['call.accepted', 'Call', 'Caller: the host accepted'],
+  ['call.rejected', 'Call', 'Caller: the host rejected'],
+  ['call.ended', 'Call', 'Both: call ended, cancelled or missed (see status / endReason)'],
+  ['call.low_balance', '{ callId, coinBalance, ratePerMinute, endsAt }', 'Caller: not enough coins for the next minute; the call ends at endsAt'],
+  ['match.accepted', '{ call: Call, rtc: Rtc }', 'Host: a random-match user accepted you; the call is already active'],
+  ['room.listener_joined', '{ roomId, listener: Peer, listenerCount }', 'Room members'],
+  ['room.listener_left', '{ roomId, userId, listenerCount, removed }', 'Room members; removed = true when the host removed them'],
+  ['room.ended', '{ roomId }', 'Room members'],
+  ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
+];
+
+const overview = `
+Backend for voice/video calls with hosts, random video match, chat with voice notes, voice rooms with gifts, coins and VIP.
+
+**Base URL:** \`https://sjoybackend.cyberimpulses.com/v1\` (local: \`http://localhost:3115/v1\`)
+
+**Login flow:** \`POST /auth/otp/send\` → \`POST /auth/otp/verify\` → send \`Authorization: Bearer <accessToken>\` on every call.
+The access token lasts 1 hour; on a 401 call \`POST /auth/refresh\` once and retry. Then \`PATCH /me\` (display name) and
+\`POST /me/age-confirmation\`, which calls, match, rooms and gifts need.
+
+**Development server:** every number logs in with OTP **123456**. \`/dev/*\` routes (header \`x-dev-key\`) stand in for the
+admin panel and the payment webhook.
+
+**Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`.
+**Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
+
+**Lists** return \`{ items, nextCursor }\`, newest first. Pass \`nextCursor\` back as \`?cursor=\`; \`null\` means no more pages.
+
+**Errors** always look like \`{ "error": { "code": "VALIDATION", "message": "phone is required" } }\`. Show \`message\` to the user;
+branch on \`code\`.
+
+**Socket.IO** (same host, no /v1): \`io('https://sjoybackend.cyberimpulses.com', { auth: { token: accessToken } })\`.
+Keep it connected during calls and rooms: if an app's socket stays away 60 s, its call ends and it leaves its room.
+
+| Event | Payload | Who / when |
+| --- | --- | --- |
+${SOCKET_EVENTS.map(([e, p, w]) => `| \`${e}\` | \`${p}\` | ${w} |`).join('\n')}
+
+**Not ready yet:** RTC provider (\`provider: "pending"\`, empty token), SMS provider, payment provider, push (logged only until Firebase is set).
+`.trim();
+
+export const openapi = {
+  openapi: '3.1.0',
+  info: { title: 'SJoy API', version: '1.0.0', description: overview },
+  servers: [{ url: '/v1', description: 'This server' }],
+  tags: Object.values(T).map((name) => ({ name })),
+  paths,
+  components: {
+    schemas,
+    securitySchemes: {
+      bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'accessToken from POST /auth/otp/verify' },
+      devKey: { type: 'apiKey', in: 'header', name: 'x-dev-key', description: 'DEV_ROUTES_KEY from the server .env (development only)' },
+    },
+  },
+};

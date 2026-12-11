@@ -73,6 +73,8 @@ export const env = Object.freeze({
   refreshTokenTtlDays: int('REFRESH_TOKEN_TTL_DAYS', 30),
   otpDevCode,
   devRoutesKey: devRoutesEnabled ? devRoutesKey : null,
+  // Swagger UI at /docs. On by default except in production.
+  apiDocs: bool('API_DOCS', !isProd),
   billingIntervalSeconds: int('BILLING_INTERVAL_SECONDS', 60),
   ringTimeoutSeconds: int('RING_TIMEOUT_SECONDS', 30),
   matchOfferSeconds: int('MATCH_OFFER_SECONDS', 20),

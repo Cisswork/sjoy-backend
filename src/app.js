@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import { env } from './config/env.js';
 import { apiRouter } from './routes/index.js';
+import { docsRouter } from './routes/docs.js';
 import { notFoundHandler, errorHandler } from './middleware/errors.js';
 
 export function createApp() {
@@ -21,6 +22,7 @@ export function createApp() {
   app.use('/uploads', express.static(env.uploadsDir, { index: false, dotfiles: 'deny', maxAge: '7d' }));
 
   app.get('/health', (req, res) => res.json({ ok: true }));
+  if (env.apiDocs) app.use('/docs', docsRouter());
   app.use('/v1', apiRouter());
 
   app.use(notFoundHandler);

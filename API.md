@@ -1,0 +1,2886 @@
+# SJoy API reference
+
+> Generated from `src/docs/openapi.js` by `npm run docs`; do not edit by hand.
+> Interactive version (try requests): **https://sjoybackend.cyberimpulses.com/docs** · OpenAPI JSON for Postman: `/docs/openapi.json`
+
+Backend for voice/video calls with hosts, random video match, chat with voice notes, voice rooms with gifts, coins and VIP.
+
+**Base URL:** `https://sjoybackend.cyberimpulses.com/v1` (local: `http://localhost:3115/v1`)
+
+**Login flow:** `POST /auth/otp/send` → `POST /auth/otp/verify` → send `Authorization: Bearer <accessToken>` on every call.
+The access token lasts 1 hour; on a 401 call `POST /auth/refresh` once and retry. Then `PATCH /me` (display name) and
+`POST /me/age-confirmation`, which calls, match, rooms and gifts need.
+
+**Development server:** every number logs in with OTP **123456**. `/dev/*` routes (header `x-dev-key`) stand in for the
+admin panel and the payment webhook.
+
+**Ids** are strings with a prefix: `usr_12`, `cnv_3`, `msg_41`, `call_7`, `off_9`, `room_3`, `gft_1`, `pkg_2`, `ord_15`, `led_30`, `pay_2`, `rpt_4`.
+**Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
+
+**Lists** return `{ items, nextCursor }`, newest first. Pass `nextCursor` back as `?cursor=`; `null` means no more pages.
+
+**Errors** always look like `{ "error": { "code": "VALIDATION", "message": "phone is required" } }`. Show `message` to the user;
+branch on `code`.
+
+**Socket.IO** (same host, no /v1): `io('https://sjoybackend.cyberimpulses.com', { auth: { token: accessToken } })`.
+Keep it connected during calls and rooms: if an app's socket stays away 60 s, its call ends and it leaves its room.
+
+| Event | Payload | Who / when |
+| --- | --- | --- |
+| `chat.message` | `{ conversationId, message: Message }` | New message in one of your chats (also your own) |
+| `call.incoming` | `Call` | Host: someone is calling you |
+| `call.accepted` | `Call` | Caller: the host accepted |
+| `call.rejected` | `Call` | Caller: the host rejected |
+| `call.ended` | `Call` | Both: call ended, cancelled or missed (see status / endReason) |
+| `call.low_balance` | `{ callId, coinBalance, ratePerMinute, endsAt }` | Caller: not enough coins for the next minute; the call ends at endsAt |
+| `match.accepted` | `{ call: Call, rtc: Rtc }` | Host: a random-match user accepted you; the call is already active |
+| `room.listener_joined` | `{ roomId, listener: Peer, listenerCount }` | Room members |
+| `room.listener_left` | `{ roomId, userId, listenerCount, removed }` | Room members; removed = true when the host removed them |
+| `room.ended` | `{ roomId }` | Room members |
+| `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
+
+**Not ready yet:** RTC provider (`provider: "pending"`, empty token), SMS provider, payment provider, push (logged only until Firebase is set).
+
+## Endpoints
+
+**Public**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1`](#get-v1--api-info) | API info |
+| GET | [`/v1/health`](#get-v1health--health-check) | Health check |
+| GET | [`/v1/config`](#get-v1config--prices-and-app-settings) | Prices and app settings |
+
+**Auth**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | [`/v1/auth/otp/send`](#post-v1authotpsend--send-login-code-otp) | Send login code (OTP) |
+| POST | [`/v1/auth/otp/verify`](#post-v1authotpverify--verify-code-and-log-in) | Verify code and log in |
+| POST | [`/v1/auth/refresh`](#post-v1authrefresh--get-new-tokens) | Get new tokens |
+| POST | [`/v1/auth/logout`](#post-v1authlogout--log-out-this-device) | Log out this device |
+
+**Me (account)**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/me`](#get-v1me--my-account) | My account |
+| PATCH | [`/v1/me`](#patch-v1me--update-display-name--bio) | Update display name / bio |
+| POST | [`/v1/me/avatar`](#post-v1meavatar--upload-profile-photo) | Upload profile photo |
+| POST | [`/v1/me/age-confirmation`](#post-v1meage-confirmation--confirm-18) | Confirm 18+ |
+| PUT | [`/v1/me/device`](#put-v1medevice--save-push-fcm-token) | Save push (FCM) token |
+
+**Host: verification, availability, earnings**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/host/verification`](#get-v1hostverification--my-host-application-status) | My host application status |
+| POST | [`/v1/host/verification`](#post-v1hostverification--apply-to-become-a-host) | Apply to become a host |
+| PATCH | [`/v1/host/availability`](#patch-v1hostavailability--go-online--offline) | Go online / offline |
+| GET | [`/v1/host/earnings`](#get-v1hostearnings--earnings-balance-and-history) | Earnings balance and history |
+| GET | [`/v1/host/payouts`](#get-v1hostpayouts--my-payout-requests) | My payout requests |
+| POST | [`/v1/host/payouts`](#post-v1hostpayouts--request-a-payout) | Request a payout |
+
+**Hosts list**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/hosts`](#get-v1hosts--browse-hosts) | Browse hosts |
+| GET | [`/v1/hosts/{id}`](#get-v1hostsid--host-profile) | Host profile |
+
+**Chat**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/conversations`](#get-v1conversations--my-chats) | My chats |
+| POST | [`/v1/conversations`](#post-v1conversations--open-a-chat-with-a-user) | Open a chat with a user |
+| GET | [`/v1/conversations/{id}/messages`](#get-v1conversationsidmessages--messages-of-a-chat) | Messages of a chat |
+| POST | [`/v1/conversations/{id}/messages`](#post-v1conversationsidmessages--send-a-text-message) | Send a text message |
+| POST | [`/v1/conversations/{id}/voice-notes`](#post-v1conversationsidvoice-notes--send-a-voice-note) | Send a voice note |
+| POST | [`/v1/conversations/{id}/read`](#post-v1conversationsidread--mark-chat-as-read) | Mark chat as read |
+
+**Block**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | [`/v1/users/{id}/block`](#post-v1usersidblock--block-a-user) | Block a user |
+| DELETE | [`/v1/users/{id}/block`](#delete-v1usersidblock--unblock-a-user) | Unblock a user |
+
+**Calls**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/calls`](#get-v1calls--call-history) | Call history |
+| POST | [`/v1/calls`](#post-v1calls--call-a-host) | Call a host |
+| GET | [`/v1/calls/{id}`](#get-v1callsid--call-details) | Call details |
+| POST | [`/v1/calls/{id}/cancel`](#post-v1callsidcancel--cancel-caller-while-ringing) | Cancel (caller, while ringing) |
+| POST | [`/v1/calls/{id}/end`](#post-v1callsidend--hang-up-either-side-active-call) | Hang up (either side, active call) |
+| POST | [`/v1/calls/{id}/rtc`](#post-v1callsidrtc--voicevideo-connection-details) | Voice/video connection details |
+| POST | [`/v1/calls/{id}/accept`](#post-v1callsidaccept--accept-host) | Accept (host) |
+| POST | [`/v1/calls/{id}/reject`](#post-v1callsidreject--reject-host) | Reject (host) |
+
+**Random match**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | [`/v1/match/start`](#post-v1matchstart--start--poll-a-random-video-match) | Start / poll a random video match |
+| POST | [`/v1/match/accept`](#post-v1matchaccept--accept-the-offer) | Accept the offer |
+| POST | [`/v1/match/skip`](#post-v1matchskip--skip-to-the-next-host) | Skip to the next host |
+| POST | [`/v1/match/decline`](#post-v1matchdecline--decline-and-stop-searching) | Decline and stop searching |
+| POST | [`/v1/match/cancel`](#post-v1matchcancel--stop-searching) | Stop searching |
+
+**Voice rooms and gifts**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/rooms`](#get-v1rooms--live-voice-rooms) | Live voice rooms |
+| POST | [`/v1/rooms`](#post-v1rooms--start-a-room-host) | Start a room (host) |
+| GET | [`/v1/rooms/{id}`](#get-v1roomsid--room-with-listeners) | Room with listeners |
+| POST | [`/v1/rooms/{id}/join`](#post-v1roomsidjoin--join-as-listener) | Join as listener |
+| POST | [`/v1/rooms/{id}/leave`](#post-v1roomsidleave--leave-the-room) | Leave the room |
+| POST | [`/v1/rooms/{id}/rtc`](#post-v1roomsidrtc--room-audio-connection-details) | Room audio connection details |
+| POST | [`/v1/rooms/{id}/gifts`](#post-v1roomsidgifts--send-a-gift-to-the-host) | Send a gift to the host |
+| POST | [`/v1/rooms/{id}/listeners/{userId}/remove`](#post-v1roomsidlistenersuseridremove--remove-a-listener-room-host) | Remove a listener (room host) |
+| POST | [`/v1/rooms/{id}/end`](#post-v1roomsidend--end-the-room-room-host) | End the room (room host) |
+| GET | [`/v1/gifts`](#get-v1gifts--gift-catalogue) | Gift catalogue |
+
+**Coins, wallet and VIP**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/coin-packages`](#get-v1coin-packages--coin-packages) | Coin packages |
+| POST | [`/v1/payments/orders`](#post-v1paymentsorders--create-a-payment-order) | Create a payment order |
+| GET | [`/v1/payments/orders/{id}`](#get-v1paymentsordersid--order-status) | Order status |
+| GET | [`/v1/wallet`](#get-v1wallet--coin-balance-and-first-ledger-page) | Coin balance and first ledger page |
+| GET | [`/v1/wallet/ledger`](#get-v1walletledger--wallet-history-more-pages) | Wallet history (more pages) |
+| GET | [`/v1/vip`](#get-v1vip--vip-plan-and-my-vip-status) | VIP plan and my VIP status |
+| POST | [`/v1/vip/orders`](#post-v1viporders--buy--renew-vip) | Buy / renew VIP |
+
+**Reports**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | [`/v1/reports`](#post-v1reports--report-a-user-call-or-room) | Report a user, call or room |
+
+**Media**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/media/voice/{name}`](#get-v1mediavoicename--voice-note-file-signed-link) | Voice note file (signed link) |
+
+**Dev only (testing stand-ins)**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | [`/v1/dev/hosts/{id}/approve`](#post-v1devhostsidapprove--approve-host-application) | Approve host application |
+| POST | [`/v1/dev/hosts/{id}/reject`](#post-v1devhostsidreject--reject-host-application) | Reject host application |
+| POST | [`/v1/dev/payments/orders/{id}/mark-paid`](#post-v1devpaymentsordersidmark-paid--mark-order-paid-adds-coins--vip) | Mark order paid (adds coins / VIP) |
+| POST | [`/v1/dev/payments/orders/{id}/mark-failed`](#post-v1devpaymentsordersidmark-failed--mark-order-failed) | Mark order failed |
+| POST | [`/v1/dev/rooms/{id}/paid`](#post-v1devroomsidpaid--make-a-room-paid--free) | Make a room paid / free |
+| POST | [`/v1/dev/payouts/{id}/paid`](#post-v1devpayoutsidpaid--mark-payout-paid) | Mark payout paid |
+| POST | [`/v1/dev/payouts/{id}/reject`](#post-v1devpayoutsidreject--reject-payout-credits-earnings-back) | Reject payout (credits earnings back) |
+| POST | [`/v1/dev/users/{id}/status`](#post-v1devusersidstatus--suspend--block--reactivate-a-user) | Suspend / block / reactivate a user |
+| PATCH | [`/v1/dev/config`](#patch-v1devconfig--change-rates-and-settings) | Change rates and settings |
+
+## Error codes
+
+| Code | HTTP | Meaning |
+| --- | --- | --- |
+| `VALIDATION` | 400 | A field is missing or invalid; the message says which |
+| `UNAUTHORIZED` | 401 | No, expired or logged-out access token (or wrong x-dev-key) |
+| `OTP_INVALID` | 401 | Wrong code, or the code was already used |
+| `OTP_EXPIRED` | 401 | Code older than 5 minutes; request a new one |
+| `INSUFFICIENT_COINS` | 402 | Not enough coins (or earnings, for payouts) |
+| `FORBIDDEN` | 403 | Not allowed for this account (message says why) |
+| `USER_BLOCKED` | 403 | One of the two users has blocked the other |
+| `HOST_NOT_APPROVED` | 403 | Needs an approved host account |
+| `AGE_NOT_CONFIRMED` | 403 | Call POST /me/age-confirmation first |
+| `PROFILE_INCOMPLETE` | 403 | Set a display name first (PATCH /me) |
+| `ACCOUNT_SUSPENDED` | 403 | Account suspended by admin; only GET /me and logout work |
+| `ACCOUNT_BLOCKED` | 403 | Account blocked by admin; only GET /me and logout work |
+| `LINK_EXPIRED` | 403 | Signed media link expired or changed; reload the messages |
+| `NOT_FOUND` | 404 | The item does not exist (or is hidden because of a block) |
+| `ALREADY_IN_CALL` | 409 | You already have an open call (or a live room) |
+| `HOST_UNAVAILABLE` | 409 | Host is offline, busy or suspended |
+| `INVALID_STATE` | 409 | Not possible in the current state (message says why) |
+| `ROOM_ENDED` | 409 | The room has ended |
+| `OFFER_EXPIRED` | 409 | Match offer expired, was used, or the host left |
+| `TOO_MANY_REQUESTS` | 429 | Rate limit hit, or 5 wrong OTP attempts |
+| `INTERNAL` | 500 | Server error |
+| `SMS_NOT_CONFIGURED` | 503 | Production only: SMS provider not set up yet |
+
+## Public
+
+### GET /v1 — API info
+
+**Auth:** Public.
+
+**Response 200**
+
+```json
+{
+  "name": "SJoy API",
+  "version": "v1",
+  "docs": "https://sjoybackend.cyberimpulses.com/docs"
+}
+```
+
+### GET /v1/health — Health check
+
+**Auth:** Public.
+
+**Response 200**
+
+```json
+{
+  "ok": true
+}
+```
+
+### GET /v1/config — Prices and app settings
+
+Call rates, host share, VIP price and benefits, room fee. Changed by admin.
+
+**Auth:** Public.
+
+**Response 200** — [Config](#config)
+
+```json
+{
+  "voiceCoinsPerMinute": 4,
+  "videoCoinsPerMinute": 6,
+  "hostSharePercent": 40,
+  "platformSharePercent": 60,
+  "vipName": "VIP",
+  "vipPriceInr": 299,
+  "vipValidityDays": 30,
+  "vipBenefits": [
+    "VIP badge on your profile, in chat, and in voice rooms"
+  ],
+  "roomEntryFeeCoins": null
+}
+```
+
+## Auth
+
+### POST /v1/auth/otp/send — Send login code (OTP)
+
+Sends a 6-digit code valid for 5 minutes. At most 5 codes per number per hour.
+
+Development server: the code is always **123456** (OTP_DEV_CODE) and is printed in the server log; no SMS is sent.
+
+**Auth:** Public.
+
+**Rate limit:** 20 per hour per IP, plus 5 codes per hour per number.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `countryIso` | string | yes | ISO country code, 2 letters; e.g. `IN` |
+| `dialCode` | string | yes | Country calling code, digits only (a number is also accepted). Must match countryIso; e.g. `91` |
+| `phone` | string | yes | Digits only, no leading 0. India: 10 digits starting 6-9. Others: 6-15 digits; e.g. `9876543210` |
+
+```json
+{
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "sent": true,
+  "expiresInSeconds": 300
+}
+```
+
+**Errors:** `VALIDATION` (400), `TOO_MANY_REQUESTS` (429), `SMS_NOT_CONFIGURED` (503)
+
+### POST /v1/auth/otp/verify — Verify code and log in
+
+Creates the account on first login. After 5 wrong codes, request a new code.
+
+**Auth:** Public.
+
+**Rate limit:** 60 per 15 minutes per IP.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `countryIso` | string | yes | ISO country code, 2 letters; e.g. `IN` |
+| `dialCode` | string | yes | Country calling code, digits only (a number is also accepted). Must match countryIso; e.g. `91` |
+| `phone` | string | yes | Digits only, no leading 0. India: 10 digits starting 6-9. Others: 6-15 digits; e.g. `9876543210` |
+| `code` | string | yes | 6 digits; e.g. `123456` |
+
+```json
+{
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "code": "123456"
+}
+```
+
+**Response 200** — [Session](#session)
+
+```json
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "refreshToken": "kq3V0y2s7...",
+  "account": {
+    "id": "usr_12",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "displayName": "Asha",
+    "bio": "Hello there",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+    "ageConfirmed": true,
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `OTP_INVALID` (401), `OTP_EXPIRED` (401), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/auth/refresh — Get new tokens
+
+Rotates the refresh token: the old one stops working. Call it when an API returns 401.
+
+**Auth:** Public.
+
+**Rate limit:** 60 per 15 minutes per IP.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `refreshToken` | string | yes | e.g. `kq3V0y2s7...` |
+
+```json
+{
+  "refreshToken": "kq3V0y2s7..."
+}
+```
+
+**Response 200** — [Tokens](#tokens)
+
+```json
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "refreshToken": "Zt8pQ1m4..."
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/auth/logout — Log out this device
+
+Ends the session and removes its push token.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
+
+## Me (account)
+
+### GET /v1/me — My account
+
+Use status to show a suspended/blocked screen.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Response 200** — [Account](#account)
+
+```json
+{
+  "id": "usr_12",
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "displayName": "Asha",
+  "bio": "Hello there",
+  "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "ageConfirmed": true,
+  "status": "active",
+  "isVip": false,
+  "vipExpiresAt": null,
+  "hostVerification": "none",
+  "availability": "offline",
+  "coinBalance": 250
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
+
+### PATCH /v1/me — Update display name / bio
+
+Send only the fields to change. A display name is needed before calls, match, rooms and gifts.
+
+**Auth:** Bearer token, active account.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `displayName` | string | no | Trimmed; cannot be blank; 1-32 characters; e.g. `Asha` |
+| `bio` | string | no | 0-160 characters; e.g. `Hello there` |
+
+```json
+{
+  "displayName": "Asha",
+  "bio": "Hello there"
+}
+```
+
+**Response 200** — [Account](#account)
+
+```json
+{
+  "id": "usr_12",
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "displayName": "Asha",
+  "bio": "Hello there",
+  "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "ageConfirmed": true,
+  "status": "active",
+  "isVip": false,
+  "vipExpiresAt": null,
+  "hostVerification": "none",
+  "availability": "offline",
+  "coinBalance": 250
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/me/avatar — Upload profile photo
+
+JPEG or PNG, max 5 MB. The real file type is checked, not the file name.
+
+**Auth:** Bearer token, active account.
+
+**Body (multipart/form-data)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `file` | file | yes | JPEG or PNG image |
+
+**Response 200** — [Account](#account)
+
+```json
+{
+  "id": "usr_12",
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "displayName": "Asha",
+  "bio": "Hello there",
+  "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "ageConfirmed": true,
+  "status": "active",
+  "isVip": false,
+  "vipExpiresAt": null,
+  "hostVerification": "none",
+  "availability": "offline",
+  "coinBalance": 250
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/me/age-confirmation — Confirm 18+
+
+Needed once before calls, random match, joining rooms and sending gifts.
+
+**Auth:** Bearer token, active account.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `confirmed` | "true" | yes |  |
+
+```json
+{
+  "confirmed": true
+}
+```
+
+**Response 200** — [Account](#account)
+
+```json
+{
+  "id": "usr_12",
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "displayName": "Asha",
+  "bio": "Hello there",
+  "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "ageConfirmed": true,
+  "status": "active",
+  "isVip": false,
+  "vipExpiresAt": null,
+  "hostVerification": "none",
+  "availability": "offline",
+  "coinBalance": 250
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### PUT /v1/me/device — Save push (FCM) token
+
+Call after login and whenever Firebase gives a new token. Removed on logout.
+
+**Auth:** Bearer token, active account.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `token` | string | yes | 1-512 characters; e.g. `fcm-token-from-firebase` |
+| `platform` | "android" \| "ios" | yes |  |
+
+```json
+{
+  "token": "fcm-token-from-firebase",
+  "platform": "android"
+}
+```
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+## Host: verification, availability, earnings
+
+### GET /v1/host/verification — My host application status
+
+**Auth:** Bearer token, active account.
+
+**Response 200** — [Verification](#verification)
+
+```json
+{
+  "status": "pending",
+  "age": 24,
+  "fullName": "Maya Rao",
+  "rejectReason": null,
+  "submittedAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/host/verification — Apply to become a host
+
+Any account can apply when its status is none or rejected. Documents are stored privately (never public). Admin approves or rejects.
+
+**Auth:** Bearer token, active account.
+
+**Body (multipart/form-data)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `age` | integer | yes | 18 to 120; e.g. `24` |
+| `fullName` | string | yes | 1-80 characters; e.g. `Maya Rao` |
+| `identity` | file | yes | ID document: JPEG, PNG or PDF, max 5 MB |
+| `ageProof` | file | yes | Age proof: JPEG, PNG or PDF, max 5 MB |
+
+**Response 200** — [Verification](#verification)
+
+```json
+{
+  "status": "pending",
+  "age": 24,
+  "fullName": "Maya Rao",
+  "rejectReason": null,
+  "submittedAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### PATCH /v1/host/availability — Go online / offline
+
+Only online or offline. While in a call or live room the server shows busy.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `availability` | "online" \| "offline" | yes |  |
+
+```json
+{
+  "availability": "online"
+}
+```
+
+**Response 200** — [Account](#account)
+
+```json
+{
+  "id": "usr_12",
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "displayName": "Asha",
+  "bio": "Hello there",
+  "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "ageConfirmed": true,
+  "status": "active",
+  "isVip": false,
+  "vipExpiresAt": null,
+  "hostVerification": "none",
+  "availability": "offline",
+  "coinBalance": 250
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403)
+
+### GET /v1/host/earnings — Earnings balance and history
+
+today and thisMonth are in IST. Items are earning rows, newest first.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "earningsBalance": 1240,
+  "today": 36,
+  "thisMonth": 980,
+  "items": [
+    {
+      "id": "led_31",
+      "type": "call_earn",
+      "coins": 2,
+      "title": "Voice call",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403)
+
+### GET /v1/host/payouts — My payout requests
+
+Newest first, last 100.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "pay_2",
+      "coins": 500,
+      "method": "upi",
+      "status": "pending",
+      "rejectReason": null,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403)
+
+### POST /v1/host/payouts — Request a payout
+
+The coins leave the earnings balance at once. If admin rejects, they come back. Bank/UPI details are stored encrypted.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Body (JSON) — option 1**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `coins` | integer | yes | 1 to ∞; e.g. `500` |
+| `method` | "upi" | yes |  |
+| `details` | object | yes |  |
+| `details.vpa` | string | yes | e.g. `maya@okaxis` |
+
+```json
+{
+  "coins": 500,
+  "method": "upi",
+  "details": {
+    "vpa": "maya@okaxis"
+  }
+}
+```
+
+**Body (JSON) — option 2**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `coins` | integer | yes | 1 to ∞; e.g. `500` |
+| `method` | "bank" | yes |  |
+| `details` | object | yes |  |
+| `details.accountName` | string | yes | 0-80 characters; e.g. `Maya Rao` |
+| `details.accountNumber` | string | yes | 9-18 digits; e.g. `123456789012` |
+| `details.ifsc` | string | yes | 4 letters, 0, 6 letters/digits; e.g. `HDFC0001234` |
+
+```json
+{
+  "coins": 500,
+  "method": "bank",
+  "details": {
+    "accountName": "Maya Rao",
+    "accountNumber": "123456789012",
+    "ifsc": "HDFC0001234"
+  }
+}
+```
+
+**Response 200** — [Payout](#payout)
+
+```json
+{
+  "id": "pay_2",
+  "coins": 500,
+  "method": "upi",
+  "status": "pending",
+  "rejectReason": null,
+  "createdAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403)
+
+## Hosts list
+
+### GET /v1/hosts — Browse hosts
+
+Online first, then busy, then offline. Hides yourself and anyone blocked either way.
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `availability` | "online" \| "offline" \| "busy" | no | Filter |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "bio": "Let us talk music",
+      "avatarUrl": "",
+      "availability": "online",
+      "isVip": false,
+      "isHost": true
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### GET /v1/hosts/{id} — Host profile
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Host user id; e.g. `usr_1` |
+
+**Response 200** — [HostItem](#hostitem)
+
+```json
+{
+  "id": "usr_5",
+  "displayName": "Maya",
+  "bio": "Let us talk music",
+  "avatarUrl": "",
+  "availability": "online",
+  "isVip": false,
+  "isHost": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+## Chat
+
+### GET /v1/conversations — My chats
+
+Most recent activity first. Chats without messages and blocked chats are not listed.
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "cnv_3",
+      "peer": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "",
+        "isVip": false,
+        "availability": "online"
+      },
+      "lastMessage": {
+        "type": "text",
+        "preview": "See you at 8?",
+        "createdAt": "2026-12-11T06:30:00.000Z"
+      },
+      "unreadCount": 2
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/conversations — Open a chat with a user
+
+Returns the existing chat or creates it (lastMessage is null for a new one).
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 30 per minute.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `userId` | string | yes | e.g. `usr_5` |
+
+```json
+{
+  "userId": "usr_5"
+}
+```
+
+**Response 200** — [Conversation](#conversation)
+
+```json
+{
+  "id": "cnv_3",
+  "peer": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "",
+    "isVip": false,
+    "availability": "online"
+  },
+  "lastMessage": {
+    "type": "text",
+    "preview": "See you at 8?",
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "unreadCount": 2
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `USER_BLOCKED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/conversations/{id}/messages — Messages of a chat
+
+Newest first.
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Conversation id; e.g. `cnv_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-100; 1 to 100; default 30 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "msg_41",
+      "senderId": "usr_12",
+      "type": "text",
+      "text": "See you at 8?",
+      "voiceUrl": null,
+      "durationSeconds": null,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### POST /v1/conversations/{id}/messages — Send a text message
+
+Both users get the `chat.message` socket event; the other user also gets a push.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Conversation id; e.g. `cnv_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `type` | "text" | yes |  |
+| `text` | string | yes | Cannot be blank; 1-2000 characters; e.g. `See you at 8?` |
+
+```json
+{
+  "type": "text",
+  "text": "See you at 8?"
+}
+```
+
+**Response 200** — [Message](#message)
+
+```json
+{
+  "id": "msg_41",
+  "senderId": "usr_12",
+  "type": "text",
+  "text": "See you at 8?",
+  "voiceUrl": null,
+  "durationSeconds": null,
+  "createdAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `USER_BLOCKED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/conversations/{id}/voice-notes — Send a voice note
+
+m4a or aac, max 60 seconds, max 5 MB. voiceUrl in the reply is a signed link valid 24 hours.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 20 per minute.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Conversation id; e.g. `cnv_1` |
+
+**Body (multipart/form-data)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `file` | file | yes | m4a or aac audio |
+
+**Response 200** — [Message](#message)
+
+```json
+{
+  "id": "msg_41",
+  "senderId": "usr_12",
+  "type": "text",
+  "text": "See you at 8?",
+  "voiceUrl": null,
+  "durationSeconds": null,
+  "createdAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `USER_BLOCKED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/conversations/{id}/read — Mark chat as read
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Conversation id; e.g. `cnv_1` |
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+## Block
+
+### POST /v1/users/{id}/block — Block a user
+
+Hides chats and hosts both ways, and stops messages and calls between you.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 30 per minute (with unblock).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### DELETE /v1/users/{id}/block — Unblock a user
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 30 per minute (with block).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+## Calls
+
+### GET /v1/calls — Call history
+
+Calls you made or received, newest first.
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "call_7",
+      "type": "voice",
+      "status": "active",
+      "ratePerMinute": 4,
+      "callerId": "usr_12",
+      "calleeId": "usr_5",
+      "coinsCharged": 8,
+      "peer": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false
+      },
+      "durationSeconds": 75,
+      "endReason": null,
+      "startedAt": "2026-12-11T06:30:00.000Z",
+      "endedAt": null,
+      "createdAt": "2026-12-11T06:29:52.000Z",
+      "hostEarnings": 3
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/calls — Call a host
+
+Starts a ringing call; nothing is charged yet. The host gets `call.incoming` and a push. Unanswered after 30 s it becomes missed. You need coins for at least one minute.
+
+Billing: minute 1 is charged when the host accepts, then each minute at its start. If the next minute cannot be paid the call ends with endReason insufficient_coins (`call.low_balance` comes first).
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 20 per minute.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `calleeId` | string | yes | e.g. `usr_5` |
+| `type` | "voice" \| "video" | yes |  |
+
+```json
+{
+  "calleeId": "usr_5",
+  "type": "voice"
+}
+```
+
+**Response 200** — [Call](#call)
+
+```json
+{
+  "id": "call_7",
+  "type": "voice",
+  "status": "ringing",
+  "ratePerMinute": 4,
+  "callerId": "usr_12",
+  "calleeId": "usr_5",
+  "coinsCharged": 0,
+  "peer": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "",
+    "isVip": false
+  },
+  "durationSeconds": 0,
+  "endReason": null,
+  "startedAt": null,
+  "endedAt": null,
+  "createdAt": "2026-12-11T06:29:52.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `HOST_NOT_APPROVED` (403), `USER_BLOCKED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ALREADY_IN_CALL` (409), `HOST_UNAVAILABLE` (409), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/calls/{id} — Call details
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Call id; e.g. `call_1` |
+
+**Response 200** — [Call](#call)
+
+```json
+{
+  "id": "call_7",
+  "type": "voice",
+  "status": "active",
+  "ratePerMinute": 4,
+  "callerId": "usr_12",
+  "calleeId": "usr_5",
+  "coinsCharged": 8,
+  "peer": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false
+  },
+  "durationSeconds": 75,
+  "endReason": null,
+  "startedAt": "2026-12-11T06:30:00.000Z",
+  "endedAt": null,
+  "createdAt": "2026-12-11T06:29:52.000Z",
+  "hostEarnings": 3
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### POST /v1/calls/{id}/cancel — Cancel (caller, while ringing)
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Call id; e.g. `call_1` |
+
+**Response 200** — [Call](#call)
+
+```json
+{
+  "id": "call_7",
+  "type": "voice",
+  "status": "cancelled",
+  "ratePerMinute": 4,
+  "callerId": "usr_12",
+  "calleeId": "usr_5",
+  "coinsCharged": 0,
+  "peer": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "",
+    "isVip": false
+  },
+  "durationSeconds": 0,
+  "endReason": "cancelled",
+  "startedAt": null,
+  "endedAt": "2026-12-11T06:29:58.000Z",
+  "createdAt": "2026-12-11T06:29:52.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/calls/{id}/end — Hang up (either side, active call)
+
+Both sides get `call.ended`.
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Call id; e.g. `call_1` |
+
+**Response 200** — [Call](#call)
+
+```json
+{
+  "id": "call_7",
+  "type": "voice",
+  "status": "ended",
+  "ratePerMinute": 4,
+  "callerId": "usr_12",
+  "calleeId": "usr_5",
+  "coinsCharged": 8,
+  "peer": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "",
+    "isVip": false
+  },
+  "durationSeconds": 75,
+  "endReason": "hangup",
+  "startedAt": "2026-12-11T06:30:00.000Z",
+  "endedAt": "2026-12-11T06:31:15.000Z",
+  "createdAt": "2026-12-11T06:29:52.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/calls/{id}/rtc — Voice/video connection details
+
+Only for an active call.
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Call id; e.g. `call_1` |
+
+**Response 200** — [Rtc](#rtc)
+
+```json
+{
+  "provider": "pending",
+  "channel": "call_7",
+  "token": "",
+  "uid": "usr_12",
+  "expiresAt": "2026-12-11T07:30:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/calls/{id}/accept — Accept (host)
+
+Charges minute 1 and makes the call active; the caller gets `call.accepted`. 402 means the caller could not pay (the call ends); 409 means it already stopped ringing.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Call id; e.g. `call_1` |
+
+**Response 200** — [Call](#call)
+
+```json
+{
+  "id": "call_7",
+  "type": "voice",
+  "status": "active",
+  "ratePerMinute": 4,
+  "callerId": "usr_12",
+  "calleeId": "usr_5",
+  "coinsCharged": 4,
+  "peer": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "isVip": false
+  },
+  "durationSeconds": 0,
+  "endReason": null,
+  "startedAt": "2026-12-11T06:30:00.000Z",
+  "endedAt": null,
+  "createdAt": "2026-12-11T06:29:52.000Z",
+  "hostEarnings": 2
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/calls/{id}/reject — Reject (host)
+
+The caller gets `call.rejected`.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Call id; e.g. `call_1` |
+
+**Response 200** — [Call](#call)
+
+```json
+{
+  "id": "call_7",
+  "type": "voice",
+  "status": "rejected",
+  "ratePerMinute": 4,
+  "callerId": "usr_12",
+  "calleeId": "usr_5",
+  "coinsCharged": 0,
+  "peer": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "isVip": false
+  },
+  "durationSeconds": 0,
+  "endReason": "rejected",
+  "startedAt": null,
+  "endedAt": "2026-12-11T06:29:58.000Z",
+  "createdAt": "2026-12-11T06:29:52.000Z",
+  "hostEarnings": 0
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+## Random match
+
+### POST /v1/match/start — Start / poll a random video match
+
+Returns an offer (a random online host, valid 20 s) or `searching`. While searching, call this again every ~3 s. While an offer is valid, calling again returns the same offer. Needs coins for one video minute.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (start, accept and skip together).
+
+**Response 200** — one of:
+
+*MatchOffered*
+
+```json
+{
+  "status": "offered",
+  "offerId": "off_9",
+  "host": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false
+  },
+  "ratePerMinute": 6,
+  "expiresInSeconds": 20
+}
+```
+
+*MatchSearching*
+
+```json
+{
+  "status": "searching"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `ALREADY_IN_CALL` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/match/accept — Accept the offer
+
+Creates an active video call and charges minute 1. The host gets `match.accepted`. Same billing as calls.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (start, accept and skip together).
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `offerId` | string | yes | e.g. `off_9` |
+
+```json
+{
+  "offerId": "off_9"
+}
+```
+
+**Response 200** — [CallWithRtc](#callwithrtc)
+
+```json
+{
+  "id": "call_8",
+  "type": "video",
+  "status": "active",
+  "ratePerMinute": 6,
+  "callerId": "usr_12",
+  "calleeId": "usr_5",
+  "coinsCharged": 6,
+  "peer": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "",
+    "isVip": false
+  },
+  "durationSeconds": 0,
+  "endReason": null,
+  "startedAt": "2026-12-11T06:30:00.000Z",
+  "endedAt": null,
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "rtc": {
+    "provider": "pending",
+    "channel": "call_8",
+    "token": "",
+    "uid": "usr_12",
+    "expiresAt": "2026-12-11T07:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `OFFER_EXPIRED` (409), `ALREADY_IN_CALL` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/match/skip — Skip to the next host
+
+A skipped host is not offered again in this search.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (start, accept and skip together).
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `offerId` | string | yes | e.g. `off_9` |
+
+```json
+{
+  "offerId": "off_9"
+}
+```
+
+**Response 200** — one of:
+
+*MatchOffered*
+
+```json
+{
+  "status": "offered",
+  "offerId": "off_9",
+  "host": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false
+  },
+  "ratePerMinute": 6,
+  "expiresInSeconds": 20
+}
+```
+
+*MatchSearching*
+
+```json
+{
+  "status": "searching"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/match/decline — Decline and stop searching
+
+**Auth:** Bearer token, active account.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `offerId` | string | yes | e.g. `off_9` |
+
+```json
+{
+  "offerId": "off_9"
+}
+```
+
+**Response 200** — [MatchLeft](#matchleft)
+
+```json
+{
+  "status": "left"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### POST /v1/match/cancel — Stop searching
+
+**Auth:** Bearer token, active account.
+
+**Response 200** — [MatchLeft](#matchleft)
+
+```json
+{
+  "status": "left"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+## Voice rooms and gifts
+
+### GET /v1/rooms — Live voice rooms
+
+Newest first.
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "room_3",
+      "name": "Night talk",
+      "status": "live",
+      "isPaid": false,
+      "entryFee": 0,
+      "listenerCount": 4,
+      "host": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false
+      }
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/rooms — Start a room (host)
+
+One live room per host; the host shows busy until it ends. Only the host speaks.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Rate limit:** 30 per minute (with join).
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `name` | string | yes | 1-32 characters; e.g. `Night talk` |
+
+```json
+{
+  "name": "Night talk"
+}
+```
+
+**Response 200** — [Room](#room)
+
+```json
+{
+  "id": "room_3",
+  "name": "Night talk",
+  "status": "live",
+  "isPaid": false,
+  "entryFee": 0,
+  "listenerCount": 4,
+  "host": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `ALREADY_IN_CALL` (409), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/rooms/{id} — Room with listeners
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Response 200** — [RoomDetail](#roomdetail)
+
+```json
+{
+  "id": "room_3",
+  "name": "Night talk",
+  "status": "live",
+  "isPaid": false,
+  "entryFee": 0,
+  "listenerCount": 4,
+  "host": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false
+  },
+  "listeners": [
+    {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+      "isVip": false
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### POST /v1/rooms/{id}/join — Join as listener
+
+Paid rooms charge entryFee on every join (no refund when the room ends). A listener is in one room at a time: joining leaves the other room. Joining again while inside does nothing. Someone removed by the host cannot rejoin.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 30 per minute (with create).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Response 200** — [RoomDetail](#roomdetail)
+
+```json
+{
+  "id": "room_3",
+  "name": "Night talk",
+  "status": "live",
+  "isPaid": false,
+  "entryFee": 0,
+  "listenerCount": 4,
+  "host": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false
+  },
+  "listeners": [
+    {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+      "isVip": false
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/leave — Leave the room
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### POST /v1/rooms/{id}/rtc — Room audio connection details
+
+Host gets publisher, listeners (inside the room) subscriber.
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Response 200** — [RoomRtc](#roomrtc)
+
+```json
+{
+  "provider": "pending",
+  "channel": "room_3",
+  "token": "",
+  "uid": "usr_12",
+  "role": "subscriber",
+  "expiresAt": "2026-12-11T07:30:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409)
+
+### POST /v1/rooms/{id}/gifts — Send a gift to the host
+
+Only listeners inside the room. Everyone in the room gets `room.gift`.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `giftId` | string | yes | e.g. `gft_1` |
+
+```json
+{
+  "giftId": "gft_1"
+}
+```
+
+**Response 200** — [GiftSent](#giftsent)
+
+```json
+{
+  "gift": {
+    "id": "gft_1",
+    "name": "Rose",
+    "icon": "🌹",
+    "priceCoins": 10
+  },
+  "coinsCharged": 10,
+  "coinBalance": 230
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `AGE_NOT_CONFIRMED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/listeners/{userId}/remove — Remove a listener (room host)
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+| `userId` | string | yes | Listener user id; e.g. `usr_1` |
+
+**Response 200**
+
+```json
+{
+  "ok": true,
+  "listenerCount": 3
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409)
+
+### POST /v1/rooms/{id}/end — End the room (room host)
+
+Everyone gets `room.ended`. Entry fees are not refunded.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Response 200** — [Room](#room)
+
+```json
+{
+  "id": "room_3",
+  "name": "Night talk",
+  "status": "live",
+  "isPaid": false,
+  "entryFee": 0,
+  "listenerCount": 4,
+  "host": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false
+  }
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `NOT_FOUND` (404)
+
+### GET /v1/gifts — Gift catalogue
+
+**Auth:** Bearer token, active account.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "gft_1",
+      "name": "Rose",
+      "icon": "🌹",
+      "priceCoins": 10
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+## Coins, wallet and VIP
+
+### GET /v1/coin-packages — Coin packages
+
+**Auth:** Bearer token, active account.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "pkg_2",
+      "coins": 250,
+      "priceInr": 99,
+      "isPopular": true
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/payments/orders — Create a payment order
+
+Creates a pending order (it also shows as a pending wallet row). Coins or VIP days are added only when the payment is confirmed (payment webhook; on the dev server: POST /dev/payments/orders/{id}/mark-paid). purpose vip works like POST /vip/orders.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 20 per hour (with VIP orders).
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `purpose` | "coins" \| "vip" | yes |  |
+| `packageId` | string | no | Required when purpose is coins; e.g. `pkg_2` |
+
+```json
+{
+  "purpose": "coins",
+  "packageId": "pkg_2"
+}
+```
+
+**Response 200** — [Order](#order)
+
+```json
+{
+  "id": "ord_15",
+  "purpose": "coins",
+  "amountInr": 99,
+  "coins": 250,
+  "status": "pending",
+  "provider": "pending",
+  "providerPayload": {}
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/payments/orders/{id} — Order status
+
+Poll after payment until status is paid or failed.
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Order id; e.g. `ord_1` |
+
+**Response 200** — [Order](#order)
+
+```json
+{
+  "id": "ord_15",
+  "purpose": "coins",
+  "amountInr": 99,
+  "coins": 250,
+  "status": "pending",
+  "provider": "pending",
+  "providerPayload": {}
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### GET /v1/wallet — Coin balance and first ledger page
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "coinBalance": 250,
+  "items": [
+    {
+      "id": "led_30",
+      "type": "call_charge",
+      "direction": "debit",
+      "coins": 8,
+      "title": "Voice call",
+      "status": "success",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### GET /v1/wallet/ledger — Wallet history (more pages)
+
+Newest first.
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "led_30",
+      "type": "call_charge",
+      "direction": "debit",
+      "coins": 8,
+      "title": "Voice call",
+      "status": "success",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### GET /v1/vip — VIP plan and my VIP status
+
+**Auth:** Bearer token, active account.
+
+**Response 200** — [VipStatus](#vipstatus)
+
+```json
+{
+  "name": "VIP",
+  "priceInr": 299,
+  "validityDays": 30,
+  "benefits": [
+    "VIP badge on your profile, in chat, and in voice rooms"
+  ],
+  "active": false,
+  "expiresAt": null
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/vip/orders — Buy / renew VIP
+
+Renewing adds days on top of the current expiry.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 20 per hour (with coin orders).
+
+**Response 200** — [Order](#order)
+
+```json
+{
+  "id": "ord_15",
+  "purpose": "coins",
+  "amountInr": 99,
+  "coins": 250,
+  "status": "pending",
+  "provider": "pending",
+  "providerPayload": {}
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `TOO_MANY_REQUESTS` (429)
+
+## Reports
+
+### POST /v1/reports — Report a user, call or room
+
+Admin reviews reports later. A report does not block anyone or end a call.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 20 per hour.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `targetType` | "user" \| "call" \| "room" | yes |  |
+| `targetId` | string | yes | Id of the reported user / call / room; e.g. `usr_5` |
+| `contextType` | "chat" \| "call" \| "room" | yes |  |
+| `contextId` | string | yes | Where it happened: conversation / call / room id; e.g. `cnv_3` |
+| `reason` | "Harassment or bullying" \| "Spam or scam" \| "Inappropriate content" \| "Impersonation" \| "Underage user concern" \| "Other" | yes |  |
+| `details` | string | no | 0-1000 characters; e.g. `Kept asking for money` |
+
+```json
+{
+  "targetType": "user",
+  "targetId": "usr_5",
+  "contextType": "chat",
+  "contextId": "cnv_3",
+  "reason": "Spam or scam",
+  "details": "Kept asking for money"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "id": "rpt_4",
+  "status": "open"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+## Media
+
+### GET /v1/media/voice/{name} — Voice note file (signed link)
+
+Use the voiceUrl from a message as it is. Supports Range requests.
+
+**Auth:** No token: the link signature is the permission.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `name` | string | yes | File name from voiceUrl; e.g. `4f1c2b9a8d7e6f5a4b3c2d1e0f9a8b7c.m4a` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `exp` | integer | yes | Expiry (unix seconds), from voiceUrl |
+| `sig` | string | yes | Signature, from voiceUrl |
+
+**Response 200:** Audio file (`audio/mp4`, `audio/aac`)
+
+**Errors:** `LINK_EXPIRED` (403), `NOT_FOUND` (404)
+
+## Dev only (testing stand-ins)
+
+### POST /v1/dev/hosts/{id}/approve — Approve host application
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Response 200** — [Verification](#verification)
+
+```json
+{
+  "status": "pending",
+  "age": 24,
+  "fullName": "Maya Rao",
+  "rejectReason": null,
+  "submittedAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/dev/hosts/{id}/reject — Reject host application
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | no | e.g. `Document unclear` |
+
+```json
+{
+  "reason": "Document unclear"
+}
+```
+
+**Response 200** — [Verification](#verification)
+
+```json
+{
+  "status": "pending",
+  "age": 24,
+  "fullName": "Maya Rao",
+  "rejectReason": null,
+  "submittedAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/dev/payments/orders/{id}/mark-paid — Mark order paid (adds coins / VIP)
+
+What the payment webhook will do. Safe to repeat.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Order id; e.g. `ord_1` |
+
+**Response 200** — [Order](#order)
+
+```json
+{
+  "id": "ord_15",
+  "purpose": "coins",
+  "amountInr": 99,
+  "coins": 250,
+  "status": "pending",
+  "provider": "pending",
+  "providerPayload": {}
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/dev/payments/orders/{id}/mark-failed — Mark order failed
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Order id; e.g. `ord_1` |
+
+**Response 200** — [Order](#order)
+
+```json
+{
+  "id": "ord_15",
+  "purpose": "coins",
+  "amountInr": 99,
+  "coins": 250,
+  "status": "pending",
+  "provider": "pending",
+  "providerPayload": {}
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/dev/rooms/{id}/paid — Make a room paid / free
+
+Paid needs roomEntryFeeCoins set (PATCH /dev/config).
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `isPaid` | boolean | yes | e.g. `true` |
+
+```json
+{
+  "isPaid": true
+}
+```
+
+**Response 200** — [Room](#room)
+
+```json
+{
+  "id": "room_3",
+  "name": "Night talk",
+  "status": "live",
+  "isPaid": false,
+  "entryFee": 0,
+  "listenerCount": 4,
+  "host": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/dev/payouts/{id}/paid — Mark payout paid
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Payout id; e.g. `pay_1` |
+
+**Response 200** — [Payout](#payout)
+
+```json
+{
+  "id": "pay_2",
+  "coins": 500,
+  "method": "upi",
+  "status": "pending",
+  "rejectReason": null,
+  "createdAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/dev/payouts/{id}/reject — Reject payout (credits earnings back)
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Payout id; e.g. `pay_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | no | e.g. `Wrong UPI id` |
+
+```json
+{
+  "reason": "Wrong UPI id"
+}
+```
+
+**Response 200** — [Payout](#payout)
+
+```json
+{
+  "id": "pay_2",
+  "coins": 500,
+  "method": "upi",
+  "status": "pending",
+  "rejectReason": null,
+  "createdAt": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/dev/users/{id}/status — Suspend / block / reactivate a user
+
+Suspend or block also ends their calls, room and match search, and disconnects their sockets.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "active" \| "suspended" \| "blocked" | yes |  |
+
+```json
+{
+  "status": "suspended"
+}
+```
+
+**Response 200** — [Account](#account)
+
+```json
+{
+  "id": "usr_12",
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "displayName": "Asha",
+  "bio": "Hello there",
+  "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "ageConfirmed": true,
+  "status": "active",
+  "isVip": false,
+  "vipExpiresAt": null,
+  "hostVerification": "none",
+  "availability": "offline",
+  "coinBalance": 250
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### PATCH /v1/dev/config — Change rates and settings
+
+Send at least one field.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `voiceCoinsPerMinute` | integer | no | 1 to ∞; e.g. `4` |
+| `videoCoinsPerMinute` | integer | no | 1 to ∞; e.g. `6` |
+| `hostSharePercent` | integer | no | 0 to 100; e.g. `40` |
+| `vipName` | string | no | 1-30 characters; e.g. `VIP` |
+| `vipPriceInr` | integer | no | 1 to ∞; e.g. `299` |
+| `vipValidityDays` | integer | no | 1 to ∞; e.g. `30` |
+| `vipBenefits` | string[] | no |  |
+| `roomEntryFeeCoins` | integer \| null | no | 1 to ∞; e.g. `20` |
+
+```json
+{
+  "voiceCoinsPerMinute": 4,
+  "videoCoinsPerMinute": 6,
+  "hostSharePercent": 40,
+  "vipName": "VIP",
+  "vipPriceInr": 299,
+  "vipValidityDays": 30,
+  "vipBenefits": [
+    "VIP badge"
+  ],
+  "roomEntryFeeCoins": 20
+}
+```
+
+**Response 200** — [Config](#config)
+
+```json
+{
+  "voiceCoinsPerMinute": 4,
+  "videoCoinsPerMinute": 6,
+  "hostSharePercent": 40,
+  "platformSharePercent": 60,
+  "vipName": "VIP",
+  "vipPriceInr": 299,
+  "vipValidityDays": 30,
+  "vipBenefits": [
+    "VIP badge on your profile, in chat, and in voice rooms"
+  ],
+  "roomEntryFeeCoins": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+## Schemas
+
+### Error
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `error` | object | yes |  |
+| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "INVALID_STATE" \| "ROOM_ENDED" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "SMS_NOT_CONFIGURED" | yes |  |
+| `error.message` | string | yes | e.g. `phone is required` |
+
+### Ok
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `ok` | "true" | yes |  |
+
+### Account
+
+Your own account. Never shown to other users.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_12` |
+| `countryIso` | string | yes | e.g. `IN` |
+| `dialCode` | string | yes | e.g. `91` |
+| `phone` | string | yes | e.g. `9876543210` |
+| `displayName` | string | yes | Empty string until set with PATCH /me; e.g. `Asha` |
+| `bio` | string | yes | e.g. `Hello there` |
+| `avatarUrl` | string | yes | Empty string when no photo; e.g. `https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg` |
+| `ageConfirmed` | boolean | yes | e.g. `true` |
+| `status` | "active" \| "suspended" \| "blocked" | yes |  |
+| `isVip` | boolean | yes | e.g. `false` |
+| `vipExpiresAt` | string \| null | yes |  |
+| `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
+| `availability` | "online" \| "offline" \| "busy" | yes | Hosts only. "busy" is set by the server during a call or a live room |
+| `coinBalance` | integer | yes | e.g. `250` |
+
+### Peer
+
+Another user as others see them (no phone, no balance).
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_5` |
+| `displayName` | string | yes | e.g. `Maya` |
+| `avatarUrl` | string | yes | e.g. `https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png` |
+| `isVip` | boolean | yes | e.g. `false` |
+
+### PeerWithAvailability
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_5` |
+| `displayName` | string | yes | e.g. `Maya` |
+| `avatarUrl` | string | yes |  |
+| `isVip` | boolean | yes | e.g. `false` |
+| `availability` | "online" \| "offline" \| "busy" | yes |  |
+
+### HostItem
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_5` |
+| `displayName` | string | yes | e.g. `Maya` |
+| `bio` | string | yes | e.g. `Let us talk music` |
+| `avatarUrl` | string | yes |  |
+| `availability` | "online" \| "busy" \| "offline" | yes |  |
+| `isVip` | boolean | yes | e.g. `false` |
+| `isHost` | boolean | yes | e.g. `true` |
+
+### Verification
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
+| `age` | integer \| null | yes | e.g. `24` |
+| `fullName` | string \| null | yes | e.g. `Maya Rao` |
+| `rejectReason` | string \| null | yes | Only when status is rejected |
+| `submittedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### Session
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `accessToken` | string | yes | JWT, valid 1 hour. Send as Authorization: Bearer <token>; e.g. `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...` |
+| `refreshToken` | string | yes | Valid 30 days. Use POST /auth/refresh to get new tokens; e.g. `kq3V0y2s7...` |
+| `account` | [Account](#account) | yes |  |
+
+### Tokens
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `accessToken` | string | yes | e.g. `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...` |
+| `refreshToken` | string | yes | e.g. `Zt8pQ1m4...` |
+
+### LastMessage
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `type` | "text" \| "voice" | yes |  |
+| `preview` | string | yes | Text cut at 100 characters, or "Voice note"; e.g. `See you at 8?` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### Conversation
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `cnv_3` |
+| `peer` | [PeerWithAvailability](#peerwithavailability) | yes |  |
+| `lastMessage` | [LastMessage](#lastmessage) \| null | yes |  |
+| `unreadCount` | integer | yes | e.g. `2` |
+
+### Message
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `msg_41` |
+| `senderId` | string | yes | e.g. `usr_12` |
+| `type` | "text" \| "voice" | yes |  |
+| `text` | string \| null | yes | Text messages only; e.g. `See you at 8?` |
+| `voiceUrl` | string \| null | yes | Voice notes only. Signed link valid 24 hours; after that it returns 403 LINK_EXPIRED, so reload the messages |
+| `durationSeconds` | integer \| null | yes | Voice notes only, 1-60 |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### Call
+
+`peer` is the other person in the call.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `call_7` |
+| `type` | "voice" \| "video" | yes |  |
+| `status` | "ringing" \| "active" \| "ended" \| "rejected" \| "cancelled" \| "missed" | yes |  |
+| `ratePerMinute` | integer | yes | Coins per minute, fixed when the call started; e.g. `4` |
+| `callerId` | string | yes | e.g. `usr_12` |
+| `calleeId` | string | yes | e.g. `usr_5` |
+| `coinsCharged` | integer | yes | e.g. `8` |
+| `peer` | [Peer](#peer) | yes |  |
+| `durationSeconds` | integer | yes | e.g. `75` |
+| `endReason` | "hangup" \| "rejected" \| "cancelled" \| "missed" \| "insufficient_coins" \| "admin" \| null | yes |  |
+| `startedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `endedAt` | string \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:29:52.000Z` |
+| `hostEarnings` | integer | no | Only present when you are the host (callee); e.g. `3` |
+
+### Rtc
+
+Voice/video connection details.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `provider` | string | yes | RTC provider not chosen yet: "pending" with an empty token; e.g. `pending` |
+| `channel` | string | yes | e.g. `call_7` |
+| `token` | string | yes |  |
+| `uid` | string | yes | e.g. `usr_12` |
+| `expiresAt` | string | yes | e.g. `2026-12-11T07:30:00.000Z` |
+
+### CallWithRtc
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `call_7` |
+| `type` | "voice" \| "video" | yes |  |
+| `status` | "ringing" \| "active" \| "ended" \| "rejected" \| "cancelled" \| "missed" | yes |  |
+| `ratePerMinute` | integer | yes | Coins per minute, fixed when the call started; e.g. `4` |
+| `callerId` | string | yes | e.g. `usr_12` |
+| `calleeId` | string | yes | e.g. `usr_5` |
+| `coinsCharged` | integer | yes | e.g. `8` |
+| `peer` | [Peer](#peer) | yes |  |
+| `durationSeconds` | integer | yes | e.g. `75` |
+| `endReason` | "hangup" \| "rejected" \| "cancelled" \| "missed" \| "insufficient_coins" \| "admin" \| null | yes |  |
+| `startedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `endedAt` | string \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:29:52.000Z` |
+| `hostEarnings` | integer | no | Only present when you are the host (callee); e.g. `3` |
+| `rtc` | [Rtc](#rtc) | yes |  |
+
+### RoomRtc
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `provider` | string | yes | e.g. `pending` |
+| `channel` | string | yes | e.g. `room_3` |
+| `token` | string | yes |  |
+| `uid` | string | yes | e.g. `usr_12` |
+| `role` | "publisher" \| "subscriber" | yes | publisher = the host (speaks), subscriber = listener |
+| `expiresAt` | string | yes | e.g. `2026-12-11T07:30:00.000Z` |
+
+### MatchOffered
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "offered" | yes |  |
+| `offerId` | string | yes | e.g. `off_9` |
+| `host` | [Peer](#peer) | yes |  |
+| `ratePerMinute` | integer | yes | e.g. `6` |
+| `expiresInSeconds` | integer | yes | e.g. `20` |
+
+### MatchSearching
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "searching" | yes |  |
+
+### MatchLeft
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "left" | yes |  |
+
+### Room
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `room_3` |
+| `name` | string | yes | e.g. `Night talk` |
+| `status` | "live" \| "ended" | yes |  |
+| `isPaid` | boolean | yes | e.g. `false` |
+| `entryFee` | integer | yes | Coins charged on each join; 0 = free; e.g. `0` |
+| `listenerCount` | integer | yes | e.g. `4` |
+| `host` | [Peer](#peer) | yes |  |
+
+### RoomDetail
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `room_3` |
+| `name` | string | yes | e.g. `Night talk` |
+| `status` | "live" \| "ended" | yes |  |
+| `isPaid` | boolean | yes | e.g. `false` |
+| `entryFee` | integer | yes | Coins charged on each join; 0 = free; e.g. `0` |
+| `listenerCount` | integer | yes | e.g. `4` |
+| `host` | [Peer](#peer) | yes |  |
+| `listeners` | [Peer](#peer)[] | yes |  |
+
+### Gift
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `gft_1` |
+| `name` | string | yes | e.g. `Rose` |
+| `icon` | string | yes | e.g. `🌹` |
+| `priceCoins` | integer | yes | e.g. `10` |
+
+### GiftSent
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `gift` | [Gift](#gift) | yes |  |
+| `coinsCharged` | integer | yes | e.g. `10` |
+| `coinBalance` | integer | yes | e.g. `230` |
+
+### CoinPackage
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `pkg_2` |
+| `coins` | integer | yes | e.g. `250` |
+| `priceInr` | integer | yes | e.g. `99` |
+| `isPopular` | boolean | yes | e.g. `true` |
+
+### Order
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `ord_15` |
+| `purpose` | "coins" \| "vip" | yes |  |
+| `amountInr` | integer | yes | e.g. `99` |
+| `coins` | integer \| null | yes | null for VIP orders; e.g. `250` |
+| `status` | "pending" \| "paid" \| "failed" | yes |  |
+| `provider` | string | yes | Payment provider not chosen yet; e.g. `pending` |
+| `providerPayload` | object | yes | Will carry the payment SDK data |
+
+### LedgerItem
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `led_30` |
+| `type` | "purchase" \| "call_charge" \| "room_entry" \| "gift" \| "vip" \| "refund" \| "correction" | yes |  |
+| `direction` | "credit" \| "debit" | yes |  |
+| `coins` | integer | yes | One row per call that grows each billed minute; e.g. `8` |
+| `title` | string | yes | e.g. `Voice call` |
+| `status` | "pending" \| "success" \| "failed" | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### VipStatus
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `name` | string | yes | e.g. `VIP` |
+| `priceInr` | integer | yes | e.g. `299` |
+| `validityDays` | integer | yes | e.g. `30` |
+| `benefits` | string[] | yes |  |
+| `active` | boolean | yes | e.g. `false` |
+| `expiresAt` | string \| null | yes |  |
+
+### EarningItem
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `led_31` |
+| `type` | "call_earn" \| "room_entry_earn" \| "gift_earn" | yes |  |
+| `coins` | integer | yes | e.g. `2` |
+| `title` | string | yes | e.g. `Voice call` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### Payout
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `pay_2` |
+| `coins` | integer | yes | e.g. `500` |
+| `method` | "upi" \| "bank" | yes |  |
+| `status` | "pending" \| "paid" \| "rejected" | yes |  |
+| `rejectReason` | string \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### Config
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `voiceCoinsPerMinute` | integer | yes | e.g. `4` |
+| `videoCoinsPerMinute` | integer | yes | e.g. `6` |
+| `hostSharePercent` | integer | yes | e.g. `40` |
+| `platformSharePercent` | integer | yes | e.g. `60` |
+| `vipName` | string | yes | e.g. `VIP` |
+| `vipPriceInr` | integer | yes | e.g. `299` |
+| `vipValidityDays` | integer | yes | e.g. `30` |
+| `vipBenefits` | string[] | yes |  |
+| `roomEntryFeeCoins` | integer \| null | yes | Fee for rooms marked paid; null = no paid rooms |
