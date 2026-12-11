@@ -1,7 +1,7 @@
 import { AppError, hostNotApproved } from '../lib/errors.js';
 import { verifyAccessToken } from '../services/auth.js';
 
-function bearer(req) {
+export function bearer(req) {
   const h = req.get('authorization') || '';
   return h.startsWith('Bearer ') ? h.slice(7).trim() : null;
 }

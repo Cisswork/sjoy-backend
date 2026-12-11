@@ -88,8 +88,9 @@ export async function getVerification(user) {
   return serializeVerification(await latestVerification(db, user.id));
 }
 
-// Admin actions (dev routes for now, admin panel later).
-export async function reviewHost(userId, decision, reason = null) {
+// Admin decision on the pending application (admin panel and dev routes).
+// inTx(trx, { user, verification }) runs inside the same transaction, e.g. to write the audit log.
+export async function reviewHost(userId, decision, reason = null, { inTx } = {}) {
   await withTx(async (trx) => {
     const u = await lockUser(trx, userId);
     if (!u) throw notFound('User not found');
@@ -105,6 +106,7 @@ export async function reviewHost(userId, decision, reason = null) {
       .where({ id: userId })
       .update({ host_verification: decision, host_online_pref: false, updated_at: now });
     await recomputeAvailability(trx, userId);
+    if (inTx) await inTx(trx, { user: u, verification: v });
   });
   pushToUser(userId, {
     title: decision === 'approved' ? 'You are now a host' : 'Host application update',

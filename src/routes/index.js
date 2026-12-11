@@ -7,6 +7,7 @@ import hostRoutes from './host.js';
 import userRoutes from './user.js';
 import devRoutes from './dev.js';
 import mediaRoutes from './media.js';
+import adminRoutes from './admin.js';
 
 export function apiRouter() {
   const r = Router();
@@ -19,6 +20,7 @@ export function apiRouter() {
   r.use('/auth', authRoutes);
   r.use('/me', meRoutes);
   r.use('/host', hostRoutes);
+  r.use('/admin', adminRoutes);
   if (env.devRoutesKey) r.use('/dev', devRoutes);
   r.use(userRoutes);
   return r;

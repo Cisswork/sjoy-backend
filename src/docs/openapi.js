@@ -2,12 +2,15 @@
 // Served as Swagger UI at /docs and raw at /docs/openapi.json; `npm run docs` turns it into API.md
 // and fails if a route in src/routes is missing here. Keep it in step with the routes.
 // No imports from config: this file must load without a .env.
+import { ROLES, ROLE_LABELS } from '../services/admin/permissions.js';
+import { adminSpec } from './openapi-admin.js';
 
 // ---------- Error codes ----------
 
 export const ERRORS = {
   VALIDATION: [400, 'A field is missing or invalid; the message says which'],
-  UNAUTHORIZED: [401, 'No, expired or logged-out access token (or wrong x-dev-key)'],
+  UNAUTHORIZED: [401, 'No, expired or logged-out token (or wrong x-dev-key). Admin: session ended, log in again'],
+  INVALID_CREDENTIALS: [401, 'Admin login: wrong email or password'],
   OTP_INVALID: [401, 'Wrong code, or the code was already used'],
   OTP_EXPIRED: [401, 'Code older than 5 minutes; request a new one'],
   INSUFFICIENT_COINS: [402, 'Not enough coins (or earnings, for payouts)'],
@@ -285,11 +288,13 @@ const AUTH_TEXT = {
   host: 'Bearer token, active account with an approved host application.',
   dev: 'Development server only. Header `x-dev-key`.',
   signed: 'No token: the link signature is the permission.',
+  admin: 'Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.',
 };
 
-function op({ tag, summary, description, auth = 'active', path = [], query = [], body, multipart, response, example, errors = [], limit }) {
+function op({ tag, summary, description, auth = 'active', path = [], query = [], body, multipart, response, example, errors = [], limit, roles }) {
   const codes = [...errors];
-  if (['any', 'active', 'host', 'dev'].includes(auth)) codes.push('UNAUTHORIZED');
+  if (['any', 'active', 'host', 'dev', 'admin'].includes(auth)) codes.push('UNAUTHORIZED');
+  if (roles && roles.length < ROLES.length) codes.push('FORBIDDEN');
   if (auth === 'active' || auth === 'host') codes.push('ACCOUNT_SUSPENDED', 'ACCOUNT_BLOCKED');
   if (auth === 'host') codes.push('HOST_NOT_APPROVED');
   if (limit) codes.push('TOO_MANY_REQUESTS');
@@ -308,13 +313,25 @@ function op({ tag, summary, description, auth = 'active', path = [], query = [],
     r.content['application/json'].examples[code] = { value: { error: { code, message: text } } };
   }
 
-  const notes = [description, `**Auth:** ${AUTH_TEXT[auth]}`, limit && `**Rate limit:** ${limit}.`].filter(Boolean);
+  const notes = [
+    description,
+    `**Auth:** ${AUTH_TEXT[auth]}`,
+    roles && `**Roles:** ${roles.length < ROLES.length ? roles.map((r) => ROLE_LABELS[r]).join(', ') : 'all admin roles'}.`,
+    limit && `**Rate limit:** ${limit}.`,
+  ].filter(Boolean);
   const o = {
     tags: [tag],
     summary,
     description: notes.join('\n\n'),
-    security: ['any', 'active', 'host'].includes(auth) ? [{ bearerAuth: [] }] : auth === 'dev' ? [{ devKey: [] }] : [],
+    security: ['any', 'active', 'host'].includes(auth)
+      ? [{ bearerAuth: [] }]
+      : auth === 'admin'
+        ? [{ adminAuth: [] }]
+        : auth === 'dev'
+          ? [{ devKey: [] }]
+          : [],
     'x-auth': auth,
+    ...(roles ? { 'x-roles': roles } : {}),
     'x-error-codes': unique,
     responses,
   };
@@ -382,6 +399,11 @@ const T = {
   wallet: 'Coins, wallet and VIP',
   reports: 'Reports',
   media: 'Media',
+  adminAuth: 'Admin: login',
+  adminDashboard: 'Admin: dashboard',
+  adminUsers: 'Admin: users',
+  adminHosts: 'Admin: hosts and KYC',
+  adminAudit: 'Admin: audit log',
   dev: 'Dev only (testing stand-ins)',
 };
 
@@ -921,6 +943,11 @@ const paths = {
   },
 };
 
+// Admin panel API lives in its own file.
+const admin = adminSpec({ S, obj, orNull, str, strOrNull, int, bool, oneOfStr, id, time, timeOrNull, arr, op, pathId, T });
+Object.assign(schemas, admin.schemas);
+Object.assign(paths, admin.paths);
+
 // ---------- Document ----------
 
 export const SOCKET_EVENTS = [
@@ -964,6 +991,11 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | --- | --- | --- |
 ${SOCKET_EVENTS.map(([e, p, w]) => `| \`${e}\` | \`${p}\` | ${w} |`).join('\n')}
 
+**Admin panel API** (\`/admin/*\`): separate login with email and password (\`POST /admin/auth/login\`), and its own token
+(\`sjadm_...\`), which lasts 12 hours, or until 2 hours without a request. Each endpoint lists the admin roles that may call it;
+other roles get 403 FORBIDDEN. Admin lists use \`?page=&limit=\` and return \`{ items, page, limit, total, pages }\`. Every change
+is written to the audit log.
+
 **Not ready yet:** RTC provider (\`provider: "pending"\`, empty token), SMS provider, payment provider, push (logged only until Firebase is set).
 `.trim();
 
@@ -977,6 +1009,7 @@ export const openapi = {
     schemas,
     securitySchemes: {
       bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'accessToken from POST /auth/otp/verify' },
+      adminAuth: { type: 'http', scheme: 'bearer', description: 'token from POST /admin/auth/login (admin panel only)' },
       devKey: { type: 'apiKey', in: 'header', name: 'x-dev-key', description: 'DEV_ROUTES_KEY from the server .env (development only)' },
     },
   },

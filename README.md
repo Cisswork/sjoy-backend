@@ -30,6 +30,41 @@ The database `sjoy-db` is created in the hosting panel; its user only has rights
 so `db:setup` does not try `CREATE DATABASE` when it already exists. For a local MySQL/MariaDB instead,
 point `DB_*` at it; `db:setup` creates the database if the user is allowed to.
 
+## Admin panel API (`/v1/admin`)
+
+The web admin panel (`../sjoy-frontend`) calls these routes. Admins are separate from app users. They sign in
+with an email and password, with no OTP, and their token works only on `/v1/admin`.
+
+Admin accounts are made on the server with the CLI. New and reset passwords are generated and printed once;
+the admin changes it in the panel under *My account*:
+
+```bash
+npm run admin -- create --email you@example.com --name "Your Name"                    # Super Admin
+npm run admin -- create --email mod@example.com --name "Mod Name" --role moderator   # super_admin|finance|moderator|support
+npm run admin -- list
+npm run admin -- reset-password --email mod@example.com   # new password, signs them out everywhere
+npm run admin -- disable --email mod@example.com          # and enable
+```
+
+| Role | Can |
+| --- | --- |
+| Super Admin | everything, including the audit log |
+| Moderator | dashboard, users (suspend / block / reactivate), host KYC review and ID documents |
+| Finance, Support | dashboard, users and host applications, read only. Finance gets payments and payouts in phase 2. |
+
+The rules are in `src/services/admin/permissions.js`, and Swagger lists the roles on each route.
+
+- **Login:** `POST /v1/admin/auth/login` returns an `sjadm_…` Bearer token. A session ends after 12 hours,
+  or after 2 hours unused. After 5 wrong passwords the account is locked for 15 minutes. The database keeps only
+  a SHA-256 of the token.
+- **Audit log:** every change is written to `audit_logs` in the same transaction as the change itself: account
+  status, host approve/reject, opening a KYC document, logins and password changes. Super Admin reads it at
+  `GET /v1/admin/audit-logs`.
+- **KYC files** are not public. They are served at `GET /v1/admin/hosts/:id/kyc/:kycId/:document` with
+  `Cache-Control: no-store`, only to roles that may see them.
+- **Client IPs:** the panel forwards the browser's IP in `X-Forwarded-For`. Run the API with `TRUST_PROXY=1`,
+  or rate limits and the audit log record the panel's IP for every admin.
+
 ## Testing everything end to end
 
 Use a local or throwaway database, never the shared one:
@@ -44,6 +79,11 @@ Covers auth, profile, host apply/approve, call billing, reject/cancel/missed,
 low-balance auto-end, chat + voice notes (signed links), block, rooms + paid entry + gifts, match, VIP, payouts,
 reports, suspension (ends the live call), refresh/logout, and socket events. It creates throwaway accounts.
 
+`npm run smoke:admin` (same server running) covers the admin API. It covers login and lock-out, sessions,
+the Support and Moderator limits, user search and the detail tabs, suspend/block/reactivate (the app then gets
+`ACCOUNT_SUSPENDED`), KYC approve/reject, document access, the dashboard and the audit log. It creates
+throwaway admins directly in the database, then disables them.
+
 ## Production checklist
 
 - `NODE_ENV=production` (also the default when unset). Fixed OTP and `/v1/dev` routes only exist with `NODE_ENV=development`;
@@ -55,7 +95,7 @@ reports, suspension (ends the live call), refresh/logout, and socket events. It 
   PM2 cluster mode or several instances need a Socket.IO Redis adapter first.
 - Back up `storage/private` (KYC documents, voice notes) together with the database.
 
-## Dev-only routes (stand-ins for the admin panel and payment webhook)
+## Dev-only routes (stand-ins for the payment webhook and admin screens not built yet)
 
 Enabled only when `NODE_ENV=development` and `ENABLE_DEV_ROUTES=true`.
 Every request needs header `x-dev-key: <DEV_ROUTES_KEY from .env>`.
@@ -117,4 +157,5 @@ never connected) and starts the same timer, so the app must keep its socket conn
   Note: iOS/Play store rules may require in-app purchase for coins and VIP.
 - **RTC provider**: `rtc` objects return `provider: "pending"` and an empty token.
 - **Push**: set `FIREBASE_SERVICE_ACCOUNT_PATH`; without it pushes are only logged.
-- **Admin panel APIs**: the service functions used by the dev routes are ready to reuse.
+- **Admin panel, phases 2 and 3**: payments, payouts, settings (rates, packages, gifts) and reports review.
+  Until then, the dev routes above cover these.

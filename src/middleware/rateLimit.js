@@ -24,5 +24,16 @@ export const perUser = (limit, windowMs) =>
     handler: tooMany,
   });
 
+// Per admin account. Use after requireAdmin.
+export const perAdmin = (limit, windowMs) =>
+  rateLimit({
+    windowMs,
+    limit: limit * SCALE,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    keyGenerator: (req) => `adm:${req.admin.id}`,
+    handler: tooMany,
+  });
+
 export const MINUTE = 60 * 1000;
 export const HOUR = 60 * MINUTE;

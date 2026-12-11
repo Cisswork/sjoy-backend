@@ -4,6 +4,7 @@
 import { ringTimeoutTick, billingTick } from '../services/calls.js';
 import { sweepDisconnected } from '../services/presence.js';
 import { cleanupTick } from '../services/auth.js';
+import { adminCleanupTick } from '../services/admin/auth.js';
 
 const TICK_MS = 2000;
 const SWEEP_MS = 15_000;
@@ -32,7 +33,10 @@ export function startJobs() {
       await billingTick();
     }),
     every(SWEEP_MS, 'presence', sweepDisconnected),
-    every(CLEANUP_MS, 'cleanup', cleanupTick),
+    every(CLEANUP_MS, 'cleanup', async () => {
+      await cleanupTick();
+      await adminCleanupTick();
+    }),
   ];
   return () => timers.forEach(clearInterval);
 }

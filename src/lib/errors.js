@@ -26,3 +26,4 @@ export const roomEnded = () => new AppError(409, 'ROOM_ENDED', 'This room has en
 export const offerExpired = (m = 'This match offer has expired') => new AppError(409, 'OFFER_EXPIRED', m);
 export const tooManyRequests = (m = 'Too many requests. Please try again later.') =>
   new AppError(429, 'TOO_MANY_REQUESTS', m);
+export const invalidCredentials = () => new AppError(401, 'INVALID_CREDENTIALS', 'Wrong email or password');

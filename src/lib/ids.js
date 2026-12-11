@@ -12,6 +12,9 @@ export const PREFIX = Object.freeze({
   ledger: 'led',
   payout: 'pay',
   report: 'rpt',
+  verification: 'kyc',
+  admin: 'adm',
+  audit: 'aud',
 });
 
 export function toId(prefix, n) {

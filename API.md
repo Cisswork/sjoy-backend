@@ -39,6 +39,11 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `room.ended` | `{ roomId }` | Room members |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
 
+**Admin panel API** (`/admin/*`): separate login with email and password (`POST /admin/auth/login`), and its own token
+(`sjadm_...`), which lasts 12 hours, or until 2 hours without a request. Each endpoint lists the admin roles that may call it;
+other roles get 403 FORBIDDEN. Admin lists use `?page=&limit=` and return `{ items, page, limit, total, pages }`. Every change
+is written to the audit log.
+
 **Not ready yet:** RTC provider (`provider: "pending"`, empty token), SMS provider, payment provider, push (logged only until Firebase is set).
 
 ## Endpoints
@@ -168,6 +173,50 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | --- | --- | --- |
 | GET | [`/v1/media/voice/{name}`](#get-v1mediavoicename--voice-note-file-signed-link) | Voice note file (signed link) |
 
+**Admin: login**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | [`/v1/admin/auth/login`](#post-v1adminauthlogin--admin-login) | Admin login |
+| GET | [`/v1/admin/auth/me`](#get-v1adminauthme--who-is-logged-in) | Who is logged in |
+| POST | [`/v1/admin/auth/logout`](#post-v1adminauthlogout--log-out) | Log out |
+| POST | [`/v1/admin/auth/password`](#post-v1adminauthpassword--change-my-password) | Change my password |
+
+**Admin: dashboard**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/dashboard`](#get-v1admindashboard--dashboard-numbers) | Dashboard numbers |
+
+**Admin: users**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/users`](#get-v1adminusers--users-list) | Users list |
+| GET | [`/v1/admin/users/{id}`](#get-v1adminusersid--user-detail) | User detail |
+| GET | [`/v1/admin/users/{id}/wallet-ledger`](#get-v1adminusersidwallet-ledger--user-coin-ledger) | User coin ledger |
+| GET | [`/v1/admin/users/{id}/earnings-ledger`](#get-v1adminusersidearnings-ledger--host-earnings-ledger) | Host earnings ledger |
+| GET | [`/v1/admin/users/{id}/calls`](#get-v1adminusersidcalls--user-calls) | User calls |
+| GET | [`/v1/admin/users/{id}/payments`](#get-v1adminusersidpayments--user-payments) | User payments |
+| GET | [`/v1/admin/users/{id}/reports`](#get-v1adminusersidreports--reports-about-or-by-a-user) | Reports about or by a user |
+| POST | [`/v1/admin/users/{id}/status`](#post-v1adminusersidstatus--suspend-block-or-reactivate) | Suspend, block or reactivate |
+
+**Admin: hosts and KYC**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/hosts`](#get-v1adminhosts--host-applications) | Host applications |
+| GET | [`/v1/admin/hosts/{id}`](#get-v1adminhostsid--host-application-detail) | Host application detail |
+| POST | [`/v1/admin/hosts/{id}/approve`](#post-v1adminhostsidapprove--approve-application) | Approve application |
+| POST | [`/v1/admin/hosts/{id}/reject`](#post-v1adminhostsidreject--reject-application) | Reject application |
+| GET | [`/v1/admin/hosts/{id}/kyc/{kycId}/{document}`](#get-v1adminhostsidkyckyciddocument--id-document-file) | ID document file |
+
+**Admin: audit log**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/audit-logs`](#get-v1adminaudit-logs--audit-log) | Audit log |
+
 **Dev only (testing stand-ins)**
 
 | Method | Path | What |
@@ -187,7 +236,8 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | Code | HTTP | Meaning |
 | --- | --- | --- |
 | `VALIDATION` | 400 | A field is missing or invalid; the message says which |
-| `UNAUTHORIZED` | 401 | No, expired or logged-out access token (or wrong x-dev-key) |
+| `UNAUTHORIZED` | 401 | No, expired or logged-out token (or wrong x-dev-key). Admin: session ended, log in again |
+| `INVALID_CREDENTIALS` | 401 | Admin login: wrong email or password |
 | `OTP_INVALID` | 401 | Wrong code, or the code was already used |
 | `OTP_EXPIRED` | 401 | Code older than 5 minutes; request a new one |
 | `INSUFFICIENT_COINS` | 402 | Not enough coins (or earnings, for payouts) |
@@ -2230,6 +2280,1082 @@ Use the voiceUrl from a message as it is. Supports Range requests.
 
 **Errors:** `LINK_EXPIRED` (403), `NOT_FOUND` (404)
 
+## Admin: login
+
+### POST /v1/admin/auth/login — Admin login
+
+Email and password (admins are created on the server with `npm run admin -- create`). 5 wrong passwords in a row lock the account for 15 minutes.
+
+**Auth:** Public.
+
+**Rate limit:** 30 per 15 minutes per IP, plus the 5-try lock per account.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `email` | string | yes | e.g. `owner@example.com` |
+| `password` | string | yes | e.g. `correct horse battery` |
+
+```json
+{
+  "email": "owner@example.com",
+  "password": "correct horse battery"
+}
+```
+
+**Response 200** — [AdminLogin](#adminlogin)
+
+```json
+{
+  "token": "sjadm_Qm9yZ2V0LW1lLW5vdC1hLXJlYWwtdG9rZW4",
+  "expiresAt": "2026-12-11T18:30:00.000Z",
+  "admin": {
+    "id": "adm_1",
+    "email": "owner@example.com",
+    "name": "Riya",
+    "role": "super_admin",
+    "roleLabel": "Super Admin",
+    "status": "active",
+    "lastLoginAt": "2026-12-11T06:30:00.000Z",
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "permissions": [
+    "users.view"
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `INVALID_CREDENTIALS` (401), `FORBIDDEN` (403), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/admin/auth/me — Who is logged in
+
+Use permissions to show only what this role may do.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Response 200** — [AdminMe](#adminme)
+
+```json
+{
+  "admin": {
+    "id": "adm_1",
+    "email": "owner@example.com",
+    "name": "Riya",
+    "role": "super_admin",
+    "roleLabel": "Super Admin",
+    "status": "active",
+    "lastLoginAt": "2026-12-11T06:30:00.000Z",
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "permissions": [
+    "users.view"
+  ],
+  "session": {
+    "expiresAt": "2026-12-11T18:30:00.000Z",
+    "idleMinutes": 120
+  }
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
+
+### POST /v1/admin/auth/logout — Log out
+
+Ends this session only.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
+
+### POST /v1/admin/auth/password — Change my password
+
+Logs out your other sessions; this one stays logged in.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Rate limit:** 10 per 15 minutes per admin.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `currentPassword` | string | yes | e.g. `old password` |
+| `newPassword` | string | yes | 10-128 characters; e.g. `a new long password` |
+
+```json
+{
+  "currentPassword": "old password",
+  "newPassword": "a new long password"
+}
+```
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `TOO_MANY_REQUESTS` (429)
+
+## Admin: dashboard
+
+### GET /v1/admin/dashboard — Dashboard numbers
+
+Totals, what is live now, pending work, and per-day figures for the last 7, 30 or 90 days.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `days` | "7" \| "30" \| "90" | no | Period length; default 7 |
+
+**Response 200** — [Dashboard](#dashboard)
+
+```json
+{
+  "generatedAt": "2026-12-11T06:30:00.000Z",
+  "days": 7,
+  "utcOffsetMinutes": 330,
+  "totals": {
+    "users": 1204,
+    "hosts": 45,
+    "vipActive": 31,
+    "suspended": 3,
+    "blocked": 1
+  },
+  "live": {
+    "hostsOnline": 12,
+    "hostsBusy": 4,
+    "activeCalls": 3,
+    "ringingCalls": 1,
+    "liveRooms": 2,
+    "roomListeners": 25,
+    "matchSearching": 2
+  },
+  "pending": {
+    "kyc": 5,
+    "payouts": 2,
+    "payoutCoins": 900,
+    "reports": 7
+  },
+  "today": {
+    "date": "2026-12-11",
+    "newUsers": 12,
+    "revenueInr": 1490,
+    "paidOrders": 9,
+    "coinsPurchased": 2250,
+    "coinsSpent": 1880,
+    "hostEarnings": 752,
+    "platformCoins": 1128,
+    "calls": 40,
+    "callsConnected": 26,
+    "callMinutes": 118
+  },
+  "period": {
+    "newUsers": 12,
+    "revenueInr": 1490,
+    "paidOrders": 9,
+    "coinsPurchased": 2250,
+    "coinsSpent": 1880,
+    "hostEarnings": 752,
+    "platformCoins": 1128,
+    "calls": 40,
+    "callsConnected": 26,
+    "callMinutes": 118
+  },
+  "series": [
+    {
+      "date": "2026-12-11",
+      "newUsers": 12,
+      "revenueInr": 1490,
+      "paidOrders": 9,
+      "coinsPurchased": 2250,
+      "coinsSpent": 1880,
+      "hostEarnings": 752,
+      "platformCoins": 1128,
+      "calls": 40,
+      "callsConnected": 26,
+      "callMinutes": 118
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+## Admin: users
+
+### GET /v1/admin/users — Users list
+
+Newest first. `q` finds a usr_ id, phone digits (with or without the country code) or part of the name.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `q` | string | no | Search text; 0-80 characters; e.g. `98765` |
+| `status` | "active" \| "suspended" \| "blocked" | no |  |
+| `type` | "user" \| "host" \| "applicant" | no | host = approved hosts, applicant = pending application, user = everyone else |
+| `vip` | "true" \| "false" | no | true = VIP now |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 25 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "usr_12",
+      "displayName": "Asha",
+      "avatarUrl": "",
+      "countryIso": "IN",
+      "dialCode": "91",
+      "phone": "9876543210",
+      "status": "active",
+      "isVip": false,
+      "vipExpiresAt": null,
+      "hostVerification": "none",
+      "availability": "offline",
+      "coinBalance": 250,
+      "earningsBalance": 0,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+### GET /v1/admin/users/{id} — User detail
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Response 200** — [AdminUserView](#adminuserview)
+
+```json
+{
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "bio": "Hello there",
+    "ageConfirmed": true,
+    "hostOnlinePref": false,
+    "updatedAt": "2026-12-11T06:30:00.000Z"
+  },
+  "stats": {
+    "coinsPurchased": 500,
+    "coinsSpent": 320,
+    "amountPaidInr": 198,
+    "callsMade": 14,
+    "callsReceived": 0,
+    "reportsAgainst": 1,
+    "reportsFiled": 0
+  },
+  "lastStatusChange": {
+    "status": "suspended",
+    "reason": "Abusive messages",
+    "admin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "at": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### GET /v1/admin/users/{id}/wallet-ledger — User coin ledger
+
+Every coin movement, newest first.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "led_30",
+      "type": "purchase",
+      "direction": "credit",
+      "coins": 250,
+      "title": "250 coins",
+      "status": "success",
+      "refType": "order",
+      "refId": "ord_15",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### GET /v1/admin/users/{id}/earnings-ledger — Host earnings ledger
+
+Earnings and payouts, newest first. Empty for non-hosts.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "led_30",
+      "type": "purchase",
+      "direction": "credit",
+      "coins": 250,
+      "title": "250 coins",
+      "status": "success",
+      "refType": "order",
+      "refId": "ord_15",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### GET /v1/admin/users/{id}/calls — User calls
+
+Calls made and received, newest first.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "call_7",
+      "type": "voice",
+      "source": "direct",
+      "status": "ended",
+      "endReason": "hangup",
+      "role": "caller",
+      "peer": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "ratePerMinute": 4,
+      "hostSharePercent": 40,
+      "minutesCharged": 2,
+      "coinsCharged": 8,
+      "hostEarned": 4,
+      "platformEarned": 4,
+      "durationSeconds": 75,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "startedAt": "2026-12-11T06:30:00.000Z",
+      "endedAt": "2026-12-11T06:31:15.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### GET /v1/admin/users/{id}/payments — User payments
+
+Coin and VIP orders, newest first.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "ord_15",
+      "purpose": "coins",
+      "packageId": "pkg_2",
+      "amountInr": 99,
+      "coins": 250,
+      "vipDays": null,
+      "status": "paid",
+      "provider": "razorpay",
+      "providerOrderId": "order_Nk2...",
+      "providerPaymentId": "pay_Nk3...",
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "paidAt": "2026-12-11T06:31:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### GET /v1/admin/users/{id}/reports — Reports about or by a user
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `side` | "against" \| "filed" | no | against = reports about this user; filed = reports this user sent; default against |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "rpt_4",
+      "reporter": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "targetType": "user",
+      "targetId": "usr_5",
+      "target": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "contextType": "chat",
+      "contextId": "cnv_3",
+      "reason": "Spam or scam",
+      "details": "",
+      "status": "open",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/admin/users/{id}/status — Suspend, block or reactivate
+
+Suspend or block ends their calls (end reason "admin"), their room and match search, takes a host offline and drops their sockets. The app then gets ACCOUNT_SUSPENDED / ACCOUNT_BLOCKED. A reason (3+ characters) is required except for active. Sends a push.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "active" \| "suspended" \| "blocked" | yes |  |
+| `reason` | string | no | 0-500 characters; e.g. `Abusive messages` |
+
+```json
+{
+  "status": "suspended",
+  "reason": "Abusive messages"
+}
+```
+
+**Response 200** — [AdminUserView](#adminuserview)
+
+```json
+{
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "bio": "Hello there",
+    "ageConfirmed": true,
+    "hostOnlinePref": false,
+    "updatedAt": "2026-12-11T06:30:00.000Z"
+  },
+  "stats": {
+    "coinsPurchased": 500,
+    "coinsSpent": 320,
+    "amountPaidInr": 198,
+    "callsMade": 14,
+    "callsReceived": 0,
+    "reportsAgainst": 1,
+    "reportsFiled": 0
+  },
+  "lastStatusChange": {
+    "status": "suspended",
+    "reason": "Abusive messages",
+    "admin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "at": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+## Admin: hosts and KYC
+
+### GET /v1/admin/hosts — Host applications
+
+Users who applied, with their latest application. Pending comes oldest first (a queue); the others newest first. `q` also matches the name on the ID.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `verification` | "pending" \| "approved" \| "rejected" \| "all" | no | default pending |
+| `availability` | "online" \| "offline" \| "busy" | no |  |
+| `status` | "active" \| "suspended" \| "blocked" | no |  |
+| `q` | string | no | Search text; 0-80 characters |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 25 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "usr_12",
+      "displayName": "Asha",
+      "avatarUrl": "",
+      "countryIso": "IN",
+      "dialCode": "91",
+      "phone": "9876543210",
+      "status": "active",
+      "isVip": false,
+      "vipExpiresAt": null,
+      "hostVerification": "none",
+      "availability": "offline",
+      "coinBalance": 250,
+      "earningsBalance": 0,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "application": {
+        "id": "kyc_3",
+        "status": "pending",
+        "fullName": "Maya Rao",
+        "age": 24,
+        "rejectReason": null,
+        "submittedAt": "2026-12-11T06:30:00.000Z",
+        "reviewedAt": null
+      }
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+### GET /v1/admin/hosts/{id} — Host application detail
+
+404 when the user never applied.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Response 200** — [HostDetail](#hostdetail)
+
+```json
+{
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "bio": "Hello there",
+    "ageConfirmed": true,
+    "hostOnlinePref": false,
+    "updatedAt": "2026-12-11T06:30:00.000Z"
+  },
+  "application": {
+    "id": "kyc_3",
+    "status": "pending",
+    "fullName": "Maya Rao",
+    "age": 24,
+    "rejectReason": null,
+    "submittedAt": "2026-12-11T06:30:00.000Z",
+    "reviewedAt": null,
+    "documents": [
+      {
+        "kind": "identity",
+        "label": "Identity document",
+        "fileType": "image"
+      }
+    ]
+  },
+  "history": [
+    {
+      "id": "kyc_3",
+      "status": "pending",
+      "fullName": "Maya Rao",
+      "age": 24,
+      "rejectReason": null,
+      "submittedAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "documents": [
+        {
+          "kind": "identity",
+          "label": "Identity document",
+          "fileType": "image"
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "earningsBalance": 120,
+    "totalEarned": 840,
+    "earnedThisMonth": 260,
+    "callsAnswered": 31,
+    "minutesBilled": 96,
+    "roomsHosted": 4,
+    "giftsReceived": 12,
+    "payoutsPaid": 600,
+    "payoutsPending": 0
+  }
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/admin/hosts/{id}/approve — Approve application
+
+The user becomes a host (offline until they go online). Sends a push.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Response 200** — [HostDetail](#hostdetail)
+
+```json
+{
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "bio": "Hello there",
+    "ageConfirmed": true,
+    "hostOnlinePref": false,
+    "updatedAt": "2026-12-11T06:30:00.000Z"
+  },
+  "application": {
+    "id": "kyc_3",
+    "status": "pending",
+    "fullName": "Maya Rao",
+    "age": 24,
+    "rejectReason": null,
+    "submittedAt": "2026-12-11T06:30:00.000Z",
+    "reviewedAt": null,
+    "documents": [
+      {
+        "kind": "identity",
+        "label": "Identity document",
+        "fileType": "image"
+      }
+    ]
+  },
+  "history": [
+    {
+      "id": "kyc_3",
+      "status": "pending",
+      "fullName": "Maya Rao",
+      "age": 24,
+      "rejectReason": null,
+      "submittedAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "documents": [
+        {
+          "kind": "identity",
+          "label": "Identity document",
+          "fileType": "image"
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "earningsBalance": 120,
+    "totalEarned": 840,
+    "earnedThisMonth": 260,
+    "callsAnswered": 31,
+    "minutesBilled": 96,
+    "roomsHosted": 4,
+    "giftsReceived": 12,
+    "payoutsPaid": 600,
+    "payoutsPending": 0
+  }
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/hosts/{id}/reject — Reject application
+
+The app shows the reason; the user can apply again. Sends a push.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | 3-500 characters; e.g. `ID photo is blurry` |
+
+```json
+{
+  "reason": "ID photo is blurry"
+}
+```
+
+**Response 200** — [HostDetail](#hostdetail)
+
+```json
+{
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "bio": "Hello there",
+    "ageConfirmed": true,
+    "hostOnlinePref": false,
+    "updatedAt": "2026-12-11T06:30:00.000Z"
+  },
+  "application": {
+    "id": "kyc_3",
+    "status": "pending",
+    "fullName": "Maya Rao",
+    "age": 24,
+    "rejectReason": null,
+    "submittedAt": "2026-12-11T06:30:00.000Z",
+    "reviewedAt": null,
+    "documents": [
+      {
+        "kind": "identity",
+        "label": "Identity document",
+        "fileType": "image"
+      }
+    ]
+  },
+  "history": [
+    {
+      "id": "kyc_3",
+      "status": "pending",
+      "fullName": "Maya Rao",
+      "age": 24,
+      "rejectReason": null,
+      "submittedAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "documents": [
+        {
+          "kind": "identity",
+          "label": "Identity document",
+          "fileType": "image"
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "earningsBalance": 120,
+    "totalEarned": 840,
+    "earnedThisMonth": 260,
+    "callsAnswered": 31,
+    "minutesBilled": 96,
+    "roomsHosted": 4,
+    "giftsReceived": 12,
+    "payoutsPaid": 600,
+    "payoutsPending": 0
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### GET /v1/admin/hosts/{id}/kyc/{kycId}/{document} — ID document file
+
+The uploaded file, not cached. Each view is written to the audit log.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+| `kycId` | string | yes | Application id; e.g. `kyc_1` |
+| `document` | "identity" \| "age-proof" | yes | Which file |
+
+**Response 200:** The file (`image/jpeg`, `image/png`, `application/pdf`)
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+## Admin: audit log
+
+### GET /v1/admin/audit-logs — Audit log
+
+Every admin action, newest first.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.password_reset" \| "admin.status" | no |  |
+| `target` | string | no | Id of what was changed; e.g. `usr_12` |
+| `admin` | string | no | Who did it; e.g. `adm_1` |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 50 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "aud_51",
+      "action": "user.status",
+      "admin": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      },
+      "targetType": "user",
+      "targetId": "usr_12",
+      "details": {
+        "before": {
+          "status": "active"
+        },
+        "after": {
+          "status": "suspended"
+        },
+        "reason": "Abusive messages"
+      },
+      "ip": "203.0.113.7",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
 ## Dev only (testing stand-ins)
 
 ### POST /v1/dev/hosts/{id}/approve — Approve host application
@@ -2561,7 +3687,7 @@ Send at least one field.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `error` | object | yes |  |
-| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "INVALID_STATE" \| "ROOM_ENDED" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "SMS_NOT_CONFIGURED" | yes |  |
+| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "INVALID_STATE" \| "ROOM_ENDED" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "SMS_NOT_CONFIGURED" | yes |  |
 | `error.message` | string | yes | e.g. `phone is required` |
 
 ### Ok
@@ -2884,3 +4010,325 @@ Voice/video connection details.
 | `vipValidityDays` | integer | yes | e.g. `30` |
 | `vipBenefits` | string[] | yes |  |
 | `roomEntryFeeCoins` | integer \| null | yes | Fee for rooms marked paid; null = no paid rooms |
+
+### Admin
+
+An admin panel account.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `adm_1` |
+| `email` | string | yes | e.g. `owner@example.com` |
+| `name` | string | yes | e.g. `Riya` |
+| `role` | "super_admin" \| "finance" \| "moderator" \| "support" | yes |  |
+| `roleLabel` | string | yes | e.g. `Super Admin` |
+| `status` | "active" \| "disabled" | yes |  |
+| `lastLoginAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminRef
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `adm_1` |
+| `name` | string | yes | e.g. `Riya` |
+| `email` | string | yes | e.g. `owner@example.com` |
+
+### AdminLogin
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `token` | string | yes | Send as Authorization: Bearer <token>; e.g. `sjadm_Qm9yZ2V0LW1lLW5vdC1hLXJlYWwtdG9rZW4` |
+| `expiresAt` | string | yes | 12 hours after login. Also ends after 2 hours without a request; e.g. `2026-12-11T18:30:00.000Z` |
+| `admin` | [Admin](#admin) | yes |  |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view"[] | yes |  |
+
+### AdminMe
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `admin` | [Admin](#admin) | yes |  |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view"[] | yes | What this role may do; hide the rest in the panel |
+| `session` | object | yes |  |
+| `session.expiresAt` | string | yes | e.g. `2026-12-11T18:30:00.000Z` |
+| `session.idleMinutes` | integer | yes | e.g. `120` |
+
+### AdminUser
+
+A user as the admin panel sees it: with phone number and balances.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_12` |
+| `displayName` | string | yes | e.g. `Asha` |
+| `avatarUrl` | string | yes |  |
+| `countryIso` | string | yes | e.g. `IN` |
+| `dialCode` | string | yes | e.g. `91` |
+| `phone` | string | yes | e.g. `9876543210` |
+| `status` | "active" \| "suspended" \| "blocked" | yes |  |
+| `isVip` | boolean | yes | e.g. `false` |
+| `vipExpiresAt` | string \| null | yes |  |
+| `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
+| `availability` | "online" \| "offline" \| "busy" | yes |  |
+| `coinBalance` | integer | yes | e.g. `250` |
+| `earningsBalance` | integer | yes | Host earnings not paid out yet (coins); e.g. `0` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminUserDetail
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_12` |
+| `displayName` | string | yes | e.g. `Asha` |
+| `avatarUrl` | string | yes |  |
+| `countryIso` | string | yes | e.g. `IN` |
+| `dialCode` | string | yes | e.g. `91` |
+| `phone` | string | yes | e.g. `9876543210` |
+| `status` | "active" \| "suspended" \| "blocked" | yes |  |
+| `isVip` | boolean | yes | e.g. `false` |
+| `vipExpiresAt` | string \| null | yes |  |
+| `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
+| `availability` | "online" \| "offline" \| "busy" | yes |  |
+| `coinBalance` | integer | yes | e.g. `250` |
+| `earningsBalance` | integer | yes | Host earnings not paid out yet (coins); e.g. `0` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `bio` | string | yes | e.g. `Hello there` |
+| `ageConfirmed` | boolean | yes | e.g. `true` |
+| `hostOnlinePref` | boolean | yes | e.g. `false` |
+| `updatedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### StatusChange
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "active" \| "suspended" \| "blocked" | yes |  |
+| `reason` | string \| null | yes | e.g. `Abusive messages` |
+| `admin` | [AdminRef](#adminref) \| null | yes |  |
+| `at` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminUserView
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `user` | [AdminUserDetail](#adminuserdetail) | yes |  |
+| `stats` | object | yes |  |
+| `stats.coinsPurchased` | integer | yes | e.g. `500` |
+| `stats.coinsSpent` | integer | yes | e.g. `320` |
+| `stats.amountPaidInr` | integer | yes | e.g. `198` |
+| `stats.callsMade` | integer | yes | e.g. `14` |
+| `stats.callsReceived` | integer | yes | e.g. `0` |
+| `stats.reportsAgainst` | integer | yes | e.g. `1` |
+| `stats.reportsFiled` | integer | yes | e.g. `0` |
+| `lastStatusChange` | [StatusChange](#statuschange) \| null | yes |  |
+
+### AdminLedgerItem
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `led_30` |
+| `type` | "purchase" \| "call_charge" \| "room_entry" \| "gift" \| "vip" \| "refund" \| "correction" \| "call_earn" \| "room_entry_earn" \| "gift_earn" \| "payout" \| "payout_reversal" | yes |  |
+| `direction` | "credit" \| "debit" | yes |  |
+| `coins` | integer | yes | e.g. `250` |
+| `title` | string | yes | e.g. `250 coins` |
+| `status` | "pending" \| "success" \| "failed" | yes | Earnings rows are always success |
+| `refType` | string | yes | order, call, room_join, gift_send or payout; e.g. `order` |
+| `refId` | string | yes | e.g. `ord_15` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminCall
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `call_7` |
+| `type` | "voice" \| "video" | yes |  |
+| `source` | "direct" \| "match" | yes |  |
+| `status` | "ringing" \| "active" \| "ended" \| "rejected" \| "cancelled" \| "missed" | yes |  |
+| `endReason` | "hangup" \| "rejected" \| "cancelled" \| "missed" \| "insufficient_coins" \| "admin" \| null | yes |  |
+| `role` | "caller" \| "callee" | yes | This user's side of the call |
+| `peer` | object | yes |  |
+| `peer.id` | string | yes | e.g. `usr_12` |
+| `peer.displayName` | string | yes | e.g. `Asha` |
+| `ratePerMinute` | integer | yes | e.g. `4` |
+| `hostSharePercent` | integer | yes | e.g. `40` |
+| `minutesCharged` | integer | yes | e.g. `2` |
+| `coinsCharged` | integer | yes | e.g. `8` |
+| `hostEarned` | integer | yes | e.g. `4` |
+| `platformEarned` | integer | yes | e.g. `4` |
+| `durationSeconds` | integer | yes | e.g. `75` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `startedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `endedAt` | string \| null | yes | e.g. `2026-12-11T06:31:15.000Z` |
+
+### AdminOrder
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `ord_15` |
+| `purpose` | "coins" \| "vip" | yes |  |
+| `packageId` | string \| null | yes | e.g. `pkg_2` |
+| `amountInr` | integer | yes | e.g. `99` |
+| `coins` | integer \| null | yes | e.g. `250` |
+| `vipDays` | integer \| null | yes |  |
+| `status` | "pending" \| "paid" \| "failed" | yes |  |
+| `provider` | string | yes | e.g. `razorpay` |
+| `providerOrderId` | string \| null | yes | e.g. `order_Nk2...` |
+| `providerPaymentId` | string \| null | yes | e.g. `pay_Nk3...` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `paidAt` | string \| null | yes | e.g. `2026-12-11T06:31:00.000Z` |
+
+### AdminReport
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `rpt_4` |
+| `reporter` | object | yes |  |
+| `reporter.id` | string | yes | e.g. `usr_12` |
+| `reporter.displayName` | string | yes | e.g. `Asha` |
+| `targetType` | "user" \| "call" \| "room" | yes |  |
+| `targetId` | string | yes | e.g. `usr_5` |
+| `target` | object \| null | yes |  |
+| `contextType` | "chat" \| "call" \| "room" | yes |  |
+| `contextId` | string | yes | e.g. `cnv_3` |
+| `reason` | string | yes | e.g. `Spam or scam` |
+| `details` | string | yes |  |
+| `status` | "open" \| "reviewed" \| "closed" | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### HostApplicationSummary
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `kyc_3` |
+| `status` | "pending" \| "approved" \| "rejected" | yes |  |
+| `fullName` | string | yes | Name on the ID, from the application; e.g. `Maya Rao` |
+| `age` | integer | yes | e.g. `24` |
+| `rejectReason` | string \| null | yes |  |
+| `submittedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `reviewedAt` | string \| null | yes |  |
+
+### HostApplication
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `kyc_3` |
+| `status` | "pending" \| "approved" \| "rejected" | yes |  |
+| `fullName` | string | yes | Name on the ID, from the application; e.g. `Maya Rao` |
+| `age` | integer | yes | e.g. `24` |
+| `rejectReason` | string \| null | yes |  |
+| `submittedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `reviewedAt` | string \| null | yes |  |
+| `documents` | object[] \| null | yes | null when your role may not see ID documents. Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document} |
+
+### HostQueueItem
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_12` |
+| `displayName` | string | yes | e.g. `Asha` |
+| `avatarUrl` | string | yes |  |
+| `countryIso` | string | yes | e.g. `IN` |
+| `dialCode` | string | yes | e.g. `91` |
+| `phone` | string | yes | e.g. `9876543210` |
+| `status` | "active" \| "suspended" \| "blocked" | yes |  |
+| `isVip` | boolean | yes | e.g. `false` |
+| `vipExpiresAt` | string \| null | yes |  |
+| `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
+| `availability` | "online" \| "offline" \| "busy" | yes |  |
+| `coinBalance` | integer | yes | e.g. `250` |
+| `earningsBalance` | integer | yes | Host earnings not paid out yet (coins); e.g. `0` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `application` | [HostApplicationSummary](#hostapplicationsummary) | yes |  |
+
+### HostDetail
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `user` | [AdminUserDetail](#adminuserdetail) | yes |  |
+| `application` | [HostApplication](#hostapplication) | yes |  |
+| `history` | [HostApplication](#hostapplication)[] | yes | Earlier applications, newest first |
+| `stats` | object | yes |  |
+| `stats.earningsBalance` | integer | yes | e.g. `120` |
+| `stats.totalEarned` | integer | yes | e.g. `840` |
+| `stats.earnedThisMonth` | integer | yes | e.g. `260` |
+| `stats.callsAnswered` | integer | yes | e.g. `31` |
+| `stats.minutesBilled` | integer | yes | e.g. `96` |
+| `stats.roomsHosted` | integer | yes | e.g. `4` |
+| `stats.giftsReceived` | integer | yes | e.g. `12` |
+| `stats.payoutsPaid` | integer | yes | Coins paid out; e.g. `600` |
+| `stats.payoutsPending` | integer | yes | Coins in pending payout requests; e.g. `0` |
+
+### DaySummary
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `date` | string | yes | Local day (REPORTING_UTC_OFFSET_MINUTES, IST by default); e.g. `2026-12-11` |
+| `newUsers` | integer | yes | e.g. `12` |
+| `revenueInr` | integer | yes | Paid orders (coins and VIP), by payment time; e.g. `1490` |
+| `paidOrders` | integer | yes | e.g. `9` |
+| `coinsPurchased` | integer | yes | e.g. `2250` |
+| `coinsSpent` | integer | yes | Calls, room entries and gifts; e.g. `1880` |
+| `hostEarnings` | integer | yes | e.g. `752` |
+| `platformCoins` | integer | yes | coinsSpent minus hostEarnings; e.g. `1128` |
+| `calls` | integer | yes | e.g. `40` |
+| `callsConnected` | integer | yes | e.g. `26` |
+| `callMinutes` | integer | yes | Billed minutes; e.g. `118` |
+
+### PeriodTotals
+
+DaySummary figures added up over the period
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `newUsers` | integer | yes | e.g. `12` |
+| `revenueInr` | integer | yes | Paid orders (coins and VIP), by payment time; e.g. `1490` |
+| `paidOrders` | integer | yes | e.g. `9` |
+| `coinsPurchased` | integer | yes | e.g. `2250` |
+| `coinsSpent` | integer | yes | Calls, room entries and gifts; e.g. `1880` |
+| `hostEarnings` | integer | yes | e.g. `752` |
+| `platformCoins` | integer | yes | coinsSpent minus hostEarnings; e.g. `1128` |
+| `calls` | integer | yes | e.g. `40` |
+| `callsConnected` | integer | yes | e.g. `26` |
+| `callMinutes` | integer | yes | Billed minutes; e.g. `118` |
+
+### Dashboard
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `generatedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `days` | integer | yes | e.g. `7` |
+| `utcOffsetMinutes` | integer | yes | e.g. `330` |
+| `totals` | object | yes |  |
+| `totals.users` | integer | yes | e.g. `1204` |
+| `totals.hosts` | integer | yes | e.g. `45` |
+| `totals.vipActive` | integer | yes | e.g. `31` |
+| `totals.suspended` | integer | yes | e.g. `3` |
+| `totals.blocked` | integer | yes | e.g. `1` |
+| `live` | object | yes |  |
+| `live.hostsOnline` | integer | yes | e.g. `12` |
+| `live.hostsBusy` | integer | yes | e.g. `4` |
+| `live.activeCalls` | integer | yes | e.g. `3` |
+| `live.ringingCalls` | integer | yes | e.g. `1` |
+| `live.liveRooms` | integer | yes | e.g. `2` |
+| `live.roomListeners` | integer | yes | e.g. `25` |
+| `live.matchSearching` | integer | yes | e.g. `2` |
+| `pending` | object | yes |  |
+| `pending.kyc` | integer | yes | e.g. `5` |
+| `pending.payouts` | integer | yes | e.g. `2` |
+| `pending.payoutCoins` | integer | yes | e.g. `900` |
+| `pending.reports` | integer | yes | e.g. `7` |
+| `today` | [DaySummary](#daysummary) | yes |  |
+| `period` | [PeriodTotals](#periodtotals) | yes |  |
+| `series` | [DaySummary](#daysummary)[] | yes | One row per day, oldest first, `days` rows |
+
+### AuditEntry
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `aud_51` |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.password_reset" \| "admin.status" | yes |  |
+| `admin` | [AdminRef](#adminref) \| null | yes |  |
+| `targetType` | "user" \| "admin" \| "verification" \| null | yes |  |
+| `targetId` | string \| null | yes | e.g. `usr_12` |
+| `details` | object \| null | yes | Depends on the action, e.g. { before, after, reason } |
+| `ip` | string | yes | e.g. `203.0.113.7` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
