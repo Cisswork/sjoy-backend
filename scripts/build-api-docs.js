@@ -1,10 +1,11 @@
 // npm run docs
 // 1. Checks that every route in src/routes is described in src/docs/openapi.js (and nothing extra).
-// 2. Writes API.md (readable reference with parameters, example responses and error codes).
+// 2. Writes API.md (readable reference with parameters, example responses and error codes) and
+//    API-app.md, the same without the admin panel API, for the mobile app teams.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openapi as spec, ERRORS } from '../src/docs/openapi.js';
+import { openapi as spec, ERRORS, APP_OVERVIEW } from '../src/docs/openapi.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const routesDir = path.join(root, 'src', 'routes');
@@ -109,12 +110,106 @@ function rows(s, prefix = '') {
 const table = (s) => ['| Field | Type | Required | Notes |', '| --- | --- | --- | --- |', ...rows(s)].join('\n');
 const jsonBlock = (v) => `\`\`\`json\n${JSON.stringify(v, null, 2)}\n\`\`\``;
 
-const slugs = new Map();
-function slug(text) {
-  const base = text.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
-  const n = slugs.get(base) ?? 0;
-  slugs.set(base, n + 1);
-  return n ? `${base}-${n}` : base;
+// Every schema the given part of the spec uses, following $refs (also inside other schemas).
+function schemasUsedBy(value, found = new Set()) {
+  if (Array.isArray(value)) {
+    for (const v of value) schemasUsedBy(v, found);
+  } else if (value && typeof value === 'object') {
+    const name = refName(value);
+    if (name && !found.has(name)) {
+      found.add(name);
+      schemasUsedBy(schemas[name], found);
+    }
+    for (const v of Object.values(value)) schemasUsedBy(v, found);
+  }
+  return found;
+}
+
+function render({ ops, schemaNames, errorCodes, intro, note, schemaOverrides = {} }) {
+  const slugs = new Map();
+  const slug = (text) => {
+    const base = text.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+    const n = slugs.get(base) ?? 0;
+    slugs.set(base, n + 1);
+    return n ? `${base}-${n}` : base;
+  };
+
+  const out = [];
+  out.push('# SJoy API reference', '');
+  out.push(
+    '> Generated from `src/docs/openapi.js` by `npm run docs`; do not edit by hand.',
+    '> Interactive version (try requests): **https://sjoybackend.cyberimpulses.com/docs** · OpenAPI JSON for Postman: `/docs/openapi.json`',
+  );
+  if (note) out.push(`> ${note}`);
+  out.push('', intro, '');
+
+  out.push('## Endpoints', '');
+  const anchors = new Map();
+  for (const { name } of spec.tags) {
+    const list = ops.filter((o) => o.op.tags[0] === name);
+    if (!list.length) continue;
+    out.push(`**${name}**`, '', '| Method | Path | What |', '| --- | --- | --- |');
+    // Anchors are assigned in the same order as the headings below.
+    for (const o of list) anchors.set(o, slug(o.heading));
+    for (const o of list) out.push(`| ${o.method} | [\`${o.path}\`](#${anchors.get(o)}) | ${cell(o.op.summary)} |`);
+    out.push('');
+  }
+
+  out.push('## Error codes', '', '| Code | HTTP | Meaning |', '| --- | --- | --- |');
+  for (const code of errorCodes) {
+    const [status, text] = ERRORS[code];
+    out.push(`| \`${code}\` | ${status} | ${cell(text)} |`);
+  }
+  out.push('');
+
+  for (const { name } of spec.tags) {
+    const list = ops.filter((o) => o.op.tags[0] === name);
+    if (!list.length) continue;
+    out.push(`## ${name}`, '');
+    for (const { op, heading } of list) {
+      out.push(`### ${heading}`, '', op.description, '');
+      const params = op.parameters ?? [];
+      for (const where of ['path', 'query']) {
+        const ps = params.filter((p) => p.in === where);
+        if (!ps.length) continue;
+        out.push(`**${where === 'path' ? 'Path' : 'Query'} parameters**`, '', '| Name | Type | Required | Notes |', '| --- | --- | --- | --- |');
+        for (const p of ps) out.push(`| \`${p.name}\` | ${cell(typeLabel(p.schema))} | ${p.required ? 'yes' : 'no'} | ${cell([p.description, notesOf(p.schema)].filter(Boolean).join('; '))} |`);
+        out.push('');
+      }
+      if (op.requestBody) {
+        const [type, { schema }] = Object.entries(op.requestBody.content)[0];
+        const label = type === 'multipart/form-data' ? 'multipart/form-data' : 'JSON';
+        const variants = schema.oneOf ?? [schema];
+        variants.forEach((v, i) => {
+          out.push(`**Body (${label})${variants.length > 1 ? ` — option ${i + 1}` : ''}**`, '', table(resolve(v)), '');
+          if (type === 'application/json') out.push(jsonBlock(exampleOf(v)), '');
+        });
+      }
+      const ok = op.responses[200];
+      const [ctype, media] = Object.entries(ok.content)[0];
+      if (ctype !== 'application/json') {
+        out.push(`**Response 200:** ${ok.description} (\`${Object.keys(ok.content).join('`, `')}\`)`, '');
+      } else {
+        const variants = media.schema.oneOf ?? [media.schema];
+        out.push(`**Response 200**${media.schema.$ref ? ` — [${refName(media.schema)}](${anchor(refName(media.schema))})` : ''}${variants.length > 1 ? ' — one of:' : ''}`, '');
+        for (const v of variants) {
+          if (variants.length > 1) out.push(`*${refName(v) ?? 'variant'}*`, '');
+          out.push(jsonBlock(variants.length === 1 && media.example !== undefined ? media.example : exampleOf(v)), '');
+        }
+      }
+      const codes = op['x-error-codes'];
+      if (codes.length) out.push(`**Errors:** ${codes.map((c) => `\`${c}\` (${ERRORS[c][0]})`).join(', ')}`, '');
+    }
+  }
+
+  out.push('## Schemas', '');
+  for (const name of schemaNames) {
+    const s = schemaOverrides[name] ?? schemas[name];
+    out.push(`### ${name}`, '');
+    if (s.description) out.push(s.description, '');
+    out.push(table(s), '');
+  }
+  return `${out.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
 }
 
 const ops = [];
@@ -123,76 +218,33 @@ for (const [p, item] of Object.entries(spec.paths)) {
 }
 for (const o of ops) o.heading = `${o.method} ${o.path} — ${o.op.summary}`;
 
-const out = [];
-out.push('# SJoy API reference', '');
-out.push(
-  '> Generated from `src/docs/openapi.js` by `npm run docs`; do not edit by hand.',
-  '> Interactive version (try requests): **https://sjoybackend.cyberimpulses.com/docs** · OpenAPI JSON for Postman: `/docs/openapi.json`',
-  '',
+// The app teams' copy: no /admin routes, and only the schemas and error codes the rest uses.
+const isAdmin = (o) => o.path.startsWith('/v1/admin');
+const appOps = ops.filter((o) => !isAdmin(o));
+const appSchemas = schemasUsedBy(appOps.map((o) => o.op));
+const codesOf = (list) => new Set(list.flatMap((o) => o.op['x-error-codes']));
+const appCodes = codesOf(appOps);
+const adminOnlyCodes = codesOf(ops.filter(isAdmin));
+const appErrorCodes = Object.keys(ERRORS).filter((c) => appCodes.has(c) || !adminOnlyCodes.has(c));
+// The Error schema lists every code; the app copy lists only the app's.
+const appError = structuredClone(schemas.Error);
+const codeField = appError.properties?.error?.properties?.code;
+if (!codeField?.enum) throw new Error('Error schema changed: update the API-app.md code list in build-api-docs.js');
+codeField.enum = codeField.enum.filter((c) => appErrorCodes.includes(c));
+
+fs.writeFileSync(
+  path.join(root, 'API.md'),
+  render({ ops, schemaNames: Object.keys(schemas), errorCodes: Object.keys(ERRORS), intro: spec.info.description }),
 );
-out.push(spec.info.description, '');
-
-out.push('## Endpoints', '');
-for (const { name } of spec.tags) {
-  const list = ops.filter((o) => o.op.tags[0] === name);
-  if (!list.length) continue;
-  out.push(`**${name}**`, '', '| Method | Path | What |', '| --- | --- | --- |');
-  // Anchors are assigned in the same order as the headings below.
-  for (const o of list) o.anchor = slug(o.heading);
-  for (const o of list) out.push(`| ${o.method} | [\`${o.path}\`](#${o.anchor}) | ${cell(o.op.summary)} |`);
-  out.push('');
-}
-
-out.push('## Error codes', '', '| Code | HTTP | Meaning |', '| --- | --- | --- |');
-for (const [code, [status, text]] of Object.entries(ERRORS)) out.push(`| \`${code}\` | ${status} | ${cell(text)} |`);
-out.push('');
-
-for (const { name } of spec.tags) {
-  const list = ops.filter((o) => o.op.tags[0] === name);
-  if (!list.length) continue;
-  out.push(`## ${name}`, '');
-  for (const { op, heading } of list) {
-    out.push(`### ${heading}`, '', op.description, '');
-    const params = op.parameters ?? [];
-    for (const where of ['path', 'query']) {
-      const ps = params.filter((p) => p.in === where);
-      if (!ps.length) continue;
-      out.push(`**${where === 'path' ? 'Path' : 'Query'} parameters**`, '', '| Name | Type | Required | Notes |', '| --- | --- | --- | --- |');
-      for (const p of ps) out.push(`| \`${p.name}\` | ${cell(typeLabel(p.schema))} | ${p.required ? 'yes' : 'no'} | ${cell([p.description, notesOf(p.schema)].filter(Boolean).join('; '))} |`);
-      out.push('');
-    }
-    if (op.requestBody) {
-      const [type, { schema }] = Object.entries(op.requestBody.content)[0];
-      const label = type === 'multipart/form-data' ? 'multipart/form-data' : 'JSON';
-      const variants = schema.oneOf ?? [schema];
-      variants.forEach((v, i) => {
-        out.push(`**Body (${label})${variants.length > 1 ? ` — option ${i + 1}` : ''}**`, '', table(resolve(v)), '');
-        if (type === 'application/json') out.push(jsonBlock(exampleOf(v)), '');
-      });
-    }
-    const ok = op.responses[200];
-    const [ctype, media] = Object.entries(ok.content)[0];
-    if (ctype !== 'application/json') {
-      out.push(`**Response 200:** ${ok.description} (\`${Object.keys(ok.content).join('`, `')}\`)`, '');
-    } else {
-      const variants = media.schema.oneOf ?? [media.schema];
-      out.push(`**Response 200**${media.schema.$ref ? ` — [${refName(media.schema)}](${anchor(refName(media.schema))})` : ''}${variants.length > 1 ? ' — one of:' : ''}`, '');
-      for (const v of variants) {
-        if (variants.length > 1) out.push(`*${refName(v) ?? 'variant'}*`, '');
-        out.push(jsonBlock(variants.length === 1 && media.example !== undefined ? media.example : exampleOf(v)), '');
-      }
-    }
-    const codes = op['x-error-codes'];
-    if (codes.length) out.push(`**Errors:** ${codes.map((c) => `\`${c}\` (${ERRORS[c][0]})`).join(', ')}`, '');
-  }
-}
-
-out.push('## Schemas', '');
-for (const [name, s] of Object.entries(schemas)) {
-  out.push(`### ${name}`, '');
-  if (s.description) out.push(s.description, '');
-  out.push(table(s), '');
-}
-
-fs.writeFileSync(path.join(root, 'API.md'), `${out.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`);
-console.log(`Wrote API.md (${ops.length} endpoints).`);
+fs.writeFileSync(
+  path.join(root, 'API-app.md'),
+  render({
+    ops: appOps,
+    schemaNames: Object.keys(schemas).filter((n) => appSchemas.has(n)),
+    errorCodes: appErrorCodes,
+    intro: APP_OVERVIEW,
+    note: 'For the mobile apps: everything except the admin panel API (`/v1/admin/*`).',
+    schemaOverrides: { Error: appError },
+  }),
+);
+console.log(`Wrote API.md (${ops.length} endpoints) and API-app.md (${appOps.length} endpoints, without the admin API).`);

@@ -9,7 +9,7 @@ import { adminSpec } from './openapi-admin.js';
 
 export const ERRORS = {
   VALIDATION: [400, 'A field is missing or invalid; the message says which'],
-  UNAUTHORIZED: [401, 'No, expired or logged-out token (or wrong x-dev-key). Admin: session ended, log in again'],
+  UNAUTHORIZED: [401, 'No, expired or logged-out token (or wrong x-dev-key)'],
   INVALID_CREDENTIALS: [401, 'Admin login: wrong email or password'],
   OTP_INVALID: [401, 'Wrong code, or the code was already used'],
   OTP_EXPIRED: [401, 'Code older than 5 minutes; request a new one'],
@@ -964,7 +964,8 @@ export const SOCKET_EVENTS = [
   ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
 ];
 
-const overview = `
+// The overview for the app teams; the full spec adds a paragraph on the admin panel API.
+const appIntro = `
 Backend for voice/video calls with hosts, random video match, chat with voice notes, voice rooms with gifts, coins and VIP.
 
 **Base URL:** \`https://sjoybackend.cyberimpulses.com/v1\` (local: \`http://localhost:3115/v1\`)
@@ -973,8 +974,8 @@ Backend for voice/video calls with hosts, random video match, chat with voice no
 The access token lasts 1 hour; on a 401 call \`POST /auth/refresh\` once and retry. Then \`PATCH /me\` (display name) and
 \`POST /me/age-confirmation\`, which calls, match, rooms and gifts need.
 
-**Development server:** every number logs in with OTP **123456**. \`/dev/*\` routes (header \`x-dev-key\`) stand in for the
-admin panel and the payment webhook.
+**Development server:** every number logs in with OTP **123456**. \`/dev/*\` routes (header \`x-dev-key\`) let you test
+without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
 
 **Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
@@ -990,14 +991,20 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | Event | Payload | Who / when |
 | --- | --- | --- |
 ${SOCKET_EVENTS.map(([e, p, w]) => `| \`${e}\` | \`${p}\` | ${w} |`).join('\n')}
+`.trim();
 
+const adminNote = `
 **Admin panel API** (\`/admin/*\`): separate login with email and password (\`POST /admin/auth/login\`), and its own token
 (\`sjadm_...\`), which lasts 12 hours, or until 2 hours without a request. Each endpoint lists the admin roles that may call it;
 other roles get 403 FORBIDDEN. Admin lists use \`?page=&limit=\` and return \`{ items, page, limit, total, pages }\`. Every change
 is written to the audit log.
-
-**Not ready yet:** RTC provider (\`provider: "pending"\`, empty token), SMS provider, payment provider, push (logged only until Firebase is set).
 `.trim();
+
+const notReady =
+  '**Not ready yet:** RTC provider (`provider: "pending"`, empty token), SMS provider, payment provider, push (logged only until Firebase is set).';
+
+export const APP_OVERVIEW = [appIntro, notReady].join('\n\n');
+const overview = [appIntro, adminNote, notReady].join('\n\n');
 
 export const openapi = {
   openapi: '3.1.0',

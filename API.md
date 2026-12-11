@@ -11,8 +11,8 @@ Backend for voice/video calls with hosts, random video match, chat with voice no
 The access token lasts 1 hour; on a 401 call `POST /auth/refresh` once and retry. Then `PATCH /me` (display name) and
 `POST /me/age-confirmation`, which calls, match, rooms and gifts need.
 
-**Development server:** every number logs in with OTP **123456**. `/dev/*` routes (header `x-dev-key`) stand in for the
-admin panel and the payment webhook.
+**Development server:** every number logs in with OTP **123456**. `/dev/*` routes (header `x-dev-key`) let you test
+without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
 
 **Ids** are strings with a prefix: `usr_12`, `cnv_3`, `msg_41`, `call_7`, `off_9`, `room_3`, `gft_1`, `pkg_2`, `ord_15`, `led_30`, `pay_2`, `rpt_4`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
@@ -236,7 +236,7 @@ is written to the audit log.
 | Code | HTTP | Meaning |
 | --- | --- | --- |
 | `VALIDATION` | 400 | A field is missing or invalid; the message says which |
-| `UNAUTHORIZED` | 401 | No, expired or logged-out token (or wrong x-dev-key). Admin: session ended, log in again |
+| `UNAUTHORIZED` | 401 | No, expired or logged-out token (or wrong x-dev-key) |
 | `INVALID_CREDENTIALS` | 401 | Admin login: wrong email or password |
 | `OTP_INVALID` | 401 | Wrong code, or the code was already used |
 | `OTP_EXPIRED` | 401 | Code older than 5 minutes; request a new one |

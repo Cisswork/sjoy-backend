@@ -20,9 +20,10 @@ Development login (`NODE_ENV=development` only): every number gets OTP **123456*
   (and `x-dev-key` for dev routes), then *Try it out*. On by default except in production (`API_DOCS=true|false`).
 - **OpenAPI JSON:** `/docs/openapi.json`, which Postman can import (Import → Link).
 - **[API.md](API.md):** the same reference as one readable file, with parameters, example responses and error codes.
+- **[API-app.md](API-app.md):** the same without the admin panel API. Give this one to the mobile app teams.
 
-The source is `src/docs/openapi.js`. After changing a route, update it and run `npm run docs`: it regenerates API.md
-and fails if a route in `src/routes` is missing from the spec (or the spec lists a route that does not exist).
+The source is `src/docs/openapi.js`. After changing a route, update it and run `npm run docs`: it regenerates both
+files and fails if a route in `src/routes` is missing from the spec (or the spec lists a route that does not exist).
 
 ### Database
 
