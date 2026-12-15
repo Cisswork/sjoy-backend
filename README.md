@@ -51,9 +51,9 @@ npm run admin -- disable --email mod@example.com          # and enable
 | Role | Can |
 | --- | --- |
 | Super Admin | everything: also prices and settings, coin packages, gifts, admin accounts and the audit log |
-| Moderator | dashboard, users (suspend / block / reactivate), host KYC review and ID documents |
-| Finance | dashboard, users and hosts read only; payouts (settle, and the bank / UPI details), payments; sees prices |
-| Support | dashboard, users, hosts, payouts and payments, read only (no ID documents, no bank / UPI details) |
+| Moderator | dashboard, users (suspend / block / reactivate), host KYC review and ID documents, reports (read the chat, decide), end live calls and rooms |
+| Finance | dashboard, users and hosts read only; payouts (settle, and the bank / UPI details), payments, add / remove coins; sees prices |
+| Support | dashboard, users, hosts, payouts, payments, reports and live calls, read only (no ID documents, no bank / UPI details, no reported chats) |
 
 The rules are in `src/services/admin/permissions.js`, and Swagger lists the roles on each route.
 
@@ -63,12 +63,26 @@ The rules are in `src/services/admin/permissions.js`, and Swagger lists the role
 - **Audit log:** every change is written to `audit_logs` in the same transaction as the change itself: account
   status, host approve/reject, opening a KYC document or a payout's bank / UPI details, payouts paid or rejected,
   price and catalog changes (only the fields that changed, before and after), admin accounts, logins and password
-  changes. Super Admin reads it at `GET /v1/admin/audit-logs`.
+  changes, report decisions, ended calls and rooms, and manual coin changes. Super Admin reads it at `GET /v1/admin/audit-logs`.
 - **Payouts** are paid outside the app. `POST /v1/admin/payouts/:id/paid` records the transfer reference (UTR)
   and the rupees sent (`payout_requests.reference`, `paid_amount_inr`, `processed_by`); reject gives the coins
   back to the host's earnings. Both send the host a push.
 - **Prices and catalog:** `PATCH /v1/admin/settings` and the coin package / gift routes. Calls, room entries,
   gifts and orders keep the price they started with. Packages and gifts are hidden, never deleted.
+- **Reports:** `GET /v1/admin/reports` is the queue (open ones oldest first); every report has a `subject`, the person it
+  is about (the reported user, the other side of a reported call, or a room's host). `GET /v1/admin/reports/:id` shows
+  the evidence: for a chat, the last 50 messages up to the report, only to Super Admin and Moderator, only if the
+  reporter is in that chat, and each opening is audited (`report.chat_view`). `POST /v1/admin/reports/:id/review`
+  closes it as `dismissed`, `warned` (the app gets the socket event `account.warning` with the admin's message and a
+  push; never who reported), `suspended` or `blocked` (through the normal status change; a stricter status is kept), and
+  can close the person's other open reports with the same decision. Each reporter gets a push that it was reviewed.
+- **Live:** `GET /v1/admin/live` lists ringing and active calls, live rooms (listeners, gift coins) and match searches.
+  `POST /v1/admin/calls/:id/end` and `/rooms/:id/end` need a reason; the apps get `call.ended` with `endReason: "admin"`
+  or `room.ended` with `reason: "admin"`. Coins already charged stay charged; room entry fees are not refunded.
+- **Manual coins:** `POST /v1/admin/users/:id/coins` adds (`refund` or `correction`) or removes (`correction`) coins with
+  a reason. It writes `coin_adjustments` (reason, admin), a wallet ledger row the app shows ("Refund", "Coins added by
+  support", "Coins removed by support") and the audit log, in one transaction. It never takes a balance below 0.
+  Rolling back the phase 3 migration is refused while `coin_adjustments` has rows.
 - **KYC files** are not public. They are served at `GET /v1/admin/hosts/:id/kyc/:kycId/:document` with
   `Cache-Control: no-store`, only to roles that may see them.
 - **Client IPs:** the panel forwards the browser's IP in `X-Forwarded-For`. Run the API with `TRUST_PROXY=1`,
@@ -91,8 +105,9 @@ reports, suspension (ends the live call), refresh/logout, and socket events. It 
 `npm run smoke:admin` (same server running) covers the admin API. It covers login and lock-out, sessions,
 the Support and Moderator limits, user search and the detail tabs, suspend/block/reactivate (the app then gets
 `ACCOUNT_SUSPENDED`), KYC approve/reject, document access, the dashboard, payouts (who sees bank details, paid
-with a reference, reject returns the coins), payments, settings, coin packages, gifts, admin accounts and the
-audit log. It creates throwaway admins directly in the database, then disables them; it changes one price
+with a reference, reject returns the coins), payments, settings, coin packages, gifts, admin accounts, the
+audit log, reports review (warn, suspend, close the others, who may read the chat), ending live calls and rooms
+(with socket events) and manual coin changes. It creates throwaway admins directly in the database, then disables them; it changes one price
 and puts it back.
 
 ## Production checklist
@@ -170,7 +185,8 @@ Connect with `io('http://<host>:3115', { auth: { token: accessToken } })`.
 | `match.accepted` | `{ call, rtc }` (to the host) |
 | `room.listener_joined` | `{ roomId, listener, listenerCount }` |
 | `room.listener_left` | `{ roomId, userId, listenerCount, removed }` |
-| `room.ended` | `{ roomId }` |
+| `room.ended` | `{ roomId, reason? }` (`reason: "admin"` when an admin ended it) |
+| `account.warning` | `{ message }`: an admin's warning after a report; show it to the user |
 | `room.gift` | `{ roomId, gift, sender, hostId }` |
 
 If an app's socket stays disconnected for `DISCONNECT_GRACE_SECONDS` (60), its active call ends,
@@ -184,5 +200,4 @@ never connected) and starts the same timer, so the app must keep its socket conn
 - **Payment provider**: orders stay `provider: "pending"`; add the webhook that calls `markOrderPaid()` in `src/services/payments.js`.
   Note: iOS/Play store rules may require in-app purchase for coins and VIP.
 - **Push**: set `FIREBASE_SERVICE_ACCOUNT_PATH`; without it pushes are only logged.
-- **Admin panel, phase 3**: reports review, live calls and rooms, manual coin corrections.
 - **Payout rules**: no minimum payout and no coin-to-rupee rate are set yet; the admin enters the rupees sent.

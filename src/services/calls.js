@@ -280,12 +280,15 @@ export async function listCalls(user, query) {
 // ---------- System (jobs, disconnects, admin) ----------
 
 // Ends an open call without a user action. Ringing calls become cancelled, active calls end with `reason`.
-export async function forceEndCall(callId, reason = 'hangup') {
+// Ends an open call from the server side. inTx(trx, call) runs in the same transaction (admin audit).
+// Returns false when the call is not ringing or active any more.
+export async function forceEndCall(callId, reason = 'hangup', { inTx } = {}) {
   const ended = await withTx(async (trx) => {
     const c = await lockCall(trx, callId);
     if (!c || !OPEN.includes(c.status)) return false;
     if (c.status === 'ringing') await finishCall(trx, c, 'cancelled', 'cancelled');
     else await finishCall(trx, c, 'ended', reason);
+    if (inTx) await inTx(trx, c);
     return true;
   });
   if (ended) await emitCall(callId, 'call.ended', 'both');

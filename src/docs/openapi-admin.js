@@ -2,6 +2,7 @@
 // No imports that need a .env.
 import { ROLES, ROLE_LABELS, PERMISSION_NAMES, rolesFor } from '../services/admin/permissions.js';
 import { AUDIT_ACTIONS } from '../services/admin/actions.js';
+import { REPORT_REASONS } from '../services/reportReasons.js';
 
 export function adminSpec(h) {
   const { S, obj, orNull, str, strOrNull, int, intOrNull, bool, oneOfStr, id, time, timeOrNull, arr, op, pathId, T } = h;
@@ -20,6 +21,7 @@ export function adminSpec(h) {
   ];
   const userPath = [pathId('usr', 'User')];
   const roles = (permission) => rolesFor(permission);
+  const REVIEW_OUTCOMES = ['dismissed', 'warned', 'suspended', 'blocked'];
   const userRef = obj({ id: id('usr', 12), displayName: str('Asha') });
   const dayFigures = {
     newUsers: int(12),
@@ -114,8 +116,12 @@ export function adminSpec(h) {
       coins: int(250),
       title: str('250 coins'),
       status: oneOfStr(['pending', 'success', 'failed'], 'success', { description: 'Earnings rows are always success' }),
-      refType: str('order', { description: 'order, call, room_join, gift_send or payout' }),
+      refType: str('order', { description: 'order, call, room_join, gift_send, payout or adjustment' }),
       refId: str('ord_15'),
+      adjustment: {
+        ...orNull(obj({ reason: str('Call dropped after 10 seconds'), admin: orNull(S('AdminRef')) })),
+        description: 'Coins added or removed by an admin (refType adjustment): why and who. Wallet ledger only.',
+      },
       createdAt: time(),
     }),
     AdminCall: obj({
@@ -157,11 +163,100 @@ export function adminSpec(h) {
       targetType: oneOfStr(['user', 'call', 'room']),
       targetId: str('usr_5'),
       target: orNull(userRef),
+      subject: { ...orNull(userRef), description: 'Who the report is about: the user, the other side of the call, or the room host' },
       contextType: oneOfStr(['chat', 'call', 'room']),
       contextId: str('cnv_3'),
       reason: str('Spam or scam'),
       details: str(''),
-      status: oneOfStr(['open', 'reviewed', 'closed']),
+      status: oneOfStr(['open', 'closed'], 'open', { description: 'closed after an admin review' }),
+      outcome: { ...oneOfStr([...REVIEW_OUTCOMES, null], null), type: ['string', 'null'] },
+      adminNote: strOrNull(null, { description: 'Admin only' }),
+      reviewedBy: orNull(S('AdminRef')),
+      reviewedAt: timeOrNull(),
+      createdAt: time(),
+    }),
+    AdminReportItem: {
+      allOf: [
+        S('AdminReport'),
+        obj({
+          subjectStatus: { ...oneOfStr(['active', 'suspended', 'blocked', null], 'active'), type: ['string', 'null'] },
+          subjectOpenReports: int(3, { description: 'Open reports about the same person (this one included)' }),
+        }),
+      ],
+    },
+    ChatEvidenceMessage: obj({
+      id: id('msg', 88),
+      senderId: id('usr', 5),
+      type: oneOfStr(['text', 'voice']),
+      text: strOrNull('send me your number'),
+      voiceUrl: strOrNull(null, { description: 'Signed link, valid 24 hours' }),
+      durationSeconds: intOrNull(null),
+      createdAt: time(),
+    }),
+    AdminCallSummary: obj({
+      id: id('call', 7),
+      type: oneOfStr(['voice', 'video']),
+      source: oneOfStr(['direct', 'match']),
+      status: oneOfStr(['ringing', 'active', 'ended', 'rejected', 'cancelled', 'missed'], 'active'),
+      endReason: { ...oneOfStr(['hangup', 'rejected', 'cancelled', 'missed', 'insufficient_coins', 'admin', null], null), type: ['string', 'null'] },
+      caller: userRef,
+      callee: userRef,
+      ratePerMinute: int(6),
+      minutesCharged: int(3),
+      coinsCharged: int(18),
+      hostEarned: int(7),
+      durationSeconds: int(140, { description: '0 while ringing' }),
+      createdAt: time(),
+      startedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
+      endedAt: timeOrNull(),
+    }),
+    AdminRoom: obj({
+      id: id('room', 3),
+      name: str('Night talks'),
+      status: oneOfStr(['live', 'ended']),
+      isPaid: bool(false),
+      host: userRef,
+      listenerCount: int(12, { description: 'Inside right now' }),
+      durationSeconds: int(1800),
+      createdAt: time(),
+      endedAt: timeOrNull(),
+    }),
+    AdminReportDetail: obj({
+      report: S('AdminReport'),
+      reporter: S('AdminUser'),
+      subject: orNull(S('AdminUser')),
+      subjectStats: orNull(obj({ reportsTotal: int(4), reportsOpen: int(2) })),
+      lastStatusChange: orNull(S('StatusChange')),
+      context: obj(
+        {
+          type: oneOfStr(['chat', 'call', 'room']),
+          id: str('cnv_3'),
+          messages: {
+            ...orNull(arr(S('ChatEvidenceMessage'))),
+            description: 'Chat only: the last 50 messages up to the report, oldest first. Null for roles that cannot read chats, or when the reporter is not in that chat.',
+          },
+          hasOlder: bool(false),
+          call: orNull(S('AdminCallSummary')),
+          room: orNull(S('AdminRoom')),
+          note: strOrNull(null, { description: 'Why something is not shown' }),
+        },
+        { description: 'Where it happened' },
+      ),
+      otherReports: arr(S('AdminReport'), { description: 'Up to 10 other reports about the same person, newest first' }),
+    }),
+    AdminLive: obj({
+      calls: arr(S('AdminCallSummary'), { description: 'Ringing and active, oldest first (up to 200)' }),
+      rooms: arr({ allOf: [S('AdminRoom'), obj({ giftCoins: int(120, { description: 'Gifts sent in this room' }) })] }),
+      matchSearching: int(2, { description: 'People in random match search' }),
+      at: time(),
+    }),
+    CoinAdjustment: obj({
+      id: int(3),
+      direction: oneOfStr(['credit', 'debit']),
+      kind: oneOfStr(['refund', 'correction']),
+      coins: int(40),
+      balanceAfter: int(140),
+      reason: str('Call dropped after 10 seconds'),
       createdAt: time(),
     }),
     HostApplicationSummary: obj({
@@ -234,7 +329,7 @@ export function adminSpec(h) {
       id: id('aud', 51),
       action: oneOfStr(AUDIT_ACTIONS, 'user.status'),
       admin: orNull(S('AdminRef')),
-      targetType: { type: ['string', 'null'], enum: ['user', 'admin', 'verification', 'payout', 'package', 'gift', null], example: 'user' },
+      targetType: { type: ['string', 'null'], enum: ['user', 'admin', 'verification', 'payout', 'package', 'gift', 'report', 'call', 'room', null], example: 'user' },
       targetId: strOrNull('usr_12'),
       details: {
         type: ['object', 'null'],
@@ -456,6 +551,30 @@ export function adminSpec(h) {
         path: userPath,
         body: obj({ status: oneOfStr(['active', 'suspended', 'blocked'], 'suspended'), reason: str('Abusive messages', { maxLength: 500 }) }, { optional: ['reason'] }),
         response: S('AdminUserView'),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/users/{id}/coins': {
+      post: A({
+        tag: T.adminUsers,
+        summary: 'Add or remove coins',
+        description:
+          'For refunds and fixing mistakes. The user sees a wallet row ("Refund", "Coins added by support" or "Coins removed by support"), ' +
+          'not the reason; the reason is in the audit log and in the admin wallet ledger. A refund only adds coins. ' +
+          'Removing more coins than they have is refused. Adding sends a push.',
+        roles: roles('coins.adjust'),
+        path: userPath,
+        limit: '60 per 15 minutes per admin',
+        body: obj(
+          {
+            direction: oneOfStr(['credit', 'debit'], 'credit', { description: 'credit adds, debit removes' }),
+            kind: oneOfStr(['refund', 'correction'], 'refund', { description: 'Default correction' }),
+            coins: int(40, { minimum: 1, maximum: 100000 }),
+            reason: str('Call dropped after 10 seconds', { minLength: 3, maxLength: 500 }),
+          },
+          { optional: ['kind'] },
+        ),
+        response: obj({ user: S('AdminUserDetail'), adjustment: S('CoinAdjustment') }),
         errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
       }),
     },
@@ -721,6 +840,102 @@ export function adminSpec(h) {
       }),
     },
 
+    '/admin/reports': {
+      get: A({
+        tag: T.adminReports,
+        summary: 'Reports',
+        description:
+          'Open reports come oldest first (a queue); the others newest first. `q` finds an rpt_ id, or the person reported by name, phone or usr_ id. ' +
+          'subjectOpenReports shows repeat offenders.',
+        roles: roles('reports.view'),
+        query: [
+          { name: 'status', schema: { type: 'string', enum: ['open', 'closed', 'all'], default: 'open' } },
+          { name: 'reason', schema: { type: 'string', enum: [...REPORT_REASONS] } },
+          { name: 'targetType', schema: { type: 'string', enum: ['user', 'call', 'room'] } },
+          { name: 'outcome', schema: { type: 'string', enum: REVIEW_OUTCOMES } },
+          { name: 'subject', description: 'Reports about this person', schema: { type: 'string', example: 'usr_5' } },
+          { name: 'reporter', description: 'Reports sent by this person', schema: { type: 'string', example: 'usr_9' } },
+          { name: 'q', description: 'Search text', schema: { type: 'string', maxLength: 80 } },
+          ...pageQ(),
+        ],
+        response: offsetPageOf(S('AdminReportItem')),
+        errors: ['VALIDATION', 'NOT_FOUND'],
+      }),
+    },
+    '/admin/reports/{id}': {
+      get: A({
+        tag: T.adminReports,
+        summary: 'Report detail with evidence',
+        description:
+          `Reporter, the person reported (status, report counts, other reports) and where it happened. For a chat, the last 50 messages up to the report, ` +
+          `only for ${rolesFor('reports.review').map((r) => ROLE_LABELS[r]).join(' and ')} and only when the reporter is in that chat; ` +
+          'every time they are shown it is written to the audit log (report.chat_view).',
+        roles: roles('reports.view'),
+        path: [pathId('rpt', 'Report')],
+        response: S('AdminReportDetail'),
+        errors: ['NOT_FOUND'],
+      }),
+    },
+    '/admin/reports/{id}/review': {
+      post: A({
+        tag: T.adminReports,
+        summary: 'Close a report with a decision',
+        description:
+          'dismissed: nothing to do. warned: the person gets `message` as a push and the `account.warning` socket event (never who reported them). ' +
+          'suspended / blocked: also sets their account status, like POST /admin/users/{id}/status, with `note` as the reason ' +
+          '(a stricter status they already have is kept; statusChanged says if it changed). ' +
+          'closeOthers closes their other open reports with the same decision. Every reporter gets a "report reviewed" push.',
+        roles: roles('reports.review'),
+        path: [pathId('rpt', 'Report')],
+        body: obj(
+          {
+            outcome: oneOfStr(REVIEW_OUTCOMES, 'warned'),
+            note: str('Asked for phone numbers twice', { maxLength: 500, description: 'Admin only. Required (3+) for suspended and blocked' }),
+            message: str('Sharing phone numbers is not allowed on SJoy.', { maxLength: 300, description: 'Required (3+) for warned: what they see' }),
+            closeOthers: bool(false),
+          },
+          { optional: ['note', 'message', 'closeOthers'] },
+        ),
+        response: obj({ report: S('AdminReport'), closedReports: int(1, { description: 'This one plus closeOthers' }), statusChanged: bool(false) }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+
+    '/admin/live': {
+      get: A({
+        tag: T.adminLive,
+        summary: 'Calls and voice rooms happening now',
+        description: 'Ringing and active calls, live rooms (with listeners and gift coins) and how many people are in random match search.',
+        roles: roles('live.view'),
+        response: S('AdminLive'),
+      }),
+    },
+    '/admin/calls/{id}/end': {
+      post: A({
+        tag: T.adminLive,
+        summary: 'End a call',
+        description:
+          'An active call ends with endReason "admin" (both apps get call.ended); a ringing one is cancelled. Minutes already charged stay charged.',
+        roles: roles('live.end'),
+        path: [pathId('call', 'Call')],
+        body: obj({ reason: str('Nudity reported during the call', { minLength: 3, maxLength: 300, description: 'For the audit log' }) }),
+        response: obj({ call: S('AdminCallSummary') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/rooms/{id}/end': {
+      post: A({
+        tag: T.adminLive,
+        summary: 'End a voice room',
+        description: 'Everyone in it gets room.ended with reason "admin". Entry fees are not refunded.',
+        roles: roles('live.end'),
+        path: [pathId('room', 'Room')],
+        body: obj({ reason: str('Hate speech in the room', { minLength: 3, maxLength: 300, description: 'For the audit log' }) }),
+        response: obj({ room: S('AdminRoom') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+
     '/admin/audit-logs': {
       get: A({
         tag: T.adminAudit,
@@ -729,7 +944,7 @@ export function adminSpec(h) {
         roles: roles('audit.view'),
         query: [
           { name: 'action', schema: { type: 'string', enum: AUDIT_ACTIONS } },
-          { name: 'target', description: 'Id of what was changed: usr_, kyc_, adm_, pay_, pkg_ or gft_', schema: { type: 'string', example: 'usr_12' } },
+          { name: 'target', description: 'Id of what was changed: usr_, kyc_, adm_, pay_, pkg_, gft_, rpt_, call_ or room_', schema: { type: 'string', example: 'usr_12' } },
           { name: 'admin', description: 'Who did it', schema: { type: 'string', example: 'adm_1' } },
           ...pageQ(50),
         ],

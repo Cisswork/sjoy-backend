@@ -6,6 +6,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { io } from 'socket.io-client';
 
 dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.env'), quiet: true });
 
@@ -272,7 +273,9 @@ async function main() {
   check('bad target -> 400', code(await SA.get('/audit-logs?target=xyz_1')) === 'VALIDATION');
   check('bad action -> 400', code(await SA.get('/audit-logs?action=nope')) === 'VALIDATION');
 
-  await phase2({ SA, SUP, MOD, FIN: adminApi(await adminLogin(finA)), superA, finA, H, U, order, pkgId: pkgs.body.items[0].id });
+  const FIN = adminApi(await adminLogin(finA));
+  await phase2({ SA, SUP, MOD, FIN, superA, finA, H, U, order, pkgId: pkgs.body.items[0].id });
+  await phase3({ SA, SUP, MOD, FIN, H, U, call: call.body });
 
   section('Sessions and password');
   const t2 = await adminLogin(superA);
@@ -476,6 +479,172 @@ async function phase2({ SA, SUP, MOD, FIN, superA, finA, H, U, order, pkgId }) {
       adAud.body.items.filter((a) => a.action !== 'auth.login').every((a) => a.admin?.email === superA.email),
     adAud.body.items?.map((a) => [a.action, a.admin?.email]),
   );
+}
+
+// ---------- Phase 3: reports review, live calls and rooms, coin corrections ----------
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function connect(token) {
+  const events = [];
+  const socket = io(BASE, { auth: { token }, transports: ['websocket'], reconnection: false });
+  socket.onAny((event, payload) => events.push({ event, payload }));
+  const ready = new Promise((resolve, reject) => {
+    socket.on('connect', resolve);
+    socket.on('connect_error', reject);
+  });
+  async function waitFor(event, pred = () => true, ms = 4000) {
+    const start = Date.now();
+    while (Date.now() - start < ms) {
+      const hit = events.find((e) => e.event === event && pred(e.payload));
+      if (hit) return hit.payload;
+      await sleep(50);
+    }
+    return null;
+  }
+  return { socket, ready, waitFor };
+}
+
+async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
+  section('Reports review');
+  const X = await appLogin(`Smoke Offender ${RUN}`);
+  const R1 = await appLogin('Smoke Reporter One');
+  const R2 = await appLogin('Smoke Reporter Two');
+  const conv = await api('POST', '/conversations', { token: R1.token, body: { userId: X.id } });
+  await api('POST', `/conversations/${conv.body.id}/messages`, { token: R1.token, body: { type: 'text', text: 'hi there' } });
+  await api('POST', `/conversations/${conv.body.id}/messages`, { token: X.token, body: { type: 'text', text: `send me money ${RUN}` } });
+  const report = (who, reason, extra = {}) =>
+    api('POST', '/reports', { token: who.token, body: { targetType: 'user', targetId: X.id, contextType: 'chat', contextId: conv.body.id, reason, ...extra } });
+  const rep1 = (await report(R1, 'Spam or scam', { details: 'asked for money' })).body.id;
+  const rep2 = (await report(R2, 'Harassment or bullying')).body.id; // R2 is not in that chat
+  const callRep = (await api('POST', '/reports', { token: U.token, body: { targetType: 'call', targetId: call.id, contextType: 'call', contextId: call.id, reason: 'Other' } })).body.id;
+  check('reports made', [rep1, rep2, callRep].every((r) => /^rpt_\d+$/.test(r)), [rep1, rep2, callRep]);
+
+  const mine = await SA.get(`/reports?subject=${X.id}`);
+  check('queue: open reports about X, oldest first', mine.body.items?.map((r) => r.id).join() === [rep1, rep2].join(), mine.body);
+  check('queue: subject, reporter and repeat count', mine.body.items?.[0].subject.id === X.id && mine.body.items[0].reporter.id === R1.id && mine.body.items[0].subjectOpenReports === 2 && mine.body.items[0].subjectStatus === 'active', mine.body.items?.[0]);
+  check('call report is about the other side (the host)', (await SA.get(`/reports?q=${callRep}`)).body.items?.[0]?.subject?.id === H.id);
+  check('search by the reported name', (await SA.get(`/reports?q=${encodeURIComponent(`Smoke Offender ${RUN}`)}`)).body.items?.some((r) => r.id === rep1));
+  check('filter by reason', (await SA.get(`/reports?subject=${X.id}&reason=${encodeURIComponent('Spam or scam')}`)).body.total === 1);
+  check('bad status -> 400', code(await SA.get('/reports?status=maybe')) === 'VALIDATION');
+  check('bad reason -> 400', code(await SA.get('/reports?reason=nope')) === 'VALIDATION');
+  check('support: can list reports', (await SUP.get('/reports')).status === 200);
+
+  const d1 = await SA.get(`/reports/${rep1}`);
+  const msgs = d1.body.context?.messages ?? [];
+  check('detail: chat evidence up to the report', msgs.length === 2 && msgs[1].text === `send me money ${RUN}` && msgs[1].senderId === X.id, d1.body.context);
+  check('detail: people and counts', d1.body.reporter?.id === R1.id && d1.body.subject?.id === X.id && d1.body.subjectStats?.reportsOpen === 2 && d1.body.otherReports?.length === 1, d1.body);
+  check('chat view written to audit log', (await SA.get(`/audit-logs?target=${rep1}&action=report.chat_view`)).body.total >= 1);
+  const supD = await SUP.get(`/reports/${rep1}`);
+  check('support: no chat messages', supD.status === 200 && supD.body.context.messages === null && /Only Super Admin/.test(supD.body.context.note), supD.body.context);
+  const d2 = await SA.get(`/reports/${rep2}`);
+  check('reporter not in that chat: not shown', d2.body.context.messages === null && /not in this chat/.test(d2.body.context.note), d2.body.context);
+  check('unknown report -> 404', (await SA.get('/reports/rpt_99999999')).status === 404);
+
+  check('support: cannot review -> 403', code(await SUP.post(`/reports/${rep1}/review`, { outcome: 'dismissed' })) === 'FORBIDDEN');
+  check('warn without message -> 400', code(await MOD.post(`/reports/${rep1}/review`, { outcome: 'warned' })) === 'VALIDATION');
+  check('suspend without note -> 400', code(await MOD.post(`/reports/${rep1}/review`, { outcome: 'suspended' })) === 'VALIDATION');
+  check('bad outcome -> 400', code(await MOD.post(`/reports/${rep1}/review`, { outcome: 'banned' })) === 'VALIDATION');
+
+  const sX = connect(X.token);
+  await sX.ready;
+  const warnText = `No asking for money on SJoy ${RUN}`;
+  const w = await MOD.post(`/reports/${rep1}/review`, { outcome: 'warned', message: warnText, note: 'first time' });
+  check('moderator warns', w.status === 200 && w.body.report.status === 'closed' && w.body.report.outcome === 'warned' && w.body.report.reviewedBy?.name === 'Smoke moderator' && w.body.closedReports === 1 && w.body.statusChanged === false, w.body);
+  check('X got account.warning (and not who reported)', !!(await sX.waitFor('account.warning', (p) => p.message === warnText && Object.keys(p).length === 1)));
+  sX.socket.close();
+  check('review again -> 409', code(await MOD.post(`/reports/${rep1}/review`, { outcome: 'dismissed' })) === 'INVALID_STATE');
+
+  const rep3 = (await report(R1, 'Inappropriate content')).body.id;
+  const s = await MOD.post(`/reports/${rep2}/review`, { outcome: 'suspended', note: 'repeat abuse', closeOthers: true });
+  check('suspend + close the others', s.status === 200 && s.body.closedReports === 2 && s.body.statusChanged === true, s.body);
+  check('X suspended, app gets ACCOUNT_SUSPENDED', (await SA.get(`/users/${X.id}`)).body.user.status === 'suspended' && code(await api('GET', '/wallet', { token: X.token })) === 'ACCOUNT_SUSPENDED');
+  const r3 = await SA.get(`/reports/${rep3}`);
+  check('other report closed with the same decision', r3.body.report.status === 'closed' && r3.body.report.outcome === 'suspended');
+  const stAud = await SA.get(`/audit-logs?target=${X.id}&action=user.status`);
+  check('status change reason names the report', stAud.body.items?.[0]?.details?.reason?.startsWith(`Report ${rep2}:`), stAud.body.items?.[0]);
+  check('closed report logged with closedWith', (await SA.get(`/audit-logs?target=${rep3}&action=report.review`)).body.items?.[0]?.details?.closedWith === rep2);
+  const rep4 = (await api('POST', '/reports', { token: R1.token, body: { targetType: 'user', targetId: X.id, contextType: 'chat', contextId: conv.body.id, reason: 'Other' } }));
+  check('suspended user can still be reported', rep4.status === 200, rep4.body);
+  const b = await SA.post(`/reports/${rep4.body.id}/review`, { outcome: 'blocked', note: 'third strike' });
+  check('block: suspended -> blocked', b.body.statusChanged === true && (await SA.get(`/users/${X.id}`)).body.user.status === 'blocked', b.body);
+
+  const dis = await MOD.post(`/reports/${callRep}/review`, { outcome: 'dismissed' });
+  check('dismiss: closed, host untouched', dis.body.report.outcome === 'dismissed' && (await SA.get(`/users/${H.id}`)).body.user.status === 'active', dis.body);
+  check('closed list', (await SA.get(`/reports?status=closed&subject=${X.id}`)).body.total === 4);
+  check('outcome filter', (await SA.get(`/reports?status=all&subject=${X.id}&outcome=warned`)).body.total === 1);
+  const tab = await SA.get(`/users/${X.id}/reports?side=against`);
+  check('user tab shows the review', tab.body.total === 4 && tab.body.items.every((r) => r.status === 'closed' && r.reviewedBy?.name), tab.body.items?.map((r) => [r.outcome, r.reviewedBy?.name]));
+  check('host stats count call reports', (await SA.get(`/users/${H.id}`)).body.stats.reportsAgainst >= 2);
+
+  section('Live calls and rooms');
+  await db('users').where({ id: numId(U.id) }).update({ coin_balance: 1000 });
+  await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } });
+  const c1 = await api('POST', '/calls', { token: U.token, body: { calleeId: H.id, type: 'voice' } });
+  await api('POST', `/calls/${c1.body.id}/accept`, { token: H.token });
+  const H2 = await appLogin('Smoke Room Host');
+  await db('users').where({ id: numId(H2.id) }).update({ host_verification: 'approved' });
+  const room = await api('POST', '/rooms', { token: H2.token, body: { name: `Smoke room ${RUN}` } });
+  await api('POST', `/rooms/${room.body.id}/join`, { token: R1.token });
+  const live = await SA.get('/live');
+  const lc = live.body.calls?.find((c) => c.id === c1.body.id);
+  check('live: active call with both sides', lc?.status === 'active' && lc.caller.id === U.id && lc.callee.id === H.id && lc.coinsCharged > 0, lc ?? live.body);
+  const lr = live.body.rooms?.find((r) => r.id === room.body.id);
+  check('live: room with host and listener', lr?.host.id === H2.id && lr.listenerCount === 1 && lr.giftCoins === 0, lr ?? live.body);
+  check('live: match count is a number', Number.isInteger(live.body.matchSearching));
+  check('support: can see live', (await SUP.get('/live')).status === 200);
+  check('support: cannot end -> 403', code(await SUP.post(`/calls/${c1.body.id}/end`, { reason: 'test' })) === 'FORBIDDEN');
+  check('finance: cannot end -> 403', code(await FIN.post(`/rooms/${room.body.id}/end`, { reason: 'test' })) === 'FORBIDDEN');
+  check('end without reason -> 400', code(await MOD.post(`/calls/${c1.body.id}/end`, {})) === 'VALIDATION');
+  const sU = connect(U.token);
+  await sU.ready;
+  const e1 = await MOD.post(`/calls/${c1.body.id}/end`, { reason: 'Nudity reported' });
+  check('moderator ends the call', e1.body.call?.status === 'ended' && e1.body.call.endReason === 'admin', e1.body);
+  check('caller got call.ended (admin)', !!(await sU.waitFor('call.ended', (p) => p.id === c1.body.id && p.endReason === 'admin')));
+  sU.socket.close();
+  check('app sees the call ended', (await api('GET', `/calls/${c1.body.id}`, { token: U.token })).body.endReason === 'admin');
+  check('end again -> 409', code(await MOD.post(`/calls/${c1.body.id}/end`, { reason: 'again' })) === 'INVALID_STATE');
+  check('unknown call -> 404', (await MOD.post('/calls/call_99999999/end', { reason: 'test' })).status === 404);
+  const c2 = await api('POST', '/calls', { token: U.token, body: { calleeId: H.id, type: 'video' } });
+  const e2 = await SA.post(`/calls/${c2.body.id}/end`, { reason: 'Stuck ringing' });
+  check('ringing call -> cancelled', e2.body.call?.status === 'cancelled', e2.body);
+  const sR = connect(R1.token);
+  await sR.ready;
+  // The listener's socket joins the room channel on connect (it is already inside).
+  await sleep(300);
+  const er = await MOD.post(`/rooms/${room.body.id}/end`, { reason: 'Hate speech' });
+  check('moderator ends the room', er.body.room?.status === 'ended', er.body);
+  check('listener got room.ended with reason admin', !!(await sR.waitFor('room.ended', (p) => p.roomId === room.body.id && p.reason === 'admin')));
+  sR.socket.close();
+  check('room gone from live', !(await SA.get('/live')).body.rooms.some((r) => r.id === room.body.id));
+  check('end room again -> 409', code(await MOD.post(`/rooms/${room.body.id}/end`, { reason: 'again' })) === 'INVALID_STATE');
+  const callAud = await SA.get(`/audit-logs?target=${c1.body.id}`);
+  check('call end logged with reason', callAud.body.items?.[0]?.action === 'call.end' && callAud.body.items[0].details.reason === 'Nudity reported' && callAud.body.items[0].details.was === 'active', callAud.body.items?.[0]);
+  const roomAud = await SA.get(`/audit-logs?target=${room.body.id}`);
+  check('room end logged with listeners', roomAud.body.items?.[0]?.action === 'room.end' && roomAud.body.items[0].details.listeners === 1, roomAud.body.items?.[0]);
+
+  section('Coin corrections');
+  const bal = async () => (await SA.get(`/users/${U.id}`)).body.user.coinBalance;
+  const b0 = await bal();
+  const add = await FIN.post(`/users/${U.id}/coins`, { direction: 'credit', kind: 'refund', coins: 40, reason: `Call dropped ${RUN}` });
+  check('finance refunds 40 coins', add.status === 200 && add.body.user.coinBalance === b0 + 40 && add.body.adjustment.kind === 'refund' && add.body.adjustment.balanceAfter === b0 + 40, add.body);
+  const w1 = await api('GET', '/wallet', { token: U.token });
+  check('app wallet shows "Refund"', w1.body.coinBalance === b0 + 40 && w1.body.items[0].type === 'refund' && w1.body.items[0].title === 'Refund' && w1.body.items[0].coins === 40, w1.body.items?.[0]);
+  const rm = await SA.post(`/users/${U.id}/coins`, { direction: 'debit', coins: 15, reason: 'Added twice by mistake' });
+  check('super admin removes 15', rm.body.user?.coinBalance === b0 + 25 && rm.body.adjustment.kind === 'correction', rm.body);
+  check('app wallet shows "Coins removed by support"', (await api('GET', '/wallet', { token: U.token })).body.items[0].title === 'Coins removed by support');
+  check('removing more than they have -> 409', code(await FIN.post(`/users/${U.id}/coins`, { direction: 'debit', coins: b0 + 26, reason: 'too much' })) === 'INVALID_STATE');
+  check('refund that removes -> 400', code(await FIN.post(`/users/${U.id}/coins`, { direction: 'debit', kind: 'refund', coins: 1, reason: 'nope' })) === 'VALIDATION');
+  check('0 coins -> 400', code(await FIN.post(`/users/${U.id}/coins`, { direction: 'credit', coins: 0, reason: 'zero' })) === 'VALIDATION');
+  check('over the limit -> 400', code(await FIN.post(`/users/${U.id}/coins`, { direction: 'credit', coins: 100001, reason: 'big' })) === 'VALIDATION');
+  check('no reason -> 400', code(await FIN.post(`/users/${U.id}/coins`, { direction: 'credit', coins: 5 })) === 'VALIDATION');
+  check('support: cannot adjust -> 403', code(await SUP.post(`/users/${U.id}/coins`, { direction: 'credit', coins: 5, reason: 'test' })) === 'FORBIDDEN');
+  check('moderator: cannot adjust -> 403', code(await MOD.post(`/users/${U.id}/coins`, { direction: 'credit', coins: 5, reason: 'test' })) === 'FORBIDDEN');
+  check('unknown user -> 404', (await FIN.post('/users/usr_99999999/coins', { direction: 'credit', coins: 5, reason: 'test' })).status === 404);
+  check('balance unchanged by the refused ones', (await bal()) === b0 + 25);
+  const led = await SA.get(`/users/${U.id}/wallet-ledger`);
+  check('admin ledger shows why and who', led.body.items?.[1]?.adjustment?.reason === `Call dropped ${RUN}` && led.body.items[1].adjustment.admin?.name === 'Smoke finance' && led.body.items[0].adjustment?.reason === 'Added twice by mistake', led.body.items?.slice(0, 2));
+  const coinAud = await SA.get(`/audit-logs?target=${U.id}&action=coins.adjust`);
+  check('coin changes logged with before/after', coinAud.body.total === 2 && coinAud.body.items[1].details.before.coinBalance === b0 && coinAud.body.items[1].details.after.coinBalance === b0 + 40, coinAud.body.items);
 }
 
 try {

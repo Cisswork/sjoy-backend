@@ -30,6 +30,9 @@ import {
   updateGift,
 } from '../services/admin/catalog.js';
 import { listAdmins, createAdmin, updateAdmin, setAdminStatus, resetAdminPassword } from '../services/admin/admins.js';
+import { listReports, getReport, reviewReport } from '../services/admin/reports.js';
+import { liveNow, endCallByAdmin, endRoomByAdmin } from '../services/admin/live.js';
+import { adjustCoins } from '../services/admin/coins.js';
 
 const router = Router();
 
@@ -68,6 +71,9 @@ router.get('/users/:id/reports', allow('users.view'), async (req, res) =>
 );
 router.post('/users/:id/status', allow('users.status'), async (req, res) =>
   res.json(await setUserStatus(req.ctx, req.params.id, req.body)),
+);
+router.post('/users/:id/coins', allow('coins.adjust'), perAdmin(60, 15 * MINUTE), async (req, res) =>
+  res.json(await adjustCoins(req.ctx, req.params.id, req.body)),
 );
 
 router.get('/hosts', allow('hosts.view'), async (req, res) => res.json(await listHostApplications(req.query)));
@@ -119,6 +125,16 @@ router.post('/admins/:id/status', allow('admins.manage'), async (req, res) =>
 router.post('/admins/:id/reset-password', allow('admins.manage'), passwordLimit, async (req, res) =>
   res.json(await resetAdminPassword(req.ctx, req.params.id)),
 );
+
+router.get('/reports', allow('reports.view'), async (req, res) => res.json(await listReports(req.query)));
+router.get('/reports/:id', allow('reports.view'), async (req, res) => res.json(await getReport(req.ctx, req.params.id)));
+router.post('/reports/:id/review', allow('reports.review'), async (req, res) =>
+  res.json(await reviewReport(req.ctx, req.params.id, req.body)),
+);
+
+router.get('/live', allow('live.view'), async (req, res) => res.json(await liveNow()));
+router.post('/calls/:id/end', allow('live.end'), async (req, res) => res.json(await endCallByAdmin(req.ctx, req.params.id, req.body)));
+router.post('/rooms/:id/end', allow('live.end'), async (req, res) => res.json(await endRoomByAdmin(req.ctx, req.params.id, req.body)));
 
 router.get('/audit-logs', allow('audit.view'), async (req, res) => res.json(await listAudit(req.query)));
 

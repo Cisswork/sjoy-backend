@@ -28,6 +28,15 @@ const PERMISSIONS = Object.freeze({
   'settings.view': ['super_admin', 'finance'],
   'settings.edit': ['super_admin'],
   'admins.manage': ['super_admin'],
+  'reports.view': ALL,
+  // Closing reports and acting on them (warn, suspend, block), and reading the chat a report
+  // points to. Every chat view is written to the audit log.
+  'reports.review': ['super_admin', 'moderator'],
+  // Calls and voice rooms happening now; ending one.
+  'live.view': ALL,
+  'live.end': ['super_admin', 'moderator'],
+  // Adding or removing a user's coins by hand (refunds, fixing mistakes).
+  'coins.adjust': ['super_admin', 'finance'],
 });
 
 export const PERMISSION_NAMES = Object.freeze(Object.keys(PERMISSIONS));

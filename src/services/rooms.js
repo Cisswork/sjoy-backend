@@ -150,8 +150,9 @@ async function closeRoom(trx, room) {
   await recomputeAvailability(trx, room.host_id);
 }
 
-function announceEnded(roomId) {
-  emitToVoiceRoom(roomId, 'room.ended', { roomId: toId('room', roomId) });
+// reason is only sent when SJoy (an admin) ended the room: 'admin'.
+function announceEnded(roomId, reason = null) {
+  emitToVoiceRoom(roomId, 'room.ended', { roomId: toId('room', roomId), ...(reason ? { reason } : {}) });
   closeVoiceRoom(roomId);
 }
 
@@ -362,15 +363,21 @@ export async function dropUserFromRooms(userId) {
   const left = await withTx((trx) => leaveRoomsOf(trx, userId));
   await announceLeft(left, userId);
   const live = await db('rooms').where({ host_id: userId, status: 'live' }).pluck('id');
-  for (const roomId of live) {
-    const changed = await withTx(async (trx) => {
-      const room = await lockRoom(trx, roomId);
-      if (!room || room.status !== 'live') return false;
-      await closeRoom(trx, room);
-      return true;
-    });
-    if (changed) announceEnded(roomId);
-  }
+  for (const roomId of live) await forceEndRoom(roomId);
+}
+
+// Ends a live room from the server side (host gone, or an admin). No refund of entry fees.
+// inTx(trx, room) runs in the same transaction (admin audit). Returns false when it was not live.
+export async function forceEndRoom(roomId, { inTx, reason = null } = {}) {
+  const changed = await withTx(async (trx) => {
+    const room = await lockRoom(trx, roomId);
+    if (!room || room.status !== 'live') return false;
+    await closeRoom(trx, room);
+    if (inTx) await inTx(trx, room);
+    return true;
+  });
+  if (changed) announceEnded(roomId, reason);
+  return changed;
 }
 
 // Admin: mark a room free or paid. Paid needs the global fee to be set first.

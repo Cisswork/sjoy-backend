@@ -37,8 +37,9 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `match.accepted` | `{ call: Call, rtc: Rtc }` | Host: a random-match user accepted you; the call is already active |
 | `room.listener_joined` | `{ roomId, listener: Peer, listenerCount }` | Room members |
 | `room.listener_left` | `{ roomId, userId, listenerCount, removed }` | Room members; removed = true when the host removed them |
-| `room.ended` | `{ roomId }` | Room members |
+| `room.ended` | `{ roomId, reason? }` | Room members; reason is "admin" when SJoy ended the room |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
+| `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
 
 **Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; the `Rtc` schema says how to join and renew the token.
 

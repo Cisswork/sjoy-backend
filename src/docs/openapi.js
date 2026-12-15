@@ -3,6 +3,7 @@
 // and fails if a route in src/routes is missing here. Keep it in step with the routes.
 // No imports from config: this file must load without a .env.
 import { ROLES, ROLE_LABELS } from '../services/admin/permissions.js';
+import { REPORT_REASONS } from '../services/reportReasons.js';
 import { adminSpec } from './openapi-admin.js';
 
 // ---------- Error codes ----------
@@ -428,6 +429,8 @@ const T = {
   adminPayments: 'Admin: payments',
   adminSettings: 'Admin: settings, coin packages and gifts',
   adminAdmins: 'Admin: admin accounts',
+  adminReports: 'Admin: reports',
+  adminLive: 'Admin: live calls and rooms',
   adminAudit: 'Admin: audit log',
   dev: 'Dev only (testing stand-ins)',
 };
@@ -881,7 +884,7 @@ const paths = {
           targetId: id('usr', 5, { description: 'Id of the reported user / call / room' }),
           contextType: oneOfStr(['chat', 'call', 'room']),
           contextId: id('cnv', 3, { description: 'Where it happened: conversation / call / room id' }),
-          reason: oneOfStr(['Harassment or bullying', 'Spam or scam', 'Inappropriate content', 'Impersonation', 'Underage user concern', 'Other'], 'Spam or scam'),
+          reason: oneOfStr([...REPORT_REASONS], 'Spam or scam'),
           details: str('Kept asking for money', { maxLength: 1000 }),
         },
         { optional: ['details'] },
@@ -985,8 +988,9 @@ export const SOCKET_EVENTS = [
   ['match.accepted', '{ call: Call, rtc: Rtc }', 'Host: a random-match user accepted you; the call is already active'],
   ['room.listener_joined', '{ roomId, listener: Peer, listenerCount }', 'Room members'],
   ['room.listener_left', '{ roomId, userId, listenerCount, removed }', 'Room members; removed = true when the host removed them'],
-  ['room.ended', '{ roomId }', 'Room members'],
+  ['room.ended', '{ roomId, reason? }', 'Room members; reason is "admin" when SJoy ended the room'],
   ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
+  ['account.warning', '{ message }', 'You: a warning from SJoy after a report (show it to the user)'],
 ];
 
 // The overview for the app teams; the full spec adds a paragraph on the admin panel API.

@@ -36,8 +36,9 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `match.accepted` | `{ call: Call, rtc: Rtc }` | Host: a random-match user accepted you; the call is already active |
 | `room.listener_joined` | `{ roomId, listener: Peer, listenerCount }` | Room members |
 | `room.listener_left` | `{ roomId, userId, listenerCount, removed }` | Room members; removed = true when the host removed them |
-| `room.ended` | `{ roomId }` | Room members |
+| `room.ended` | `{ roomId, reason? }` | Room members; reason is "admin" when SJoy ended the room |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
+| `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
 
 **Admin panel API** (`/admin/*`): separate login with email and password (`POST /admin/auth/login`), and its own token
 (`sjadm_...`), which lasts 12 hours, or until 2 hours without a request. Each endpoint lists the admin roles that may call it;
@@ -202,6 +203,7 @@ is written to the audit log.
 | GET | [`/v1/admin/users/{id}/payments`](#get-v1adminusersidpayments--user-payments) | User payments |
 | GET | [`/v1/admin/users/{id}/reports`](#get-v1adminusersidreports--reports-about-or-by-a-user) | Reports about or by a user |
 | POST | [`/v1/admin/users/{id}/status`](#post-v1adminusersidstatus--suspend-block-or-reactivate) | Suspend, block or reactivate |
+| POST | [`/v1/admin/users/{id}/coins`](#post-v1adminusersidcoins--add-or-remove-coins) | Add or remove coins |
 
 **Admin: hosts and KYC**
 
@@ -250,6 +252,22 @@ is written to the audit log.
 | PATCH | [`/v1/admin/admins/{id}`](#patch-v1adminadminsid--change-admin-name-or-role) | Change admin name or role |
 | POST | [`/v1/admin/admins/{id}/status`](#post-v1adminadminsidstatus--disable-or-enable-admin) | Disable or enable admin |
 | POST | [`/v1/admin/admins/{id}/reset-password`](#post-v1adminadminsidreset-password--reset-admin-password) | Reset admin password |
+
+**Admin: reports**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/reports`](#get-v1adminreports--reports) | Reports |
+| GET | [`/v1/admin/reports/{id}`](#get-v1adminreportsid--report-detail-with-evidence) | Report detail with evidence |
+| POST | [`/v1/admin/reports/{id}/review`](#post-v1adminreportsidreview--close-a-report-with-a-decision) | Close a report with a decision |
+
+**Admin: live calls and rooms**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/live`](#get-v1adminlive--calls-and-voice-rooms-happening-now) | Calls and voice rooms happening now |
+| POST | [`/v1/admin/calls/{id}/end`](#post-v1admincallsidend--end-a-call) | End a call |
+| POST | [`/v1/admin/rooms/{id}/end`](#post-v1adminroomsidend--end-a-voice-room) | End a voice room |
 
 **Admin: audit log**
 
@@ -2688,6 +2706,14 @@ Every coin movement, newest first.
       "status": "success",
       "refType": "order",
       "refId": "ord_15",
+      "adjustment": {
+        "reason": "Call dropped after 10 seconds",
+        "admin": {
+          "id": "adm_1",
+          "name": "Riya",
+          "email": "owner@example.com"
+        }
+      },
       "createdAt": "2026-12-11T06:30:00.000Z"
     }
   ],
@@ -2735,6 +2761,14 @@ Earnings and payouts, newest first. Empty for non-hosts.
       "status": "success",
       "refType": "order",
       "refId": "ord_15",
+      "adjustment": {
+        "reason": "Call dropped after 10 seconds",
+        "admin": {
+          "id": "adm_1",
+          "name": "Riya",
+          "email": "owner@example.com"
+        }
+      },
       "createdAt": "2026-12-11T06:30:00.000Z"
     }
   ],
@@ -2892,11 +2926,23 @@ Coin and VIP orders, newest first.
         "id": "usr_12",
         "displayName": "Asha"
       },
+      "subject": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
       "contextType": "chat",
       "contextId": "cnv_3",
       "reason": "Spam or scam",
       "details": "",
       "status": "open",
+      "outcome": null,
+      "adminNote": null,
+      "reviewedBy": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      },
+      "reviewedAt": null,
       "createdAt": "2026-12-11T06:30:00.000Z"
     }
   ],
@@ -2984,6 +3030,78 @@ Suspend or block ends their calls (end reason "admin"), their room and match sea
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/users/{id}/coins — Add or remove coins
+
+For refunds and fixing mistakes. The user sees a wallet row ("Refund", "Coins added by support" or "Coins removed by support"), not the reason; the reason is in the audit log and in the admin wallet ledger. A refund only adds coins. Removing more coins than they have is refused. Adding sends a push.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance.
+
+**Rate limit:** 60 per 15 minutes per admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `direction` | "credit" \| "debit" | yes | credit adds, debit removes |
+| `kind` | "refund" \| "correction" | no | Default correction |
+| `coins` | integer | yes | 1 to 100000; e.g. `40` |
+| `reason` | string | yes | 3-500 characters; e.g. `Call dropped after 10 seconds` |
+
+```json
+{
+  "direction": "credit",
+  "kind": "refund",
+  "coins": 40,
+  "reason": "Call dropped after 10 seconds"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "bio": "Hello there",
+    "ageConfirmed": true,
+    "hostOnlinePref": false,
+    "updatedAt": "2026-12-11T06:30:00.000Z"
+  },
+  "adjustment": {
+    "id": 3,
+    "direction": "credit",
+    "kind": "refund",
+    "coins": 40,
+    "balanceAfter": 140,
+    "reason": "Call dropped after 10 seconds",
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
 
 ## Admin: hosts and KYC
 
@@ -4202,6 +4320,509 @@ New password returned once; also unlocks the account and logs them out everywher
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
 
+## Admin: reports
+
+### GET /v1/admin/reports — Reports
+
+Open reports come oldest first (a queue); the others newest first. `q` finds an rpt_ id, or the person reported by name, phone or usr_ id. subjectOpenReports shows repeat offenders.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "open" \| "closed" \| "all" | no | default open |
+| `reason` | "Harassment or bullying" \| "Spam or scam" \| "Inappropriate content" \| "Impersonation" \| "Underage user concern" \| "Other" | no |  |
+| `targetType` | "user" \| "call" \| "room" | no |  |
+| `outcome` | "dismissed" \| "warned" \| "suspended" \| "blocked" | no |  |
+| `subject` | string | no | Reports about this person; e.g. `usr_5` |
+| `reporter` | string | no | Reports sent by this person; e.g. `usr_9` |
+| `q` | string | no | Search text; 0-80 characters |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 25 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "rpt_4",
+      "reporter": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "targetType": "user",
+      "targetId": "usr_5",
+      "target": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "subject": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "contextType": "chat",
+      "contextId": "cnv_3",
+      "reason": "Spam or scam",
+      "details": "",
+      "status": "open",
+      "outcome": null,
+      "adminNote": null,
+      "reviewedBy": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      },
+      "reviewedAt": null,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "subjectStatus": "active",
+      "subjectOpenReports": 3
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### GET /v1/admin/reports/{id} — Report detail with evidence
+
+Reporter, the person reported (status, report counts, other reports) and where it happened. For a chat, the last 50 messages up to the report, only for Super Admin and Moderator and only when the reporter is in that chat; every time they are shown it is written to the audit log (report.chat_view).
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Report id; e.g. `rpt_1` |
+
+**Response 200** — [AdminReportDetail](#adminreportdetail)
+
+```json
+{
+  "report": {
+    "id": "rpt_4",
+    "reporter": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "targetType": "user",
+    "targetId": "usr_5",
+    "target": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "subject": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "contextType": "chat",
+    "contextId": "cnv_3",
+    "reason": "Spam or scam",
+    "details": "",
+    "status": "open",
+    "outcome": null,
+    "adminNote": null,
+    "reviewedBy": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "reviewedAt": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "reporter": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "subject": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "subjectStats": {
+    "reportsTotal": 4,
+    "reportsOpen": 2
+  },
+  "lastStatusChange": {
+    "status": "suspended",
+    "reason": "Abusive messages",
+    "admin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "at": "2026-12-11T06:30:00.000Z"
+  },
+  "context": {
+    "type": "chat",
+    "id": "cnv_3",
+    "messages": [
+      {
+        "id": "msg_88",
+        "senderId": "usr_5",
+        "type": "text",
+        "text": "send me your number",
+        "voiceUrl": null,
+        "durationSeconds": null,
+        "createdAt": "2026-12-11T06:30:00.000Z"
+      }
+    ],
+    "hasOlder": false,
+    "call": {
+      "id": "call_7",
+      "type": "voice",
+      "source": "direct",
+      "status": "active",
+      "endReason": null,
+      "caller": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "callee": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "ratePerMinute": 6,
+      "minutesCharged": 3,
+      "coinsCharged": 18,
+      "hostEarned": 7,
+      "durationSeconds": 140,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "startedAt": "2026-12-11T06:30:00.000Z",
+      "endedAt": null
+    },
+    "room": {
+      "id": "room_3",
+      "name": "Night talks",
+      "status": "live",
+      "isPaid": false,
+      "host": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "listenerCount": 12,
+      "durationSeconds": 1800,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "endedAt": null
+    },
+    "note": null
+  },
+  "otherReports": [
+    {
+      "id": "rpt_4",
+      "reporter": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "targetType": "user",
+      "targetId": "usr_5",
+      "target": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "subject": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "contextType": "chat",
+      "contextId": "cnv_3",
+      "reason": "Spam or scam",
+      "details": "",
+      "status": "open",
+      "outcome": null,
+      "adminNote": null,
+      "reviewedBy": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      },
+      "reviewedAt": null,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/admin/reports/{id}/review — Close a report with a decision
+
+dismissed: nothing to do. warned: the person gets `message` as a push and the `account.warning` socket event (never who reported them). suspended / blocked: also sets their account status, like POST /admin/users/{id}/status, with `note` as the reason (a stricter status they already have is kept; statusChanged says if it changed). closeOthers closes their other open reports with the same decision. Every reporter gets a "report reviewed" push.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Report id; e.g. `rpt_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `outcome` | "dismissed" \| "warned" \| "suspended" \| "blocked" | yes |  |
+| `note` | string | no | Admin only. Required (3+) for suspended and blocked; 0-500 characters; e.g. `Asked for phone numbers twice` |
+| `message` | string | no | Required (3+) for warned: what they see; 0-300 characters; e.g. `Sharing phone numbers is not allowed on SJoy.` |
+| `closeOthers` | boolean | no | e.g. `false` |
+
+```json
+{
+  "outcome": "warned",
+  "note": "Asked for phone numbers twice",
+  "message": "Sharing phone numbers is not allowed on SJoy.",
+  "closeOthers": false
+}
+```
+
+**Response 200**
+
+```json
+{
+  "report": {
+    "id": "rpt_4",
+    "reporter": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "targetType": "user",
+    "targetId": "usr_5",
+    "target": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "subject": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "contextType": "chat",
+    "contextId": "cnv_3",
+    "reason": "Spam or scam",
+    "details": "",
+    "status": "open",
+    "outcome": null,
+    "adminNote": null,
+    "reviewedBy": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "reviewedAt": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "closedReports": 1,
+  "statusChanged": false
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+## Admin: live calls and rooms
+
+### GET /v1/admin/live — Calls and voice rooms happening now
+
+Ringing and active calls, live rooms (with listeners and gift coins) and how many people are in random match search.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Response 200** — [AdminLive](#adminlive)
+
+```json
+{
+  "calls": [
+    {
+      "id": "call_7",
+      "type": "voice",
+      "source": "direct",
+      "status": "active",
+      "endReason": null,
+      "caller": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "callee": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "ratePerMinute": 6,
+      "minutesCharged": 3,
+      "coinsCharged": 18,
+      "hostEarned": 7,
+      "durationSeconds": 140,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "startedAt": "2026-12-11T06:30:00.000Z",
+      "endedAt": null
+    }
+  ],
+  "rooms": [
+    {
+      "id": "room_3",
+      "name": "Night talks",
+      "status": "live",
+      "isPaid": false,
+      "host": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "listenerCount": 12,
+      "durationSeconds": 1800,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "endedAt": null,
+      "giftCoins": 120
+    }
+  ],
+  "matchSearching": 2,
+  "at": "2026-12-11T06:30:00.000Z"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
+
+### POST /v1/admin/calls/{id}/end — End a call
+
+An active call ends with endReason "admin" (both apps get call.ended); a ringing one is cancelled. Minutes already charged stay charged.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Call id; e.g. `call_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | For the audit log; 3-300 characters; e.g. `Nudity reported during the call` |
+
+```json
+{
+  "reason": "Nudity reported during the call"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "call": {
+    "id": "call_7",
+    "type": "voice",
+    "source": "direct",
+    "status": "active",
+    "endReason": null,
+    "caller": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "callee": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "ratePerMinute": 6,
+    "minutesCharged": 3,
+    "coinsCharged": 18,
+    "hostEarned": 7,
+    "durationSeconds": 140,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "startedAt": "2026-12-11T06:30:00.000Z",
+    "endedAt": null
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/rooms/{id}/end — End a voice room
+
+Everyone in it gets room.ended with reason "admin". Entry fees are not refunded.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | For the audit log; 3-300 characters; e.g. `Hate speech in the room` |
+
+```json
+{
+  "reason": "Hate speech in the room"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "room": {
+    "id": "room_3",
+    "name": "Night talks",
+    "status": "live",
+    "isPaid": false,
+    "host": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "listenerCount": 12,
+    "durationSeconds": 1800,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "endedAt": null
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
 ## Admin: audit log
 
 ### GET /v1/admin/audit-logs — Audit log
@@ -4216,8 +4837,8 @@ Every admin action, newest first.
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" | no |  |
-| `target` | string | no | Id of what was changed: usr_, kyc_, adm_, pay_, pkg_ or gft_; e.g. `usr_12` |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "coins.adjust" | no |  |
+| `target` | string | no | Id of what was changed: usr_, kyc_, adm_, pay_, pkg_, gft_, rpt_, call_ or room_; e.g. `usr_12` |
 | `admin` | string | no | Who did it; e.g. `adm_1` |
 | `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
 | `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 50 |
@@ -4948,14 +5569,14 @@ An admin panel account.
 | `token` | string | yes | Send as Authorization: Bearer <token>; e.g. `sjadm_Qm9yZ2V0LW1lLW5vdC1hLXJlYWwtdG9rZW4` |
 | `expiresAt` | string | yes | 12 hours after login. Also ends after 2 hours without a request; e.g. `2026-12-11T18:30:00.000Z` |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage"[] | yes |  |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust"[] | yes |  |
 
 ### AdminMe
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage"[] | yes | What this role may do; hide the rest in the panel |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust"[] | yes | What this role may do; hide the rest in the panel |
 | `session` | object | yes |  |
 | `session.expiresAt` | string | yes | e.g. `2026-12-11T18:30:00.000Z` |
 | `session.idleMinutes` | integer | yes | e.g. `120` |
@@ -5038,8 +5659,9 @@ A user as the admin panel sees it: with phone number and balances.
 | `coins` | integer | yes | e.g. `250` |
 | `title` | string | yes | e.g. `250 coins` |
 | `status` | "pending" \| "success" \| "failed" | yes | Earnings rows are always success |
-| `refType` | string | yes | order, call, room_join, gift_send or payout; e.g. `order` |
+| `refType` | string | yes | order, call, room_join, gift_send, payout or adjustment; e.g. `order` |
 | `refId` | string | yes | e.g. `ord_15` |
+| `adjustment` | object \| null | yes | Coins added or removed by an admin (refType adjustment): why and who. Wallet ledger only. |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 
 ### AdminCall
@@ -5094,11 +5716,133 @@ A user as the admin panel sees it: with phone number and balances.
 | `targetType` | "user" \| "call" \| "room" | yes |  |
 | `targetId` | string | yes | e.g. `usr_5` |
 | `target` | object \| null | yes |  |
+| `subject` | object \| null | yes | Who the report is about: the user, the other side of the call, or the room host |
 | `contextType` | "chat" \| "call" \| "room" | yes |  |
 | `contextId` | string | yes | e.g. `cnv_3` |
 | `reason` | string | yes | e.g. `Spam or scam` |
 | `details` | string | yes |  |
-| `status` | "open" \| "reviewed" \| "closed" | yes |  |
+| `status` | "open" \| "closed" | yes | closed after an admin review |
+| `outcome` | "dismissed" \| "warned" \| "suspended" \| "blocked" \| null | yes |  |
+| `adminNote` | string \| null | yes | Admin only |
+| `reviewedBy` | [AdminRef](#adminref) \| null | yes |  |
+| `reviewedAt` | string \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminReportItem
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `rpt_4` |
+| `reporter` | object | yes |  |
+| `reporter.id` | string | yes | e.g. `usr_12` |
+| `reporter.displayName` | string | yes | e.g. `Asha` |
+| `targetType` | "user" \| "call" \| "room" | yes |  |
+| `targetId` | string | yes | e.g. `usr_5` |
+| `target` | object \| null | yes |  |
+| `subject` | object \| null | yes | Who the report is about: the user, the other side of the call, or the room host |
+| `contextType` | "chat" \| "call" \| "room" | yes |  |
+| `contextId` | string | yes | e.g. `cnv_3` |
+| `reason` | string | yes | e.g. `Spam or scam` |
+| `details` | string | yes |  |
+| `status` | "open" \| "closed" | yes | closed after an admin review |
+| `outcome` | "dismissed" \| "warned" \| "suspended" \| "blocked" \| null | yes |  |
+| `adminNote` | string \| null | yes | Admin only |
+| `reviewedBy` | [AdminRef](#adminref) \| null | yes |  |
+| `reviewedAt` | string \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `subjectStatus` | "active" \| "suspended" \| "blocked" \| null | yes |  |
+| `subjectOpenReports` | integer | yes | Open reports about the same person (this one included); e.g. `3` |
+
+### ChatEvidenceMessage
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `msg_88` |
+| `senderId` | string | yes | e.g. `usr_5` |
+| `type` | "text" \| "voice" | yes |  |
+| `text` | string \| null | yes | e.g. `send me your number` |
+| `voiceUrl` | string \| null | yes | Signed link, valid 24 hours |
+| `durationSeconds` | integer \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminCallSummary
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `call_7` |
+| `type` | "voice" \| "video" | yes |  |
+| `source` | "direct" \| "match" | yes |  |
+| `status` | "ringing" \| "active" \| "ended" \| "rejected" \| "cancelled" \| "missed" | yes |  |
+| `endReason` | "hangup" \| "rejected" \| "cancelled" \| "missed" \| "insufficient_coins" \| "admin" \| null | yes |  |
+| `caller` | object | yes |  |
+| `caller.id` | string | yes | e.g. `usr_12` |
+| `caller.displayName` | string | yes | e.g. `Asha` |
+| `callee` | object | yes |  |
+| `callee.id` | string | yes | e.g. `usr_12` |
+| `callee.displayName` | string | yes | e.g. `Asha` |
+| `ratePerMinute` | integer | yes | e.g. `6` |
+| `minutesCharged` | integer | yes | e.g. `3` |
+| `coinsCharged` | integer | yes | e.g. `18` |
+| `hostEarned` | integer | yes | e.g. `7` |
+| `durationSeconds` | integer | yes | 0 while ringing; e.g. `140` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `startedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `endedAt` | string \| null | yes |  |
+
+### AdminRoom
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `room_3` |
+| `name` | string | yes | e.g. `Night talks` |
+| `status` | "live" \| "ended" | yes |  |
+| `isPaid` | boolean | yes | e.g. `false` |
+| `host` | object | yes |  |
+| `host.id` | string | yes | e.g. `usr_12` |
+| `host.displayName` | string | yes | e.g. `Asha` |
+| `listenerCount` | integer | yes | Inside right now; e.g. `12` |
+| `durationSeconds` | integer | yes | e.g. `1800` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `endedAt` | string \| null | yes |  |
+
+### AdminReportDetail
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `report` | [AdminReport](#adminreport) | yes |  |
+| `reporter` | [AdminUser](#adminuser) | yes |  |
+| `subject` | [AdminUser](#adminuser) \| null | yes |  |
+| `subjectStats` | object \| null | yes |  |
+| `lastStatusChange` | [StatusChange](#statuschange) \| null | yes |  |
+| `context` | object | yes | Where it happened |
+| `context.type` | "chat" \| "call" \| "room" | yes |  |
+| `context.id` | string | yes | e.g. `cnv_3` |
+| `context.messages` | [ChatEvidenceMessage](#chatevidencemessage)[] \| null | yes | Chat only: the last 50 messages up to the report, oldest first. Null for roles that cannot read chats, or when the reporter is not in that chat. |
+| `context.hasOlder` | boolean | yes | e.g. `false` |
+| `context.call` | [AdminCallSummary](#admincallsummary) \| null | yes |  |
+| `context.room` | [AdminRoom](#adminroom) \| null | yes |  |
+| `context.note` | string \| null | yes | Why something is not shown |
+| `otherReports` | [AdminReport](#adminreport)[] | yes | Up to 10 other reports about the same person, newest first |
+
+### AdminLive
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `calls` | [AdminCallSummary](#admincallsummary)[] | yes | Ringing and active, oldest first (up to 200) |
+| `rooms` | [AdminRoom](#adminroom) + object[] | yes |  |
+| `matchSearching` | integer | yes | People in random match search; e.g. `2` |
+| `at` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### CoinAdjustment
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | integer | yes | e.g. `3` |
+| `direction` | "credit" \| "debit" | yes |  |
+| `kind` | "refund" \| "correction" | yes |  |
+| `coins` | integer | yes | e.g. `40` |
+| `balanceAfter` | integer | yes | e.g. `140` |
+| `reason` | string | yes | e.g. `Call dropped after 10 seconds` |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 
 ### HostApplicationSummary
@@ -5232,9 +5976,9 @@ DaySummary figures added up over the period
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `aud_51` |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" | yes |  |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "coins.adjust" | yes |  |
 | `admin` | [AdminRef](#adminref) \| null | yes |  |
-| `targetType` | "user" \| "admin" \| "verification" \| "payout" \| "package" \| "gift" \| null | yes |  |
+| `targetType` | "user" \| "admin" \| "verification" \| "payout" \| "package" \| "gift" \| "report" \| "call" \| "room" \| null | yes |  |
 | `targetId` | string \| null | yes | e.g. `usr_12` |
 | `details` | object \| null | yes | Depends on the action, e.g. { before, after, reason } |
 | `ip` | string | yes | e.g. `203.0.113.7` |

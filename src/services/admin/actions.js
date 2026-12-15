@@ -19,4 +19,9 @@ export const AUDIT_ACTIONS = Object.freeze([
   'package.update',
   'gift.create',
   'gift.update',
+  'report.review',
+  'report.chat_view',
+  'call.end',
+  'room.end',
+  'coins.adjust',
 ]);

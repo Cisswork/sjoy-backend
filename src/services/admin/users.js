@@ -91,7 +91,7 @@ export async function getUser(idParam) {
       num(db('payment_orders').where({ user_id: id, status: 'paid' }).sum({ v: 'amount_inr' }).first()),
       num(db('calls').where({ caller_id: id }).count({ v: '*' }).first()),
       num(db('calls').where({ callee_id: id }).count({ v: '*' }).first()),
-      num(db('reports').where({ target_type: 'user', target_id: id }).count({ v: '*' }).first()),
+      num(db('reports').where({ subject_user_id: id }).count({ v: '*' }).first()),
       num(db('reports').where({ reporter_id: id }).count({ v: '*' }).first()),
       lastStatusChange(id),
     ]);
@@ -113,7 +113,13 @@ async function paged(q, query, map) {
 export async function userWalletLedger(idParam, query) {
   const id = userIdParam(idParam);
   await mustExist(id);
-  return paged(db('wallet_ledger').where({ user_id: id }).orderBy('id', 'desc'), query, (rows) => rows.map(adminLedger));
+  const q = db('wallet_ledger as l')
+    .leftJoin('coin_adjustments as ca', (j) => j.on('ca.id', '=', 'l.ref_id').andOn('l.ref_type', '=', db.raw('?', ['adjustment'])))
+    .leftJoin('admins as aa', 'aa.id', 'ca.admin_id')
+    .where('l.user_id', id)
+    .select('l.*', 'ca.reason as adj_reason', 'aa.id as adj_admin_id', 'aa.name as adj_admin_name')
+    .orderBy('l.id', 'desc');
+  return paged(q, query, (rows) => rows.map(adminLedger));
 }
 
 // GET /admin/users/:id/earnings-ledger
@@ -149,17 +155,22 @@ export async function userReports(idParam, query) {
   await mustExist(id);
   const side = query.side || 'against';
   if (!['against', 'filed'].includes(side)) throw validation('side must be against or filed');
-  const q = db('reports').orderBy('id', 'desc');
-  if (side === 'against') q.where({ target_type: 'user', target_id: id });
-  else q.where({ reporter_id: id });
+  // "About them": every report whose subject is this user (user, call and room reports).
+  const q = reportRows().orderBy('r.id', 'desc');
+  if (side === 'against') q.where('r.subject_user_id', id);
+  else q.where('r.reporter_id', id);
   return paged(q, query, async (rows) => {
-    const users = await loadUsers(
-      db,
-      rows.flatMap((r) => [r.reporter_id, r.target_type === 'user' ? r.target_id : null]),
-    );
+    const users = await reportUsers(rows);
     return rows.map((r) => adminReport(r, users));
   });
 }
+
+// Reports with the reviewing admin's name, for adminReport().
+export const reportRows = () =>
+  db('reports as r').leftJoin('admins as a', 'a.id', 'r.reviewed_by').select('r.*', 'a.name as reviewer_name', 'a.email as reviewer_email');
+
+export const reportUsers = (rows) =>
+  loadUsers(db, rows.flatMap((r) => [r.reporter_id, r.subject_user_id, r.target_type === 'user' ? r.target_id : null]));
 
 const STATUS_PUSH = Object.freeze({
   active: { title: 'Account active', body: 'Your account is active again.' },

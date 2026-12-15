@@ -13,6 +13,9 @@ const TARGET_PREFIX = Object.freeze({
   payout: PREFIX.payout,
   package: PREFIX.package,
   gift: PREFIX.gift,
+  report: PREFIX.report,
+  call: PREFIX.call,
+  room: PREFIX.room,
 });
 
 export { AUDIT_ACTIONS };
@@ -86,7 +89,7 @@ function parseTarget(value) {
     const id = parseId(prefix, value);
     if (id) return [type, id];
   }
-  throw validation('target must be an id like usr_5, kyc_3, adm_1, pay_2, pkg_1 or gft_1');
+  throw validation('target must be an id like usr_5, kyc_3, adm_1, pay_2, pkg_1, gft_1, rpt_4, call_7 or room_3');
 }
 
 // The latest status change of a user, for the user detail page.

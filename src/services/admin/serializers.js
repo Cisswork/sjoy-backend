@@ -33,7 +33,7 @@ export function adminUserDetail(u) {
   };
 }
 
-const userRef = (id, users) => ({ id: toId(PREFIX.user, id), displayName: users.get(id)?.display_name ?? '' });
+export const userRef = (id, users) => ({ id: toId(PREFIX.user, id), displayName: users.get(id)?.display_name ?? '' });
 
 const seconds = (from, to) => (from ? Math.max(0, Math.round(((to ? new Date(to) : new Date()) - new Date(from)) / 1000)) : 0);
 
@@ -61,12 +61,48 @@ export function adminCall(c, userId, users) {
   };
 }
 
+// A call with both sides, for the live list and report evidence.
+export function adminCallSummary(c, users) {
+  return {
+    id: toId(PREFIX.call, c.id),
+    type: c.type,
+    source: c.source,
+    status: c.status,
+    endReason: c.end_reason,
+    caller: userRef(c.caller_id, users),
+    callee: userRef(c.callee_id, users),
+    ratePerMinute: c.rate_per_minute,
+    minutesCharged: c.minutes_charged,
+    coinsCharged: c.coins_charged,
+    hostEarned: c.host_earned,
+    durationSeconds: seconds(c.started_at, c.ended_at),
+    createdAt: iso(c.created_at),
+    startedAt: iso(c.started_at),
+    endedAt: iso(c.ended_at),
+  };
+}
+
+export function adminRoom(r, users, listenerCount) {
+  return {
+    id: toId(PREFIX.room, r.id),
+    name: r.name,
+    status: r.status,
+    isPaid: !!r.is_paid,
+    host: userRef(r.host_id, users),
+    listenerCount,
+    durationSeconds: seconds(r.created_at, r.ended_at),
+    createdAt: iso(r.created_at),
+    endedAt: iso(r.ended_at),
+  };
+}
+
 const REF_PREFIX = Object.freeze({
   order: PREFIX.order,
   call: PREFIX.call,
   payout: PREFIX.payout,
   room_join: null,
   gift_send: null,
+  adjustment: null,
 });
 const refId = (type, id) => (REF_PREFIX[type] ? toId(REF_PREFIX[type], id) : String(id));
 
@@ -81,6 +117,11 @@ export function adminLedger(l) {
     status: l.status ?? 'success',
     refType: l.ref_type,
     refId: refId(l.ref_type, l.ref_id),
+    // Coins added or removed by an admin: why, and who (only in the wallet ledger).
+    adjustment:
+      l.ref_type === 'adjustment' && l.adj_reason !== undefined
+        ? { reason: l.adj_reason, admin: l.adj_admin_id ? { id: toId(PREFIX.admin, l.adj_admin_id), name: l.adj_admin_name } : null }
+        : null,
     createdAt: iso(l.created_at),
   };
 }
@@ -112,11 +153,16 @@ export function adminReport(r, users) {
     targetType: r.target_type,
     targetId: toId(TARGET_PREFIX[r.target_type], r.target_id),
     target: r.target_type === 'user' ? userRef(r.target_id, users) : null,
+    subject: r.subject_user_id ? userRef(r.subject_user_id, users) : null,
     contextType: r.context_type,
     contextId: toId(CONTEXT_PREFIX[r.context_type], r.context_id),
     reason: r.reason,
     details: r.details,
     status: r.status,
+    outcome: r.outcome ?? null,
+    adminNote: r.admin_note ?? null,
+    reviewedBy: r.reviewed_by ? { id: toId(PREFIX.admin, r.reviewed_by), name: r.reviewer_name ?? null, email: r.reviewer_email ?? null } : null,
+    reviewedAt: iso(r.reviewed_at),
     createdAt: iso(r.created_at),
   };
 }
