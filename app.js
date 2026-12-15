@@ -28,6 +28,7 @@ server.listen(env.port, () => {
   console.log(`API ready on http://localhost:${env.port}/v1 (${env.nodeEnv})`);
   if (env.otpDevCode) console.log(`[dev] OTP code for every number: ${env.otpDevCode}`);
   if (env.devRoutesKey) console.log('[dev] /v1/dev routes enabled (header x-dev-key)');
+  if (!env.agora) console.warn('AGORA_APP_ID / AGORA_APP_CERTIFICATE not set: call and room tokens are empty (provider "pending")');
   const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.publicBaseUrl);
   if ((env.otpDevCode || env.devRoutesKey) && !local) {
     const risks = [

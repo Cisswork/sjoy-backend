@@ -27,6 +27,7 @@ import { isBlockedEitherWay } from './blocks.js';
 import { peer, iso, loadUsers } from './serializers.js';
 import { emitToUser } from './realtime.js';
 import { pushToUser } from './push.js';
+import { rtcCredentials } from './rtc.js';
 
 const OPEN = ['ringing', 'active'];
 
@@ -73,15 +74,9 @@ export async function callView(callId, viewerId) {
   return (await callViews([c], viewerId))[0];
 }
 
-// Placeholder until the client picks Agora / ZEGOCLOUD / LiveKit. Route and shape stay the same.
+// Agora connection details for one person in a call. Both sides talk, so both are publishers.
 export function rtcFor(callId, userId, now = new Date()) {
-  return {
-    provider: 'pending',
-    channel: toId('call', callId),
-    token: '',
-    uid: toId('usr', userId),
-    expiresAt: new Date(now.getTime() + 3600_000).toISOString(),
-  };
+  return rtcCredentials(toId('call', callId), toId('usr', userId), 'publisher', now);
 }
 
 async function emitCall(callId, event, to) {

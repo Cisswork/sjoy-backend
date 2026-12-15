@@ -40,7 +40,9 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `room.ended` | `{ roomId }` | Room members |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
 
-**Not ready yet:** RTC provider (`provider: "pending"`, empty token), SMS provider, payment provider, push (logged only until Firebase is set).
+**Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; the `Rtc` schema says how to join and renew the token.
+
+**Not ready yet:** SMS provider, payment provider, push (logged only until Firebase is set).
 
 ## Endpoints
 
@@ -1346,7 +1348,7 @@ Both sides get `call.ended`.
 
 ### POST /v1/calls/{id}/rtc — Voice/video connection details
 
-Only for an active call.
+Agora details for you in this call (see the Rtc schema). Only for an active call. Ask again to renew the token before it expires.
 
 **Auth:** Bearer token, active account.
 
@@ -1360,9 +1362,10 @@ Only for an active call.
 
 ```json
 {
-  "provider": "pending",
+  "provider": "agora",
+  "appId": "0123456789abcdef0123456789abcdef",
   "channel": "call_7",
-  "token": "",
+  "token": "007eJxTYJgVsS...",
   "uid": "usr_12",
   "expiresAt": "2026-12-11T07:30:00.000Z"
 }
@@ -1532,9 +1535,10 @@ Creates an active video call and charges minute 1. The host gets `match.accepted
   "endedAt": null,
   "createdAt": "2026-12-11T06:30:00.000Z",
   "rtc": {
-    "provider": "pending",
+    "provider": "agora",
+    "appId": "0123456789abcdef0123456789abcdef",
     "channel": "call_8",
-    "token": "",
+    "token": "007eJxTYJgVsS...",
     "uid": "usr_12",
     "expiresAt": "2026-12-11T07:30:00.000Z"
   }
@@ -1818,7 +1822,7 @@ Paid rooms charge entryFee on every join (no refund when the room ends). A liste
 
 ### POST /v1/rooms/{id}/rtc — Room audio connection details
 
-Host gets publisher, listeners (inside the room) subscriber.
+Agora details for this room (see RoomRtc). Host gets publisher, listeners (inside the room) subscriber. Ask again to renew the token before it expires.
 
 **Auth:** Bearer token, active account.
 
@@ -1832,9 +1836,10 @@ Host gets publisher, listeners (inside the room) subscriber.
 
 ```json
 {
-  "provider": "pending",
+  "provider": "agora",
+  "appId": "0123456789abcdef0123456789abcdef",
   "channel": "room_3",
-  "token": "",
+  "token": "007eJxTYJgVsS...",
   "uid": "usr_12",
   "role": "subscriber",
   "expiresAt": "2026-12-11T07:30:00.000Z"
@@ -2702,15 +2707,16 @@ Another user as others see them (no phone, no balance).
 
 ### Rtc
 
-Voice/video connection details.
+Voice/video connection details (Agora). Join with `joinChannelWithUserAccount(token, channelId: channel, userAccount: uid)`. `uid` is a string user account, so every app in a channel joins with a user account, never an int uid. Before the token runs out (Agora `onTokenPrivilegeWillExpire`), call the same `/rtc` route again and pass the new token to `renewToken`.
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `provider` | string | yes | RTC provider not chosen yet: "pending" with an empty token; e.g. `pending` |
-| `channel` | string | yes | e.g. `call_7` |
-| `token` | string | yes |  |
-| `uid` | string | yes | e.g. `usr_12` |
-| `expiresAt` | string | yes | e.g. `2026-12-11T07:30:00.000Z` |
+| `provider` | "agora" \| "pending" | yes | "agora" normally. "pending" (empty token, appId null) only on a server without Agora keys: then no audio/video. |
+| `appId` | string \| null | yes | Agora App ID for RtcEngineContext(appId); not a secret; e.g. `0123456789abcdef0123456789abcdef` |
+| `channel` | string | yes | Agora channel name; e.g. `call_7` |
+| `token` | string | yes | Works only for this channel and this uid, until expiresAt; e.g. `007eJxTYJgVsS...` |
+| `uid` | string | yes | Your Agora *user account* (a string): join with joinChannelWithUserAccount; e.g. `usr_12` |
+| `expiresAt` | string | yes | 1 hour after the request; e.g. `2026-12-11T07:30:00.000Z` |
 
 ### CallWithRtc
 
@@ -2734,13 +2740,16 @@ Voice/video connection details.
 
 ### RoomRtc
 
+Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel profile. Agora only blocks a listener from talking if co-host authentication is turned on for the project, so the app must keep the listener mic off.
+
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `provider` | string | yes | e.g. `pending` |
+| `provider` | "agora" \| "pending" | yes |  |
+| `appId` | string \| null | yes | e.g. `0123456789abcdef0123456789abcdef` |
 | `channel` | string | yes | e.g. `room_3` |
-| `token` | string | yes |  |
+| `token` | string | yes | e.g. `007eJxTYJgVsS...` |
 | `uid` | string | yes | e.g. `usr_12` |
-| `role` | "publisher" \| "subscriber" | yes | publisher = the host (speaks), subscriber = listener |
+| `role` | "publisher" \| "subscriber" | yes | publisher = the host: join as broadcaster. subscriber = listener: join as audience, mic off. |
 | `expiresAt` | string | yes | e.g. `2026-12-11T07:30:00.000Z` |
 
 ### MatchOffered

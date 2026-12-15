@@ -47,6 +47,17 @@ if (devRoutesEnabled && (!devRoutesKey || devRoutesKey.startsWith('change-me')))
   throw new Error('ENABLE_DEV_ROUTES=true needs DEV_ROUTES_KEY set to a random value');
 }
 
+// Agora (voice/video). Both or neither: without them calls still work, but the token is empty
+// (provider "pending"), so the apps cannot connect audio/video.
+const agoraAppId = str('AGORA_APP_ID').trim();
+const agoraAppCertificate = str('AGORA_APP_CERTIFICATE').trim();
+if (Boolean(agoraAppId) !== Boolean(agoraAppCertificate)) {
+  throw new Error('Set both AGORA_APP_ID and AGORA_APP_CERTIFICATE, or neither');
+}
+for (const [name, v] of [['AGORA_APP_ID', agoraAppId], ['AGORA_APP_CERTIFICATE', agoraAppCertificate]]) {
+  if (v && !/^[0-9a-f]{32}$/i.test(v)) throw new Error(`${name} must be the 32-character value from the Agora console`);
+}
+
 export const env = Object.freeze({
   nodeEnv,
   isProd,
@@ -81,6 +92,7 @@ export const env = Object.freeze({
   disconnectGraceSeconds: int('DISCONNECT_GRACE_SECONDS', 60),
   reportingUtcOffsetMinutes: int('REPORTING_UTC_OFFSET_MINUTES', 330),
   firebaseServiceAccountPath: str('FIREBASE_SERVICE_ACCOUNT_PATH') || null,
+  agora: agoraAppId ? Object.freeze({ appId: agoraAppId, appCertificate: agoraAppCertificate }) : null,
   rootDir,
   uploadsDir: path.join(rootDir, 'uploads'),
   privateDir: path.join(rootDir, 'storage', 'private'),

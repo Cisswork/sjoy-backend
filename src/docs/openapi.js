@@ -44,6 +44,9 @@ const intOrNull = (example, extra = {}) => ({ type: ['integer', 'null'], example
 const bool = (example, extra = {}) => ({ type: 'boolean', example, ...extra });
 const oneOfStr = (values, example = values[0], extra = {}) => ({ type: 'string', enum: values, example, ...extra });
 const id = (prefix, n = 1, extra = {}) => ({ type: 'string', example: `${prefix}_${n}`, ...extra });
+// Placeholder values for examples (not the real App ID).
+const AGORA_APP_ID_EXAMPLE = '0123456789abcdef0123456789abcdef';
+const TOKEN_EXAMPLE = '007eJxTYJgVsS...';
 const time = (example = '2026-12-11T06:30:00.000Z', extra = {}) => ({ type: 'string', format: 'date-time', example, ...extra });
 const timeOrNull = (example = null, extra = {}) => ({ type: ['string', 'null'], format: 'date-time', example, ...extra });
 const arr = (items, extra = {}) => ({ type: 'array', items, ...extra });
@@ -183,23 +186,41 @@ const schemas = {
   ),
   Rtc: obj(
     {
-      provider: str('pending', { description: 'RTC provider not chosen yet: "pending" with an empty token' }),
-      channel: str('call_7'),
-      token: str(''),
-      uid: id('usr', 12),
-      expiresAt: time('2026-12-11T07:30:00.000Z'),
+      provider: oneOfStr(['agora', 'pending'], 'agora', {
+        description: '"agora" normally. "pending" (empty token, appId null) only on a server without Agora keys: then no audio/video.',
+      }),
+      appId: strOrNull(AGORA_APP_ID_EXAMPLE, { description: 'Agora App ID for RtcEngineContext(appId); not a secret' }),
+      channel: str('call_7', { description: 'Agora channel name' }),
+      token: str(TOKEN_EXAMPLE, { description: 'Works only for this channel and this uid, until expiresAt' }),
+      uid: id('usr', 12, { description: 'Your Agora *user account* (a string): join with joinChannelWithUserAccount' }),
+      expiresAt: time('2026-12-11T07:30:00.000Z', { description: '1 hour after the request' }),
     },
-    { description: 'Voice/video connection details.' },
+    {
+      description:
+        'Voice/video connection details (Agora). Join with `joinChannelWithUserAccount(token, channelId: channel, userAccount: uid)`. ' +
+        '`uid` is a string user account, so every app in a channel joins with a user account, never an int uid. ' +
+        'Before the token runs out (Agora `onTokenPrivilegeWillExpire`), call the same `/rtc` route again and pass the new token to `renewToken`.',
+    },
   ),
   CallWithRtc: { allOf: [S('Call'), obj({ rtc: S('Rtc') })] },
-  RoomRtc: obj({
-    provider: str('pending'),
-    channel: str('room_3'),
-    token: str(''),
-    uid: id('usr', 12),
-    role: oneOfStr(['publisher', 'subscriber'], 'subscriber', { description: 'publisher = the host (speaks), subscriber = listener' }),
-    expiresAt: time('2026-12-11T07:30:00.000Z'),
-  }),
+  RoomRtc: obj(
+    {
+      provider: oneOfStr(['agora', 'pending'], 'agora'),
+      appId: strOrNull(AGORA_APP_ID_EXAMPLE),
+      channel: str('room_3'),
+      token: str(TOKEN_EXAMPLE),
+      uid: id('usr', 12),
+      role: oneOfStr(['publisher', 'subscriber'], 'subscriber', {
+        description: 'publisher = the host: join as broadcaster. subscriber = listener: join as audience, mic off.',
+      }),
+      expiresAt: time('2026-12-11T07:30:00.000Z'),
+    },
+    {
+      description:
+        'Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel profile. ' +
+        'Agora only blocks a listener from talking if co-host authentication is turned on for the project, so the app must keep the listener mic off.',
+    },
+  ),
 
   MatchOffered: obj({
     status: { type: 'string', const: 'offered', example: 'offered' },
@@ -363,7 +384,7 @@ const callEx = {
   matched: {
     ...callBase, ...started, id: 'call_8', type: 'video', status: 'active', ratePerMinute: 6, coinsCharged: 6,
     createdAt: '2026-12-11T06:30:00.000Z',
-    rtc: { provider: 'pending', channel: 'call_8', token: '', uid: 'usr_12', expiresAt: '2026-12-11T07:30:00.000Z' },
+    rtc: { provider: 'agora', appId: AGORA_APP_ID_EXAMPLE, channel: 'call_8', token: TOKEN_EXAMPLE, uid: 'usr_12', expiresAt: '2026-12-11T07:30:00.000Z' },
   },
 };
 
@@ -689,7 +710,7 @@ const paths = {
     post: op({ tag: T.calls, summary: 'Hang up (either side, active call)', description: 'Both sides get `call.ended`.', path: [pathId('call', 'Call')], response: S('Call'), example: callEx.ended, errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
   },
   '/calls/{id}/rtc': {
-    post: op({ tag: T.calls, summary: 'Voice/video connection details', description: 'Only for an active call.', path: [pathId('call', 'Call')], response: S('Rtc'), errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
+    post: op({ tag: T.calls, summary: 'Voice/video connection details', description: 'Agora details for you in this call (see the Rtc schema). Only for an active call. Ask again to renew the token before it expires.', path: [pathId('call', 'Call')], response: S('Rtc'), errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
   },
   '/calls/{id}/accept': {
     post: op({
@@ -784,7 +805,7 @@ const paths = {
     post: op({ tag: T.rooms, summary: 'Leave the room', path: [pathId('room', 'Room')], response: S('Ok'), errors: ['NOT_FOUND'] }),
   },
   '/rooms/{id}/rtc': {
-    post: op({ tag: T.rooms, summary: 'Room audio connection details', description: 'Host gets publisher, listeners (inside the room) subscriber.', path: [pathId('room', 'Room')], response: S('RoomRtc'), errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN'] }),
+    post: op({ tag: T.rooms, summary: 'Room audio connection details', description: 'Agora details for this room (see RoomRtc). Host gets publisher, listeners (inside the room) subscriber. Ask again to renew the token before it expires.', path: [pathId('room', 'Room')], response: S('RoomRtc'), errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN'] }),
   },
   '/rooms/{id}/gifts': {
     post: op({
@@ -1005,7 +1026,9 @@ is written to the audit log.
 `.trim();
 
 const notReady =
-  '**Not ready yet:** RTC provider (`provider: "pending"`, empty token), SMS provider, payment provider, push (logged only until Firebase is set).';
+  '**Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; ' +
+  'the `Rtc` schema says how to join and renew the token.\n\n' +
+  '**Not ready yet:** SMS provider, payment provider, push (logged only until Firebase is set).';
 
 export const APP_OVERVIEW = [appIntro, notReady].join('\n\n');
 const overview = [appIntro, adminNote, notReady].join('\n\n');

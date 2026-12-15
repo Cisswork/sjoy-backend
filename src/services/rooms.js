@@ -13,6 +13,7 @@ import { recomputeAvailability } from './availability.js';
 import { hasOpenCall } from './calls.js';
 import { peer, loadUsers } from './serializers.js';
 import { emitToVoiceRoom, joinVoiceRoom, leaveVoiceRoom, closeVoiceRoom } from './realtime.js';
+import { rtcCredentials } from './rtc.js';
 
 function serializeRoom(room, host, listenerCount, settings) {
   const fee = roomFee(room, settings);
@@ -267,7 +268,7 @@ export async function leaveRoom(user, idParam) {
   return { ok: true };
 }
 
-// Placeholder token until the RTC provider is chosen. Host publishes, listeners only subscribe.
+// Agora connection details for a voice room. Host publishes, listeners only subscribe.
 export async function roomRtc(user, idParam) {
   const roomId = roomIdFrom(idParam);
   const room = await db('rooms').where({ id: roomId }).first();
@@ -275,14 +276,9 @@ export async function roomRtc(user, idParam) {
   if (room.status !== 'live') throw roomEnded();
   const isHost = room.host_id === user.id;
   if (!isHost && !(await currentParticipation(db, roomId, user.id))) throw forbidden('Join the room first');
-  return {
-    provider: 'pending',
-    channel: toId('room', roomId),
-    token: '',
-    uid: toId('usr', user.id),
-    role: isHost ? 'publisher' : 'subscriber',
-    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-  };
+  const role = isHost ? 'publisher' : 'subscriber';
+  const { expiresAt, ...rest } = rtcCredentials(toId('room', roomId), toId('usr', user.id), role);
+  return { ...rest, role, expiresAt };
 }
 
 // ---------- Gifts ----------

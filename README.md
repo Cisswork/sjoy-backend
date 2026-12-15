@@ -105,6 +105,22 @@ and puts it back.
 - Run **one** API process. Presence (disconnect timers, the sweep) and Socket.IO rooms are in memory;
   PM2 cluster mode or several instances need a Socket.IO Redis adapter first.
 - Back up `storage/private` (KYC documents, voice notes) together with the database.
+- `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE` set (see below), or calls have no audio/video.
+
+## Voice and video (Agora)
+
+`src/services/rtc.js` makes Agora tokens (package `agora-token`) from `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE`
+(Agora console > project > App ID and Primary Certificate; the project must use "App ID + Token").
+The certificate is a secret: it stays in the server `.env`, never in the apps or in git. Without both keys the
+server still runs, but `rtc` objects come back with `provider: "pending"` and an empty token (it prints a warning at start).
+
+- Channel = the call or room id (`call_7`, `room_3`). The user joins with their account id as an Agora **user account**
+  (`usr_12`): `joinChannelWithUserAccount`, never an int uid.
+- Calls: both sides get a publisher token (`POST /v1/calls/:id/rtc`, only while the call is active; also `rtc` in a match result).
+- Rooms: host = publisher, listeners = subscriber (`POST /v1/rooms/:id/rtc`). Agora enforces subscriber only after Agora support
+  turns on co-host authentication for the project; until then the app keeps a listener's mic off.
+- A token lasts 1 hour (`expiresAt`). On Agora's `onTokenPrivilegeWillExpire` the app asks the same `/rtc` route again and calls `renewToken`.
+- Billing and ending calls stay on our server; Agora only carries the audio/video.
 
 ## Dev-only routes (testing stand-ins for the payment webhook and the admin panel)
 
@@ -124,7 +140,8 @@ Every request needs header `x-dev-key: <DEV_ROUTES_KEY from .env>`.
 
 ## Additions to the contract
 
-- `POST /v1/rooms/:id/rtc` — RTC token for a voice room (`role`: `publisher` for host, `subscriber` for listener). The contract has one only for calls.
+- `POST /v1/rooms/:id/rtc` — Agora token for a voice room (`role`: `publisher` for host, `subscriber` for listener). The contract has one only for calls.
+- `rtc` objects also carry `appId` (the Agora App ID, for `RtcEngineContext`).
 - Voice notes are private. `voiceUrl` is a signed link (`/v1/media/voice/...?exp=&sig=`) valid for 24 hours; no auth header needed,
   Range requests work. After it expires the link returns 403 `LINK_EXPIRED`: reload the messages (lists and `chat.message` events
   always carry a fresh link). Avatars stay public under `/uploads`.
@@ -166,7 +183,6 @@ never connected) and starts the same timer, so the app must keep its socket conn
 - **SMS provider** (`src/services/sms.js`): production throws `SMS_NOT_CONFIGURED` until MSG91/Twilio + DLT templates are set.
 - **Payment provider**: orders stay `provider: "pending"`; add the webhook that calls `markOrderPaid()` in `src/services/payments.js`.
   Note: iOS/Play store rules may require in-app purchase for coins and VIP.
-- **RTC provider**: `rtc` objects return `provider: "pending"` and an empty token.
 - **Push**: set `FIREBASE_SERVICE_ACCOUNT_PATH`; without it pushes are only logged.
 - **Admin panel, phase 3**: reports review, live calls and rooms, manual coin corrections.
 - **Payout rules**: no minimum payout and no coin-to-rupee rate are set yet; the admin enters the rupees sent.

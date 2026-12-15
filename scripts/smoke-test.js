@@ -50,6 +50,13 @@ async function api(method, p, { token, body, form, dev } = {}) {
   return { status: res.status, body: json };
 }
 const code = (r) => r.body?.error?.code;
+// With AGORA_* set: a real Agora token (AccessToken2 starts with 007). Without: provider pending, empty token.
+const rtcOk = (r, channel, uid) =>
+  r.channel === channel &&
+  r.uid === uid &&
+  !Number.isNaN(Date.parse(r.expiresAt)) &&
+  (r.provider === 'agora' ? r.token.startsWith('007') && /^[0-9a-f]{32}$/i.test(r.appId) : r.provider === 'pending' && r.token === '' && r.appId === null);
+const shortRtc = (r) => ({ ...r, token: r?.token ? `${r.token.slice(0, 10)}...` : r?.token });
 const randPhone = () => `9${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`;
 
 async function login(phone = randPhone()) {
@@ -231,7 +238,9 @@ async function main() {
   check('accept -> active, minute 1 charged', acc.body.status === 'active' && acc.body.coinsCharged === rate, acc.body);
   check('caller got call.accepted', !!(await sA.waitFor('call.accepted', (p) => p.id === call.body.id)));
   const rtc = await api('POST', `/calls/${call.body.id}/rtc`, { token: A.token });
-  check('rtc token shape', rtc.body.provider === 'pending' && rtc.body.channel === call.body.id, rtc.body);
+  check(`rtc details (${rtc.body.provider})`, rtcOk(rtc.body, call.body.id, A.id), shortRtc(rtc.body));
+  const hRtc = await api('POST', `/calls/${call.body.id}/rtc`, { token: H.token });
+  check('host rtc: same channel, own uid, own token', rtcOk(hRtc.body, call.body.id, H.id) && (hRtc.body.provider === 'pending' || hRtc.body.token !== rtc.body.token), shortRtc(hRtc.body));
   const twoMin = await waitUntil(async () => {
     const c = await api('GET', `/calls/${call.body.id}`, { token: A.token });
     return c.body.coinsCharged >= rate * 2 ? c.body : null;
@@ -359,7 +368,7 @@ async function main() {
   check('room got room.gift', !!(await sH.waitFor('room.gift', (p) => p.roomId === room.body.id)));
   check('non-listener gift -> 403', code(await api('POST', `/rooms/${room.body.id}/gifts`, { token: C.token, body: { giftId: g.id } })) === 'FORBIDDEN');
   const hostRtc = await api('POST', `/rooms/${room.body.id}/rtc`, { token: H.token });
-  check('room rtc host = publisher', hostRtc.body.role === 'publisher', hostRtc.body);
+  check('room rtc host = publisher', hostRtc.body.role === 'publisher' && rtcOk(hostRtc.body, room.body.id, H.id), shortRtc(hostRtc.body));
   check('only host removes', code(await api('POST', `/rooms/${room.body.id}/listeners/${A.id}/remove`, { token: C.token })) === 'HOST_NOT_APPROVED');
   const rm = await api('POST', `/rooms/${room.body.id}/listeners/${A.id}/remove`, { token: H.token });
   check('host removes listener', rm.body.ok === true && rm.body.listenerCount === 0, rm.body);
