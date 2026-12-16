@@ -109,9 +109,12 @@ export async function verifyOtp(body) {
   if (!burned) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
 
   let user = await db('users').where({ dial_code: dialCode, phone }).first();
+  // true only when this login created the account (sign-up).
+  let isNewUser = false;
   if (!user) {
     try {
       await db('users').insert({ country_iso: countryIso, dial_code: dialCode, phone, created_at: now, updated_at: now });
+      isNewUser = true;
     } catch (err) {
       if (err.code !== 'ER_DUP_ENTRY') throw err;
     }
@@ -119,7 +122,7 @@ export async function verifyOtp(body) {
   }
 
   const { sessionId, refreshToken } = await createSession(user.id);
-  return { accessToken: signAccessToken(user.id, sessionId), refreshToken, account: account(user) };
+  return { accessToken: signAccessToken(user.id, sessionId), refreshToken, isNewUser, account: account(user) };
 }
 
 export async function refresh(body) {

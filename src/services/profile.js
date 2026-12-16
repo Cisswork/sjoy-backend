@@ -5,6 +5,7 @@ import { z, parse } from '../lib/validate.js';
 import { parseId } from '../lib/ids.js';
 import { sniffType, storeFile } from '../lib/files.js';
 import { account } from './serializers.js';
+import { GENDERS } from './genders.js';
 
 async function freshAccount(userId) {
   return account(await db('users').where({ id: userId }).first());
@@ -18,13 +19,16 @@ const profileSchema = z.object({
     .max(32, 'Display name can be at most 32 characters')
     .optional(),
   bio: z.string().max(160, 'Bio can be at most 160 characters').optional(),
+  // null clears it.
+  gender: z.enum(GENDERS, `gender must be ${GENDERS.join(', ')} or null`).nullable().optional(),
 });
 
 export async function updateProfile(user, body) {
-  const { displayName, bio } = parse(profileSchema, body);
+  const { displayName, bio, gender } = parse(profileSchema, body);
   const patch = {};
   if (displayName !== undefined) patch.display_name = displayName;
   if (bio !== undefined) patch.bio = bio.trim();
+  if (gender !== undefined) patch.gender = gender;
   if (Object.keys(patch).length) {
     await db('users').where({ id: user.id }).update({ ...patch, updated_at: new Date() });
   }
@@ -43,7 +47,13 @@ export async function setAvatar(user, file) {
 export async function confirmAge(user, body) {
   const { confirmed } = parse(z.object({ confirmed: z.literal(true, 'confirmed must be true') }), body);
   if (confirmed !== true) throw validation('confirmed must be true');
-  await db('users').where({ id: user.id }).update({ age_confirmed: true, updated_at: new Date() });
+  // Asking again keeps the first time.
+  if (!user.age_confirmed || !user.age_confirmed_at) {
+    const now = new Date();
+    await db('users')
+      .where({ id: user.id })
+      .update({ age_confirmed: true, age_confirmed_at: user.age_confirmed_at ?? now, updated_at: now });
+  }
   return freshAccount(user.id);
 }
 

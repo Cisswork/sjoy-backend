@@ -147,9 +147,10 @@ async function main() {
   const U = await appLogin('Smoke Caller');
   const apply = await api('POST', '/host/verification', {
     token: H.token,
-    form: fileForm({ age: 24, fullName: 'Smoke Host Real' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }),
+    form: fileForm({ age: 24, fullName: 'Smoke Host Real', gender: 'female' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }),
   });
   check('host applied', apply.body.status === 'pending', apply.body);
+  await api('PATCH', '/me', { token: H.token, body: { gender: 'female' } });
 
   section('Permissions');
   const SUP = adminApi(await adminLogin(supportA));
@@ -174,6 +175,7 @@ async function main() {
   check('bad verification filter -> 400', code(await SA.get('/hosts?verification=maybe')) === 'VALIDATION');
   const hd = await SA.get(`/hosts/${H.id}`);
   check('host detail with documents', hd.body.application?.documents?.length === 2 && hd.body.application.documents[1].fileType === 'pdf', hd.body);
+  check('host detail: gender on application and profile, age confirmed time', hd.body.application?.gender === 'female' && hd.body.user?.gender === 'female' && !!Date.parse(hd.body.user?.ageConfirmedAt), [hd.body.application?.gender, hd.body.user?.gender, hd.body.user?.ageConfirmedAt]);
   check('host detail stats', hd.body.stats && hd.body.stats.totalEarned === 0, hd.body.stats);
   const doc = await api('GET', `/admin/hosts/${H.id}/kyc/${kycId}/identity`, { token: SA.token, raw: true });
   check('identity document served', doc.status === 200 && doc.headers.get('content-type') === 'image/png' && doc.buf.equals(PNG), doc.status);
@@ -185,8 +187,11 @@ async function main() {
   check('never-applied user -> 404', (await SA.get(`/hosts/${U.id}`)).status === 404);
 
   check('reject without reason -> 400', code(await MOD.post(`/hosts/${H.id}/reject`, {})) === 'VALIDATION');
+  const sH = connect(H.token);
+  await sH.ready;
   const rej = await MOD.post(`/hosts/${H.id}/reject`, { reason: 'ID photo is blurry' });
   check('moderator rejects', rej.status === 200 && rej.body.application.status === 'rejected' && rej.body.application.rejectReason === 'ID photo is blurry', rej.body);
+  check('app got host.verification rejected', !!(await sH.waitFor('host.verification', (p) => p.status === 'rejected' && p.rejectReason === 'ID photo is blurry')));
   const appSide = await api('GET', '/host/verification', { token: H.token });
   check('app sees the reason', appSide.body.status === 'rejected' && appSide.body.rejectReason === 'ID photo is blurry', appSide.body);
   check('reject again -> 409', code(await MOD.post(`/hosts/${H.id}/reject`, { reason: 'again' })) === 'INVALID_STATE');
@@ -196,6 +201,8 @@ async function main() {
   });
   const appr = await SA.post(`/hosts/${H.id}/approve`);
   check('approve', appr.status === 200 && appr.body.application.status === 'approved' && appr.body.history.length === 1, appr.body);
+  check('app got host.verification approved', !!(await sH.waitFor('host.verification', (p) => p.status === 'approved')));
+  sH.socket.close();
   check('approve again -> 409', code(await SA.post(`/hosts/${H.id}/approve`)) === 'INVALID_STATE');
   check('approved list has host', (await SA.get('/hosts?verification=approved&limit=100')).body.items?.some((h) => h.id === H.id));
 

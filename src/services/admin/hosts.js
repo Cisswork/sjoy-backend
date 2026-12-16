@@ -29,6 +29,7 @@ function serializeApplication(v, { withDocuments }) {
     status: v.status,
     fullName: v.full_name,
     age: v.age,
+    gender: v.gender ?? null,
     rejectReason: v.reject_reason,
     submittedAt: iso(v.submitted_at),
     reviewedAt: iso(v.reviewed_at),

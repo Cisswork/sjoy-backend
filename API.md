@@ -39,6 +39,7 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `room.ended` | `{ roomId, reason? }` | Room members; reason is "admin" when SJoy ended the room |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
 | `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
+| `host.verification` | `{ status, rejectReason? }` | You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me |
 
 **Admin panel API** (`/admin/*`): separate login with email and password (`POST /admin/auth/login`), and its own token
 (`sjadm_...`), which lasts 12 hours, or until 2 hours without a request. Each endpoint lists the admin roles that may call it;
@@ -73,7 +74,7 @@ is written to the audit log.
 | Method | Path | What |
 | --- | --- | --- |
 | GET | [`/v1/me`](#get-v1me--my-account) | My account |
-| PATCH | [`/v1/me`](#patch-v1me--update-display-name--bio) | Update display name / bio |
+| PATCH | [`/v1/me`](#patch-v1me--update-display-name--bio--gender) | Update display name / bio / gender |
 | POST | [`/v1/me/avatar`](#post-v1meavatar--upload-profile-photo) | Upload profile photo |
 | POST | [`/v1/me/age-confirmation`](#post-v1meage-confirmation--confirm-18) | Confirm 18+ |
 | PUT | [`/v1/me/device`](#put-v1medevice--save-push-fcm-token) | Save push (FCM) token |
@@ -310,6 +311,8 @@ is written to the audit log.
 | `NOT_FOUND` | 404 | The item does not exist (or is hidden because of a block) |
 | `ALREADY_IN_CALL` | 409 | You already have an open call (or a live room) |
 | `HOST_UNAVAILABLE` | 409 | Host is offline, busy or suspended |
+| `ALREADY_PENDING` | 409 | Host application: one is already under review |
+| `ALREADY_APPROVED` | 409 | Host application: you are already an approved host |
 | `INVALID_STATE` | 409 | Not possible in the current state (message says why) |
 | `ROOM_ENDED` | 409 | The room has ended |
 | `OFFER_EXPIRED` | 409 | Match offer expired, was used, or the host left |
@@ -440,6 +443,7 @@ Creates the account on first login. After 5 wrong codes, request a new code.
 {
   "accessToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
   "refreshToken": "kq3V0y2s7...",
+  "isNewUser": true,
   "account": {
     "id": "usr_12",
     "countryIso": "IN",
@@ -448,13 +452,17 @@ Creates the account on first login. After 5 wrong codes, request a new code.
     "displayName": "Asha",
     "bio": "Hello there",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+    "gender": "female",
     "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "status": "active",
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
     "availability": "offline",
-    "coinBalance": 250
+    "coinBalance": 250,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "updatedAt": "2026-12-11T06:35:00.000Z"
   }
 }
 ```
@@ -527,21 +535,25 @@ Use status to show a suspended/blocked screen.
   "displayName": "Asha",
   "bio": "Hello there",
   "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "gender": "female",
   "ageConfirmed": true,
+  "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
   "status": "active",
   "isVip": false,
   "vipExpiresAt": null,
   "hostVerification": "none",
   "availability": "offline",
-  "coinBalance": 250
+  "coinBalance": 250,
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "updatedAt": "2026-12-11T06:35:00.000Z"
 }
 ```
 
 **Errors:** `UNAUTHORIZED` (401)
 
-### PATCH /v1/me — Update display name / bio
+### PATCH /v1/me — Update display name / bio / gender
 
-Send only the fields to change. A display name is needed before calls, match, rooms and gifts.
+Send only the fields to change. A display name is needed before calls, match, rooms, gifts and the host application.
 
 **Auth:** Bearer token, active account.
 
@@ -551,11 +563,13 @@ Send only the fields to change. A display name is needed before calls, match, ro
 | --- | --- | --- | --- |
 | `displayName` | string | no | Trimmed; cannot be blank; 1-32 characters; e.g. `Asha` |
 | `bio` | string | no | 0-160 characters; e.g. `Hello there` |
+| `gender` | "female" \| "male" \| "other" \| null | no | Optional; send null to clear it |
 
 ```json
 {
   "displayName": "Asha",
-  "bio": "Hello there"
+  "bio": "Hello there",
+  "gender": "female"
 }
 ```
 
@@ -570,13 +584,17 @@ Send only the fields to change. A display name is needed before calls, match, ro
   "displayName": "Asha",
   "bio": "Hello there",
   "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "gender": "female",
   "ageConfirmed": true,
+  "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
   "status": "active",
   "isVip": false,
   "vipExpiresAt": null,
   "hostVerification": "none",
   "availability": "offline",
-  "coinBalance": 250
+  "coinBalance": 250,
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "updatedAt": "2026-12-11T06:35:00.000Z"
 }
 ```
 
@@ -605,13 +623,17 @@ JPEG or PNG, max 5 MB. The real file type is checked, not the file name.
   "displayName": "Asha",
   "bio": "Hello there",
   "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "gender": "female",
   "ageConfirmed": true,
+  "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
   "status": "active",
   "isVip": false,
   "vipExpiresAt": null,
   "hostVerification": "none",
   "availability": "offline",
-  "coinBalance": 250
+  "coinBalance": 250,
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "updatedAt": "2026-12-11T06:35:00.000Z"
 }
 ```
 
@@ -619,7 +641,7 @@ JPEG or PNG, max 5 MB. The real file type is checked, not the file name.
 
 ### POST /v1/me/age-confirmation — Confirm 18+
 
-Needed once before calls, random match, joining rooms and sending gifts.
+Needed once before calls, random match, joining rooms, sending gifts and the host application. Sets ageConfirmedAt (asking again keeps the first time).
 
 **Auth:** Bearer token, active account.
 
@@ -646,13 +668,17 @@ Needed once before calls, random match, joining rooms and sending gifts.
   "displayName": "Asha",
   "bio": "Hello there",
   "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "gender": "female",
   "ageConfirmed": true,
+  "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
   "status": "active",
   "isVip": false,
   "vipExpiresAt": null,
   "hostVerification": "none",
   "availability": "offline",
-  "coinBalance": 250
+  "coinBalance": 250,
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "updatedAt": "2026-12-11T06:35:00.000Z"
 }
 ```
 
@@ -701,8 +727,10 @@ Call after login and whenever Firebase gives a new token. Removed on logout.
   "status": "pending",
   "age": 24,
   "fullName": "Maya Rao",
+  "gender": "female",
   "rejectReason": null,
-  "submittedAt": "2026-12-11T06:30:00.000Z"
+  "submittedAt": "2026-12-11T06:30:00.000Z",
+  "reviewedAt": null
 }
 ```
 
@@ -710,7 +738,7 @@ Call after login and whenever Firebase gives a new token. Removed on logout.
 
 ### POST /v1/host/verification — Apply to become a host
 
-Any account can apply when its status is none or rejected. Documents are stored privately (never public). Admin approves or rejects.
+Allowed when your host status is none or rejected, you have a display name and you confirmed 18+. Documents are stored privately (never public). An admin approves or rejects; the app then gets the socket event host.verification.
 
 **Auth:** Bearer token, active account.
 
@@ -718,10 +746,11 @@ Any account can apply when its status is none or rejected. Documents are stored 
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `age` | integer | yes | 18 to 120; e.g. `24` |
-| `fullName` | string | yes | 1-80 characters; e.g. `Maya Rao` |
-| `identity` | file | yes | ID document: JPEG, PNG or PDF, max 5 MB |
-| `ageProof` | file | yes | Age proof: JPEG, PNG or PDF, max 5 MB |
+| `fullName` | string | yes | Name as on the ID; 2-64 characters; e.g. `Maya Rao` |
+| `age` | integer | yes | 18 to 80; e.g. `24` |
+| `gender` | "female" \| "male" \| "other" | no | Optional |
+| `identity` | file | yes | ID document: JPEG, PNG or PDF, max 8 MB |
+| `ageProof` | file | yes | Age proof: JPEG, PNG or PDF, max 8 MB |
 
 **Response 200** — [Verification](#verification)
 
@@ -730,12 +759,14 @@ Any account can apply when its status is none or rejected. Documents are stored 
   "status": "pending",
   "age": 24,
   "fullName": "Maya Rao",
+  "gender": "female",
   "rejectReason": null,
-  "submittedAt": "2026-12-11T06:30:00.000Z"
+  "submittedAt": "2026-12-11T06:30:00.000Z",
+  "reviewedAt": null
 }
 ```
 
-**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `PROFILE_INCOMPLETE` (403), `AGE_NOT_CONFIRMED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `ALREADY_PENDING` (409), `ALREADY_APPROVED` (409)
 
 ### PATCH /v1/host/availability — Go online / offline
 
@@ -766,13 +797,17 @@ Only online or offline. While in a call or live room the server shows busy.
   "displayName": "Asha",
   "bio": "Hello there",
   "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "gender": "female",
   "ageConfirmed": true,
+  "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
   "status": "active",
   "isVip": false,
   "vipExpiresAt": null,
   "hostVerification": "none",
   "availability": "offline",
-  "coinBalance": 250
+  "coinBalance": 250,
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "updatedAt": "2026-12-11T06:35:00.000Z"
 }
 ```
 
@@ -2643,7 +2678,9 @@ Newest first. `q` finds a usr_ id, phone digits (with or without the country cod
     "earningsBalance": 0,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
+    "gender": "female",
     "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3003,7 +3040,9 @@ Suspend or block ends their calls (end reason "admin"), their room and match sea
     "earningsBalance": 0,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
+    "gender": "female",
     "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3085,7 +3124,9 @@ For refunds and fixing mistakes. The user sees a wallet row ("Refund", "Coins ad
     "earningsBalance": 0,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
+    "gender": "female",
     "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3198,7 +3239,9 @@ Users who applied, with their latest application. Pending comes oldest first (a 
     "earningsBalance": 0,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
+    "gender": "female",
     "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3210,6 +3253,7 @@ Users who applied, with their latest application. Pending comes oldest first (a 
     "rejectReason": null,
     "submittedAt": "2026-12-11T06:30:00.000Z",
     "reviewedAt": null,
+    "gender": "female",
     "documents": [
       {
         "kind": "identity",
@@ -3227,6 +3271,7 @@ Users who applied, with their latest application. Pending comes oldest first (a 
       "rejectReason": null,
       "submittedAt": "2026-12-11T06:30:00.000Z",
       "reviewedAt": null,
+      "gender": "female",
       "documents": [
         {
           "kind": "identity",
@@ -3286,7 +3331,9 @@ The user becomes a host (offline until they go online). Sends a push.
     "earningsBalance": 0,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
+    "gender": "female",
     "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3298,6 +3345,7 @@ The user becomes a host (offline until they go online). Sends a push.
     "rejectReason": null,
     "submittedAt": "2026-12-11T06:30:00.000Z",
     "reviewedAt": null,
+    "gender": "female",
     "documents": [
       {
         "kind": "identity",
@@ -3315,6 +3363,7 @@ The user becomes a host (offline until they go online). Sends a push.
       "rejectReason": null,
       "submittedAt": "2026-12-11T06:30:00.000Z",
       "reviewedAt": null,
+      "gender": "female",
       "documents": [
         {
           "kind": "identity",
@@ -3386,7 +3435,9 @@ The app shows the reason; the user can apply again. Sends a push.
     "earningsBalance": 0,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
+    "gender": "female",
     "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3398,6 +3449,7 @@ The app shows the reason; the user can apply again. Sends a push.
     "rejectReason": null,
     "submittedAt": "2026-12-11T06:30:00.000Z",
     "reviewedAt": null,
+    "gender": "female",
     "documents": [
       {
         "kind": "identity",
@@ -3415,6 +3467,7 @@ The app shows the reason; the user can apply again. Sends a push.
       "rejectReason": null,
       "submittedAt": "2026-12-11T06:30:00.000Z",
       "reviewedAt": null,
+      "gender": "female",
       "documents": [
         {
           "kind": "identity",
@@ -4899,8 +4952,10 @@ Every admin action, newest first.
   "status": "pending",
   "age": 24,
   "fullName": "Maya Rao",
+  "gender": "female",
   "rejectReason": null,
-  "submittedAt": "2026-12-11T06:30:00.000Z"
+  "submittedAt": "2026-12-11T06:30:00.000Z",
+  "reviewedAt": null
 }
 ```
 
@@ -4935,8 +4990,10 @@ Every admin action, newest first.
   "status": "pending",
   "age": 24,
   "fullName": "Maya Rao",
+  "gender": "female",
   "rejectReason": null,
-  "submittedAt": "2026-12-11T06:30:00.000Z"
+  "submittedAt": "2026-12-11T06:30:00.000Z",
+  "reviewedAt": null
 }
 ```
 
@@ -5138,13 +5195,17 @@ Suspend or block also ends their calls, room and match search, and disconnects t
   "displayName": "Asha",
   "bio": "Hello there",
   "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "gender": "female",
   "ageConfirmed": true,
+  "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
   "status": "active",
   "isVip": false,
   "vipExpiresAt": null,
   "hostVerification": "none",
   "availability": "offline",
-  "coinBalance": 250
+  "coinBalance": 250,
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "updatedAt": "2026-12-11T06:35:00.000Z"
 }
 ```
 
@@ -5211,7 +5272,7 @@ Send at least one field.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `error` | object | yes |  |
-| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "INVALID_STATE" \| "ROOM_ENDED" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "SMS_NOT_CONFIGURED" | yes |  |
+| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "SMS_NOT_CONFIGURED" | yes |  |
 | `error.message` | string | yes | e.g. `phone is required` |
 
 ### Ok
@@ -5233,13 +5294,17 @@ Your own account. Never shown to other users.
 | `displayName` | string | yes | Empty string until set with PATCH /me; e.g. `Asha` |
 | `bio` | string | yes | e.g. `Hello there` |
 | `avatarUrl` | string | yes | Empty string when no photo; e.g. `https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg` |
+| `gender` | "female" \| "male" \| "other" \| null | yes | Optional; null when not given. Set with PATCH /me |
 | `ageConfirmed` | boolean | yes | e.g. `true` |
+| `ageConfirmedAt` | string \| null | yes | When the 18+ confirmation was given; null until then; e.g. `2026-12-11T06:31:00.000Z` |
 | `status` | "active" \| "suspended" \| "blocked" | yes |  |
 | `isVip` | boolean | yes | e.g. `false` |
 | `vipExpiresAt` | string \| null | yes |  |
 | `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
 | `availability` | "online" \| "offline" \| "busy" | yes | Hosts only. "busy" is set by the server during a call or a live room |
 | `coinBalance` | integer | yes | e.g. `250` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `updatedAt` | string | yes | e.g. `2026-12-11T06:35:00.000Z` |
 
 ### Peer
 
@@ -5276,13 +5341,17 @@ Another user as others see them (no phone, no balance).
 
 ### Verification
 
+Your latest host application. The ID documents are never sent back (they stay private).
+
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `status` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
 | `age` | integer \| null | yes | e.g. `24` |
 | `fullName` | string \| null | yes | e.g. `Maya Rao` |
+| `gender` | "female" \| "male" \| "other" \| null | yes | null when not given |
 | `rejectReason` | string \| null | yes | Only when status is rejected |
 | `submittedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `reviewedAt` | string \| null | yes | When an admin approved or rejected it |
 
 ### Session
 
@@ -5290,6 +5359,7 @@ Another user as others see them (no phone, no balance).
 | --- | --- | --- | --- |
 | `accessToken` | string | yes | JWT, valid 1 hour. Send as Authorization: Bearer <token>; e.g. `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...` |
 | `refreshToken` | string | yes | Valid 30 days. Use POST /auth/refresh to get new tokens; e.g. `kq3V0y2s7...` |
+| `isNewUser` | boolean | yes | true when this login created the account (go to profile setup); e.g. `true` |
 | `account` | [Account](#account) | yes |  |
 
 ### Tokens
@@ -5621,7 +5691,9 @@ A user as the admin panel sees it: with phone number and balances.
 | `earningsBalance` | integer | yes | Host earnings not paid out yet (coins); e.g. `0` |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `bio` | string | yes | e.g. `Hello there` |
+| `gender` | "female" \| "male" \| "other" \| null | yes | null when not given |
 | `ageConfirmed` | boolean | yes | e.g. `true` |
+| `ageConfirmedAt` | string \| null | yes | e.g. `2026-12-11T06:31:00.000Z` |
 | `hostOnlinePref` | boolean | yes | e.g. `false` |
 | `updatedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 
@@ -5868,6 +5940,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `rejectReason` | string \| null | yes |  |
 | `submittedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `reviewedAt` | string \| null | yes |  |
+| `gender` | "female" \| "male" \| "other" \| null | yes | From the application; null when not given |
 | `documents` | object[] \| null | yes | null when your role may not see ID documents. Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document} |
 
 ### HostQueueItem

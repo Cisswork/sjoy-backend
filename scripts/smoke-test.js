@@ -65,7 +65,7 @@ async function login(phone = randPhone()) {
   if (s.status !== 200) throw new Error(`otp send failed ${JSON.stringify(s.body)}`);
   const v = await api('POST', '/auth/otp/verify', { body: { ...p, code: OTP } });
   if (v.status !== 200) throw new Error(`otp verify failed ${JSON.stringify(v.body)}`);
-  return { token: v.body.accessToken, refresh: v.body.refreshToken, id: v.body.account.id, phone };
+  return { token: v.body.accessToken, refresh: v.body.refreshToken, id: v.body.account.id, phone, isNewUser: v.body.isNewUser };
 }
 
 function connect(token) {
@@ -159,7 +159,10 @@ async function main() {
   const C = await login();
   const me = await api('GET', '/me', { token: A.token });
   check('GET /me', me.status === 200 && me.body.coinBalance === 0 && me.body.hostVerification === 'none', me.body);
-  check('relogin same phone = same account', (await login(A.phone)).id === A.id);
+  check('new account: gender and ageConfirmedAt null, dates set', me.body.gender === null && me.body.ageConfirmedAt === null && !!Date.parse(me.body.createdAt) && !!Date.parse(me.body.updatedAt), me.body);
+  check('first login: isNewUser true', A.isNewUser === true);
+  const again = await login(A.phone);
+  check('relogin same phone = same account, isNewUser false', again.id === A.id && again.isNewUser === false, again);
   check('call before name/age -> AGE_NOT_CONFIRMED', code(await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } })) === 'AGE_NOT_CONFIRMED');
   for (const [u, name] of [[A, 'Asha'], [H, 'Maya'], [C, 'Ria']]) {
     await api('PATCH', '/me', { token: u.token, body: { displayName: name, bio: 'Hello' } });
@@ -167,6 +170,14 @@ async function main() {
   }
   check('blank displayName rejected', code(await api('PATCH', '/me', { token: A.token, body: { displayName: '   ' } })) === 'VALIDATION');
   check('age confirmed=false rejected', code(await api('POST', '/me/age-confirmation', { token: A.token, body: { confirmed: false } })) === 'VALIDATION');
+  const confirmedAt = (await api('GET', '/me', { token: A.token })).body.ageConfirmedAt;
+  await sleep(20);
+  const reconfirm = await api('POST', '/me/age-confirmation', { token: A.token, body: { confirmed: true } });
+  check('ageConfirmedAt set and kept on a second confirm', !!Date.parse(confirmedAt) && reconfirm.body.ageConfirmedAt === confirmedAt, [confirmedAt, reconfirm.body.ageConfirmedAt]);
+  const gSet = await api('PATCH', '/me', { token: A.token, body: { gender: 'female' } });
+  check('gender saved', gSet.status === 200 && gSet.body.gender === 'female' && gSet.body.displayName === 'Asha', gSet.body);
+  check('bad gender rejected', code(await api('PATCH', '/me', { token: A.token, body: { gender: 'robot' } })) === 'VALIDATION');
+  check('gender null clears it', (await api('PATCH', '/me', { token: A.token, body: { gender: null } })).body.gender === null);
   const av = await api('POST', '/me/avatar', { token: A.token, form: fileForm({}, { file: [PNG, 'a.png', 'image/png'] }) });
   check('avatar upload', av.status === 200 && av.body.avatarUrl.includes('/uploads/avatars/'), av.body);
   const avFile = await fetch(av.body.avatarUrl);
@@ -175,14 +186,44 @@ async function main() {
   check('device token', (await api('PUT', '/me/device', { token: A.token, body: { token: `fcm-${A.id}`, platform: 'android' } })).body?.ok === true);
 
   section('Host verification');
+  const docs = (extra = {}) => ({ identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'], ...extra });
+  const applyAs = (u, fields, files = docs()) => api('POST', '/host/verification', { token: u.token, form: fileForm(fields, files) });
   check('not approved -> availability 403', code(await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } })) === 'HOST_NOT_APPROVED');
-  check('apply under 18 rejected', code(await api('POST', '/host/verification', { token: H.token, form: fileForm({ age: 17, fullName: 'Maya R' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }) })) === 'VALIDATION');
-  const apply = await api('POST', '/host/verification', { token: H.token, form: fileForm({ age: 24, fullName: 'Maya Rao' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }) });
-  check('apply as host -> pending', apply.status === 200 && apply.body.status === 'pending', apply.body);
-  check('apply again while pending -> 403', code(await api('POST', '/host/verification', { token: H.token, form: fileForm({ age: 24, fullName: 'Maya' }, { identity: [PNG, 'i.png', 'image/png'], ageProof: [PNG, 'p.png', 'image/png'] }) })) === 'FORBIDDEN');
+  const fresh = await login();
+  check('apply without a name -> PROFILE_INCOMPLETE', code(await applyAs(fresh, { age: 24, fullName: 'New Person' })) === 'PROFILE_INCOMPLETE');
+  await api('PATCH', '/me', { token: fresh.token, body: { displayName: 'Newbie' } });
+  check('apply before 18+ confirmation -> AGE_NOT_CONFIRMED', code(await applyAs(fresh, { age: 24, fullName: 'New Person' })) === 'AGE_NOT_CONFIRMED');
+  check('apply under 18 rejected', code(await applyAs(H, { age: 17, fullName: 'Maya R' })) === 'VALIDATION');
+  check('apply over 80 rejected', code(await applyAs(H, { age: 81, fullName: 'Maya R' })) === 'VALIDATION');
+  check('one-letter name rejected', code(await applyAs(H, { age: 24, fullName: 'M' })) === 'VALIDATION');
+  check('name over 64 rejected', code(await applyAs(H, { age: 24, fullName: 'M'.repeat(65) })) === 'VALIDATION');
+  check('bad gender rejected', code(await applyAs(H, { age: 24, fullName: 'Maya Rao', gender: 'robot' })) === 'VALIDATION');
+  // A 6 MB ID photo: over the old 5 MB limit, under the new 8 MB one.
+  const bigPng = Buffer.concat([PNG, Buffer.alloc(6 * 1024 * 1024)]);
+  const apply = await applyAs(H, { age: 24, fullName: 'Maya Rao', gender: 'female' }, docs({ identity: [bigPng, 'id.png', 'image/png'] }));
+  check('apply as host (6 MB ID, gender) -> pending', apply.status === 200 && apply.body.status === 'pending' && apply.body.gender === 'female' && apply.body.reviewedAt === null, apply.body);
+  check('apply again while pending -> 409 ALREADY_PENDING', code(await applyAs(H, { age: 24, fullName: 'Maya' }, docs({ ageProof: [PNG, 'p.png', 'image/png'] }))) === 'ALREADY_PENDING');
   check('verification status', (await api('GET', '/host/verification', { token: H.token })).body.status === 'pending');
   check('dev route needs key', (await api('POST', `/dev/hosts/${H.id}/approve`)).status === 401);
+  const sApplicant = connect(H.token);
+  await sApplicant.ready;
   check('dev approve', (await api('POST', `/dev/hosts/${H.id}/approve`, { dev: true })).body.status === 'approved');
+  check('host got host.verification approved', !!(await sApplicant.waitFor('host.verification', (p) => p.status === 'approved' && !('rejectReason' in p))));
+  sApplicant.socket.close();
+  const approvedV = (await api('GET', '/host/verification', { token: H.token })).body;
+  check('approved: reviewedAt set, /me in step', !!Date.parse(approvedV.reviewedAt) && (await api('GET', '/me', { token: H.token })).body.hostVerification === 'approved', approvedV);
+  check('apply when approved -> 409 ALREADY_APPROVED', code(await applyAs(H, { age: 24, fullName: 'Maya Rao' })) === 'ALREADY_APPROVED');
+
+  await api('POST', '/me/age-confirmation', { token: fresh.token, body: { confirmed: true } });
+  const tooBig = Buffer.concat([PNG, Buffer.alloc(9 * 1024 * 1024)]);
+  check('ID over 8 MB rejected', code(await applyAs(fresh, { age: 30, fullName: 'New Person' }, docs({ identity: [tooBig, 'id.png', 'image/png'] }))) === 'VALIDATION');
+  check('apply without gender works', (await applyAs(fresh, { age: 30, fullName: 'New Person' })).body?.gender === null);
+  const sF = connect(fresh.token);
+  await sF.ready;
+  await api('POST', `/dev/hosts/${fresh.id}/reject`, { dev: true, body: { reason: 'ID photo unclear' } });
+  check('applicant got host.verification rejected with the reason', !!(await sF.waitFor('host.verification', (p) => p.status === 'rejected' && p.rejectReason === 'ID photo unclear')));
+  sF.socket.close();
+  check('rejected: can apply again', (await applyAs(fresh, { age: 30, fullName: 'New Person' })).body?.status === 'pending');
   const online = await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } });
   check('host goes online', online.body.availability === 'online', online.body);
   check('app cannot send busy', code(await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'busy' } })) === 'VALIDATION');

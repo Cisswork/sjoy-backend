@@ -3,6 +3,7 @@
 import { ROLES, ROLE_LABELS, PERMISSION_NAMES, rolesFor } from '../services/admin/permissions.js';
 import { AUDIT_ACTIONS } from '../services/admin/actions.js';
 import { REPORT_REASONS } from '../services/reportReasons.js';
+import { GENDERS } from '../services/genders.js';
 
 export function adminSpec(h) {
   const { S, obj, orNull, str, strOrNull, int, intOrNull, bool, oneOfStr, id, time, timeOrNull, arr, op, pathId, T } = h;
@@ -84,7 +85,14 @@ export function adminSpec(h) {
     AdminUserDetail: {
       allOf: [
         S('AdminUser'),
-        obj({ bio: str('Hello there'), ageConfirmed: bool(true), hostOnlinePref: bool(false), updatedAt: time() }),
+        obj({
+          bio: str('Hello there'),
+          gender: { type: ['string', 'null'], enum: [...GENDERS, null], example: 'female', description: 'null when not given' },
+          ageConfirmed: bool(true),
+          ageConfirmedAt: timeOrNull('2026-12-11T06:31:00.000Z'),
+          hostOnlinePref: bool(false),
+          updatedAt: time(),
+        }),
       ],
     },
     StatusChange: obj({
@@ -272,6 +280,7 @@ export function adminSpec(h) {
       allOf: [
         S('HostApplicationSummary'),
         obj({
+          gender: { type: ['string', 'null'], enum: [...GENDERS, null], example: 'female', description: 'From the application; null when not given' },
           documents: {
             type: ['array', 'null'],
             description: 'null when your role may not see ID documents. Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document}',

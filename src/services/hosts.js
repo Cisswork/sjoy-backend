@@ -2,7 +2,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { db } from '../db/knex.js';
 import { env } from '../config/env.js';
-import { validation, forbidden, notFound, invalidState } from '../lib/errors.js';
+import {
+  validation,
+  notFound,
+  invalidState,
+  alreadyPending,
+  alreadyApproved,
+  profileIncomplete,
+  ageNotConfirmed,
+} from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
@@ -13,17 +21,22 @@ import { lockUser } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
 import { isBlockedEitherWay } from './blocks.js';
 import { pushToUser } from './push.js';
+import { emitToUser } from './realtime.js';
+import { GENDERS } from './genders.js';
 
 // ---------- Verification ----------
 
+// The ID documents are never sent back: they stay in private storage for the admin review.
 function serializeVerification(v) {
-  if (!v) return { status: 'none', age: null, fullName: null, rejectReason: null, submittedAt: null };
+  if (!v) return { status: 'none', age: null, fullName: null, gender: null, rejectReason: null, submittedAt: null, reviewedAt: null };
   return {
     status: v.status,
     age: v.age,
     fullName: v.full_name,
+    gender: v.gender ?? null,
     rejectReason: v.status === 'rejected' ? v.reject_reason : null,
     submittedAt: iso(v.submitted_at),
+    reviewedAt: iso(v.reviewed_at),
   };
 }
 
@@ -32,10 +45,28 @@ const latestVerification = (q, userId) => q('host_verifications').where({ user_i
 const applySchema = z.object({
   age: z.preprocess(
     (v) => (v === undefined || v === '' ? undefined : Number(v)),
-    z.number().int('Age must be a whole number').min(18, 'You must be 18 or older to become a host').max(120, 'Enter a valid age'),
+    z.number().int('Age must be a whole number').min(18, 'You must be 18 or older to become a host').max(80, 'Age can be at most 80'),
   ),
-  fullName: z.string().trim().min(1, 'Full name is required').max(80, 'Full name can be at most 80 characters'),
+  fullName: z
+    .string({ message: 'Full name is required' })
+    .trim()
+    .min(2, 'Full name must be at least 2 characters')
+    .max(64, 'Full name can be at most 64 characters'),
+  // Optional; a multipart form sends an empty string when nothing was picked.
+  gender: z.preprocess(
+    (v) => (v === '' || v === null ? undefined : v),
+    z.enum(GENDERS, `gender must be ${GENDERS.join(', ')}`).optional(),
+  ),
 });
+
+// Who may apply: active (checked by the route), not already pending or approved, with a display
+// name and the 18+ confirmation.
+function checkCanApply(u) {
+  if (u.host_verification === 'pending') throw alreadyPending();
+  if (u.host_verification === 'approved') throw alreadyApproved();
+  if (!u.display_name?.trim()) throw profileIncomplete();
+  if (!u.age_confirmed) throw ageNotConfirmed();
+}
 
 function checkDoc(file, field) {
   if (!file) throw validation(`${field} file is required`);
@@ -45,9 +76,8 @@ function checkDoc(file, field) {
 }
 
 export async function applyAsHost(user, body, files) {
-  if (user.host_verification === 'pending') throw forbidden('Your host application is already under review');
-  if (user.host_verification === 'approved') throw forbidden('You are already an approved host');
-  const { age, fullName } = parse(applySchema, body);
+  checkCanApply(user);
+  const { age, fullName, gender } = parse(applySchema, body);
   const identity = files?.identity?.[0];
   const ageProof = files?.ageProof?.[0];
   const identityExt = checkDoc(identity, 'identity');
@@ -63,12 +93,13 @@ export async function applyAsHost(user, body, files) {
 
     await withTx(async (trx) => {
       const u = await lockUser(trx, user.id);
-      if (!['none', 'rejected'].includes(u.host_verification)) throw forbidden('You cannot apply right now');
+      checkCanApply(u);
       const now = new Date();
       await trx('host_verifications').insert({
         user_id: user.id,
         age,
         full_name: fullName,
+        gender: gender ?? null,
         identity_file: identityFile,
         age_proof_file: ageProofFile,
         status: 'pending',
@@ -91,6 +122,7 @@ export async function getVerification(user) {
 // Admin decision on the pending application (admin panel and dev routes).
 // inTx(trx, { user, verification }) runs inside the same transaction, e.g. to write the audit log.
 export async function reviewHost(userId, decision, reason = null, { inTx } = {}) {
+  let rejectReason = null;
   await withTx(async (trx) => {
     const u = await lockUser(trx, userId);
     if (!u) throw notFound('User not found');
@@ -99,15 +131,16 @@ export async function reviewHost(userId, decision, reason = null, { inTx } = {})
       throw invalidState('There is no pending host application');
     }
     const now = new Date();
-    await trx('host_verifications')
-      .where({ id: v.id })
-      .update({ status: decision, reject_reason: decision === 'rejected' ? reason || 'Not approved' : null, reviewed_at: now });
+    if (decision === 'rejected') rejectReason = reason || 'Not approved';
+    await trx('host_verifications').where({ id: v.id }).update({ status: decision, reject_reason: rejectReason, reviewed_at: now });
     await trx('users')
       .where({ id: userId })
       .update({ host_verification: decision, host_online_pref: false, updated_at: now });
     await recomputeAvailability(trx, userId);
     if (inTx) await inTx(trx, { user: u, verification: v });
   });
+  // The app refreshes GET /host/verification and GET /me on this.
+  emitToUser(userId, 'host.verification', decision === 'approved' ? { status: 'approved' } : { status: 'rejected', rejectReason });
   pushToUser(userId, {
     title: decision === 'approved' ? 'You are now a host' : 'Host application update',
     body: decision === 'approved' ? 'Your host application was approved.' : 'Your host application was not approved.',

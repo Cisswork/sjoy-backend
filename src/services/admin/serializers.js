@@ -27,7 +27,9 @@ export function adminUserDetail(u) {
   return {
     ...adminUser(u),
     bio: u.bio,
+    gender: u.gender ?? null,
     ageConfirmed: !!u.age_confirmed,
+    ageConfirmedAt: iso(u.age_confirmed_at),
     hostOnlinePref: !!u.host_online_pref,
     updatedAt: iso(u.updated_at),
   };

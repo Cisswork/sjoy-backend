@@ -8,7 +8,7 @@ const router = Router();
 router.use(requireActive);
 
 // Any logged-in account can apply and read its status.
-router.post('/verification', uploadFields(['identity', 'ageProof'], 5 * MB), async (req, res) =>
+router.post('/verification', uploadFields(['identity', 'ageProof'], 8 * MB), async (req, res) =>
   res.json(await applyAsHost(req.user, req.body, req.files)),
 );
 router.get('/verification', async (req, res) => res.json(await getVerification(req.user)));

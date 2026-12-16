@@ -172,6 +172,13 @@ Every request needs header `x-dev-key: <DEV_ROUTES_KEY from .env>`.
 - Match: while `status` is `searching`, the app calls `POST /v1/match/start` again every ~3 s (there is no "offered" socket event).
 - A listener removed by the host cannot rejoin that room. A listener is in one room at a time.
 - Empty conversations (no message yet) are not listed.
+- `POST /v1/auth/otp/verify` also returns `isNewUser` (true when that login created the account).
+- The account also carries `gender` (optional, `female` / `male` / `other`, set with `PATCH /v1/me`; `null` clears it),
+  `ageConfirmedAt`, `createdAt` and `updatedAt`.
+- Host application: needs a display name (`PROFILE_INCOMPLETE`) and the 18+ confirmation (`AGE_NOT_CONFIRMED`);
+  applying while one is pending or after approval returns 409 `ALREADY_PENDING` / `ALREADY_APPROVED`. `fullName` 2–64
+  characters, `age` 18–80, optional `gender`, each document up to 8 MB. The application status carries `gender` and
+  `reviewedAt`; the ID documents are never sent back to the app.
 
 ## Socket.IO
 
@@ -187,6 +194,7 @@ Connect with `io('http://<host>:3115', { auth: { token: accessToken } })`.
 | `room.listener_left` | `{ roomId, userId, listenerCount, removed }` |
 | `room.ended` | `{ roomId, reason? }` (`reason: "admin"` when an admin ended it) |
 | `account.warning` | `{ message }`: an admin's warning after a report; show it to the user |
+| `host.verification` | `{ status: "approved" }` or `{ status: "rejected", rejectReason }`: the host application was reviewed; refresh `GET /host/verification` and `GET /me` |
 | `room.gift` | `{ roomId, gift, sender, hostId }` |
 
 If an app's socket stays disconnected for `DISCONNECT_GRACE_SECONDS` (60), its active call ends,

@@ -16,13 +16,17 @@ export function account(u) {
     displayName: u.display_name,
     bio: u.bio,
     avatarUrl: mediaUrl(u.avatar_url),
+    gender: u.gender ?? null,
     ageConfirmed: !!u.age_confirmed,
+    ageConfirmedAt: iso(u.age_confirmed_at),
     status: u.status,
     isVip: isVipActive(u),
     vipExpiresAt: iso(u.vip_expires_at),
     hostVerification: u.host_verification,
     availability: u.availability,
     coinBalance: u.coin_balance,
+    createdAt: iso(u.created_at),
+    updatedAt: iso(u.updated_at),
   };
 }
 

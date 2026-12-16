@@ -4,6 +4,7 @@
 // No imports from config: this file must load without a .env.
 import { ROLES, ROLE_LABELS } from '../services/admin/permissions.js';
 import { REPORT_REASONS } from '../services/reportReasons.js';
+import { GENDERS } from '../services/genders.js';
 import { adminSpec } from './openapi-admin.js';
 
 // ---------- Error codes ----------
@@ -26,6 +27,8 @@ export const ERRORS = {
   NOT_FOUND: [404, 'The item does not exist (or is hidden because of a block)'],
   ALREADY_IN_CALL: [409, 'You already have an open call (or a live room)'],
   HOST_UNAVAILABLE: [409, 'Host is offline, busy or suspended'],
+  ALREADY_PENDING: [409, 'Host application: one is already under review'],
+  ALREADY_APPROVED: [409, 'Host application: you are already an approved host'],
   INVALID_STATE: [409, 'Not possible in the current state (message says why)'],
   ROOM_ENDED: [409, 'The room has ended'],
   OFFER_EXPIRED: [409, 'Match offer expired, was used, or the host left'],
@@ -51,6 +54,7 @@ const TOKEN_EXAMPLE = '007eJxTYJgVsS...';
 const time = (example = '2026-12-11T06:30:00.000Z', extra = {}) => ({ type: 'string', format: 'date-time', example, ...extra });
 const timeOrNull = (example = null, extra = {}) => ({ type: ['string', 'null'], format: 'date-time', example, ...extra });
 const arr = (items, extra = {}) => ({ type: 'array', items, ...extra });
+const genderOrNull = (description = 'null when not given') => ({ type: ['string', 'null'], enum: [...GENDERS, null], example: 'female', description });
 
 // Object with every property required unless listed in `optional`.
 function obj(properties, { optional = [], description } = {}) {
@@ -88,7 +92,9 @@ const schemas = {
       avatarUrl: str('https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg', {
         description: 'Empty string when no photo',
       }),
+      gender: genderOrNull('Optional; null when not given. Set with PATCH /me'),
       ageConfirmed: bool(true),
+      ageConfirmedAt: timeOrNull('2026-12-11T06:31:00.000Z', { description: 'When the 18+ confirmation was given; null until then' }),
       status: oneOfStr(['active', 'suspended', 'blocked']),
       isVip: bool(false),
       vipExpiresAt: timeOrNull(),
@@ -97,6 +103,8 @@ const schemas = {
         description: 'Hosts only. "busy" is set by the server during a call or a live room',
       }),
       coinBalance: int(250),
+      createdAt: time('2026-12-11T06:30:00.000Z'),
+      updatedAt: time('2026-12-11T06:35:00.000Z'),
     },
     { description: 'Your own account. Never shown to other users.' },
   ),
@@ -125,16 +133,22 @@ const schemas = {
     isVip: bool(false),
     isHost: bool(true),
   }),
-  Verification: obj({
-    status: oneOfStr(['none', 'pending', 'approved', 'rejected'], 'pending'),
-    age: intOrNull(24),
-    fullName: strOrNull('Maya Rao'),
-    rejectReason: strOrNull(null, { description: 'Only when status is rejected' }),
-    submittedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
-  }),
+  Verification: obj(
+    {
+      status: oneOfStr(['none', 'pending', 'approved', 'rejected'], 'pending'),
+      age: intOrNull(24),
+      fullName: strOrNull('Maya Rao'),
+      gender: genderOrNull(),
+      rejectReason: strOrNull(null, { description: 'Only when status is rejected' }),
+      submittedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
+      reviewedAt: timeOrNull(null, { description: 'When an admin approved or rejected it' }),
+    },
+    { description: 'Your latest host application. The ID documents are never sent back (they stay private).' },
+  ),
   Session: obj({
     accessToken: str('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...', { description: 'JWT, valid 1 hour. Send as Authorization: Bearer <token>' }),
     refreshToken: str('kq3V0y2s7...', { description: 'Valid 30 days. Use POST /auth/refresh to get new tokens' }),
+    isNewUser: bool(true, { description: 'true when this login created the account (go to profile setup)' }),
     account: S('Account'),
   }),
   Tokens: obj({ accessToken: str('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...'), refreshToken: str('Zt8pQ1m4...') }),
@@ -490,14 +504,15 @@ const paths = {
     get: op({ tag: T.me, summary: 'My account', description: 'Use status to show a suspended/blocked screen.', auth: 'any', response: S('Account') }),
     patch: op({
       tag: T.me,
-      summary: 'Update display name / bio',
-      description: 'Send only the fields to change. A display name is needed before calls, match, rooms and gifts.',
+      summary: 'Update display name / bio / gender',
+      description: 'Send only the fields to change. A display name is needed before calls, match, rooms, gifts and the host application.',
       body: obj(
         {
           displayName: str('Asha', { minLength: 1, maxLength: 32, description: 'Trimmed; cannot be blank' }),
           bio: str('Hello there', { maxLength: 160 }),
+          gender: genderOrNull('Optional; send null to clear it'),
         },
-        { optional: ['displayName', 'bio'] },
+        { optional: ['displayName', 'bio', 'gender'] },
       ),
       response: S('Account'),
       errors: ['VALIDATION'],
@@ -517,7 +532,7 @@ const paths = {
     post: op({
       tag: T.me,
       summary: 'Confirm 18+',
-      description: 'Needed once before calls, random match, joining rooms and sending gifts.',
+      description: 'Needed once before calls, random match, joining rooms, sending gifts and the host application. Sets ageConfirmedAt (asking again keeps the first time).',
       body: obj({ confirmed: { type: 'boolean', const: true, example: true } }),
       response: S('Account'),
       errors: ['VALIDATION'],
@@ -539,15 +554,21 @@ const paths = {
     post: op({
       tag: T.hostSide,
       summary: 'Apply to become a host',
-      description: 'Any account can apply when its status is none or rejected. Documents are stored privately (never public). Admin approves or rejects.',
-      multipart: obj({
-        age: int(24, { minimum: 18, maximum: 120 }),
-        fullName: str('Maya Rao', { minLength: 1, maxLength: 80 }),
-        identity: fileField('ID document: JPEG, PNG or PDF, max 5 MB'),
-        ageProof: fileField('Age proof: JPEG, PNG or PDF, max 5 MB'),
-      }),
+      description:
+        'Allowed when your host status is none or rejected, you have a display name and you confirmed 18+. ' +
+        'Documents are stored privately (never public). An admin approves or rejects; the app then gets the socket event host.verification.',
+      multipart: obj(
+        {
+          fullName: str('Maya Rao', { minLength: 2, maxLength: 64, description: 'Name as on the ID' }),
+          age: int(24, { minimum: 18, maximum: 80 }),
+          gender: oneOfStr(GENDERS, 'female', { description: 'Optional' }),
+          identity: fileField('ID document: JPEG, PNG or PDF, max 8 MB'),
+          ageProof: fileField('Age proof: JPEG, PNG or PDF, max 8 MB'),
+        },
+        { optional: ['gender'] },
+      ),
       response: S('Verification'),
-      errors: ['VALIDATION', 'FORBIDDEN'],
+      errors: ['VALIDATION', 'ALREADY_PENDING', 'ALREADY_APPROVED', 'PROFILE_INCOMPLETE', 'AGE_NOT_CONFIRMED'],
     }),
     get: op({ tag: T.hostSide, summary: 'My host application status', response: S('Verification') }),
   },
@@ -991,6 +1012,7 @@ export const SOCKET_EVENTS = [
   ['room.ended', '{ roomId, reason? }', 'Room members; reason is "admin" when SJoy ended the room'],
   ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
   ['account.warning', '{ message }', 'You: a warning from SJoy after a report (show it to the user)'],
+  ['host.verification', '{ status, rejectReason? }', 'You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me'],
 ];
 
 // The overview for the app teams; the full spec adds a paragraph on the admin panel API.
