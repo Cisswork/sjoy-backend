@@ -1,11 +1,18 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { db } from '../db/knex.js';
 import { env } from '../config/env.js';
-import { validation, notFound } from '../lib/errors.js';
+import { validation, notFound, payoutPending, accountDeleted } from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId } from '../lib/ids.js';
+import { withTx } from '../lib/tx.js';
 import { sniffType, storeFile } from '../lib/files.js';
 import { account } from './serializers.js';
 import { GENDERS } from './genders.js';
+import { lockUser } from './wallet.js';
+import { recomputeAvailability } from './availability.js';
+import { endUserActivity } from './presence.js';
+import { disconnectUser } from './realtime.js';
 
 async function freshAccount(userId) {
   return account(await db('users').where({ id: userId }).first());
@@ -92,5 +99,58 @@ export async function unblockUser(user, idParam) {
   const id = await targetUser(idParam);
   if (id === user.id) throw validation('You cannot block yourself');
   await db('blocks').where({ blocker_id: user.id, blocked_id: id }).del();
+  return { ok: true };
+}
+
+// ---------- Account deletion ----------
+
+// DELETE /me. The account stops working at once and its profile is cleared. Kept, because the
+// law and the books need them: coin and earnings ledgers, payments, payouts, calls, reports,
+// host application records, and the phone number (deleted_phone) for the retention period.
+// Coins and unpaid earnings are lost.
+// An active account frees its number, so the same number can sign up again as a new account.
+// A suspended or blocked account keeps its number taken, so deleting cannot undo a ban.
+export async function deleteAccount(user) {
+  const before = await withTx(async (trx) => {
+    const u = await lockUser(trx, user.id);
+    if (!u || u.status === 'deleted') throw accountDeleted();
+    if (await trx('payout_requests').where({ host_id: u.id, status: 'pending' }).first('id')) throw payoutPending();
+
+    const now = new Date();
+    await trx('users')
+      .where({ id: u.id })
+      .update({
+        status: 'deleted',
+        deleted_at: now,
+        deleted_phone: u.phone,
+        ...(u.status === 'active' ? { phone: `x${u.id}` } : {}),
+        display_name: 'Deleted user',
+        bio: '',
+        avatar_url: '',
+        gender: null,
+        vip_expires_at: null,
+        host_online_pref: false,
+        updated_at: now,
+      });
+    await trx('sessions').where({ user_id: u.id }).whereNull('revoked_at').update({ revoked_at: now });
+    await trx('devices').where({ user_id: u.id }).del();
+    await trx('host_favorites').where({ user_id: u.id }).orWhere({ host_id: u.id }).del();
+    // A host application still waiting is closed, so it leaves the admin review queue.
+    if (u.host_verification === 'pending') {
+      await trx('host_verifications')
+        .where({ user_id: u.id, status: 'pending' })
+        .update({ status: 'rejected', reject_reason: 'Account deleted by the user', reviewed_at: now });
+      await trx('users').where({ id: u.id }).update({ host_verification: 'rejected' });
+    }
+    return u;
+  });
+
+  // Calls, the room seat or live room, and a match search end like a hang-up; then the sockets go.
+  await endUserActivity(user.id, { deleted: true });
+  await withTx((trx) => recomputeAvailability(trx, user.id));
+  disconnectUser(user.id);
+  if (before.avatar_url) {
+    await fs.unlink(path.join(env.uploadsDir, before.avatar_url)).catch(() => {});
+  }
   return { ok: true };
 }

@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { isSupportedCountry, getCountryCallingCode } from 'libphonenumber-js';
 import { db } from '../db/knex.js';
 import { env } from '../config/env.js';
-import { AppError, validation, unauthorized, tooManyRequests } from '../lib/errors.js';
+import { AppError, validation, unauthorized, tooManyRequests, accountDeleted } from '../lib/errors.js';
 import { z, parse, digitString } from '../lib/validate.js';
 import { addSeconds } from '../lib/time.js';
 import { account } from './serializers.js';
@@ -120,6 +120,9 @@ export async function verifyOtp(body) {
     }
     user = await db('users').where({ dial_code: dialCode, phone }).first();
   }
+
+  // Only a suspended or blocked account that was deleted keeps its number (see deleteAccount).
+  if (user.status === 'deleted') throw accountDeleted();
 
   const { sessionId, refreshToken } = await createSession(user.id);
   return { accessToken: signAccessToken(user.id, sessionId), refreshToken, isNewUser, account: account(user) };

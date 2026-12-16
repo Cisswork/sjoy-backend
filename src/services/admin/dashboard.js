@@ -32,8 +32,9 @@ async function byDay(query, col, from, sums) {
 
 async function totals(now) {
   const [u] = await db('users').select(
-    db.raw('COUNT(*) as users'),
-    db.raw("SUM(host_verification = 'approved') as hosts"),
+    // Deleted accounts are not counted as users or hosts.
+    db.raw("SUM(status <> 'deleted') as users"),
+    db.raw("SUM(host_verification = 'approved' AND status <> 'deleted') as hosts"),
     db.raw('SUM(vip_expires_at > ?) as vip', [now]),
     db.raw("SUM(status = 'suspended') as suspended"),
     db.raw("SUM(status = 'blocked') as blocked"),

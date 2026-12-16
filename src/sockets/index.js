@@ -5,6 +5,7 @@
 import { Server } from 'socket.io';
 import { env } from '../config/env.js';
 import { verifyAccessToken } from '../services/auth.js';
+import { accountStatusError } from '../middleware/auth.js';
 import { setIo } from '../services/realtime.js';
 import { currentVoiceRoomIds } from '../services/rooms.js';
 import { onSocketConnected, onSocketDisconnected } from '../services/presence.js';
@@ -21,7 +22,7 @@ export function initSockets(httpServer) {
       const { user } = await verifyAccessToken(token);
       if (user.status !== 'active') {
         const err = new Error('ACCOUNT_NOT_ACTIVE');
-        err.data = { code: user.status === 'blocked' ? 'ACCOUNT_BLOCKED' : 'ACCOUNT_SUSPENDED' };
+        err.data = { code: accountStatusError(user.status).code };
         return next(err);
       }
       socket.data.userId = user.id;

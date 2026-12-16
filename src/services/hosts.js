@@ -170,40 +170,116 @@ export async function setAvailability(user, body) {
 
 const RANK = "CASE u.availability WHEN 'online' THEN 0 WHEN 'busy' THEN 1 ELSE 2 END";
 
-export async function listHosts(user, query) {
-  const { limit, cursor } = pageParams(query, { defaultLimit: 20, maxLimit: 50 });
-  const availability = query.availability || null;
-  if (availability && !['online', 'offline', 'busy'].includes(availability)) {
-    throw validation('availability must be online, offline or busy');
-  }
-
-  const q = db('users as u')
-    .select('u.*', db.raw(`${RANK} as av_rank`))
+// Hosts the viewer may see: approved, active, not the viewer, not blocked either way.
+function visibleHosts(viewerId) {
+  return db('users as u')
     .where({ 'u.host_verification': 'approved', 'u.status': 'active' })
-    .whereNot('u.id', user.id)
+    .whereNot('u.id', viewerId)
     .whereNotExists(function () {
       this.select(1)
         .from('blocks as b')
         .whereRaw('((b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?))', [
-          user.id,
-          user.id,
+          viewerId,
+          viewerId,
         ]);
     });
+}
+
+async function hostItems(viewerId, rows) {
+  const ids = rows.map((u) => u.id);
+  const favorites = ids.length
+    ? new Set(await db('host_favorites').where({ user_id: viewerId }).whereIn('host_id', ids).pluck('host_id'))
+    : new Set();
+  return rows.map((u) => hostItem(u, { isFavorite: favorites.has(u.id) }));
+}
+
+// Treats LIKE wildcards in a search as plain text.
+const likeText = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+const listQuerySchema = z.object({
+  availability: z.enum(['online', 'offline', 'busy'], 'availability must be online, offline or busy').optional(),
+  gender: z.enum(GENDERS, `gender must be ${GENDERS.join(', ')}`).optional(),
+  q: z.string('q must be text').trim().max(32, 'q can be at most 32 characters').optional(),
+});
+
+// Empty query values (?gender=) mean "no filter".
+const filledOnly = (query) =>
+  Object.fromEntries(['availability', 'gender', 'q'].filter((k) => query[k] !== undefined && query[k] !== '').map((k) => [k, query[k]]));
+
+export async function listHosts(user, query) {
+  const { limit, cursor } = pageParams(query, { defaultLimit: 20, maxLimit: 50 });
+  const { availability, gender, q: search } = parse(listQuerySchema, filledOnly(query));
+
+  const q = visibleHosts(user.id).select('u.*', db.raw(`${RANK} as av_rank`));
   if (availability) q.where('u.availability', availability);
+  if (gender) q.where('u.gender', gender);
+  if (search) q.whereRaw('u.display_name LIKE ?', [`%${likeText(search)}%`]);
   if (cursor) {
     if (!Number.isInteger(cursor.r) || !Number.isSafeInteger(cursor.id)) throw validation('Invalid cursor');
     q.whereRaw(`((${RANK}) > ? OR ((${RANK}) = ? AND u.id < ?))`, [cursor.r, cursor.r, cursor.id]);
   }
   const rows = await q.orderByRaw(`${RANK} ASC, u.id DESC`).limit(limit + 1);
   const page = finishPage(rows, limit, (u) => ({ r: Number(u.av_rank), id: u.id }));
-  return { items: page.items.map(hostItem), nextCursor: page.nextCursor };
+  return { items: await hostItems(user.id, page.items), nextCursor: page.nextCursor };
 }
 
+// A host's own profile works too, so a host can see how it looks.
 export async function getHost(viewer, idParam) {
   const id = parseId('usr', idParam);
   if (!id) throw notFound('Host not found');
   const u = await db('users').where({ id, host_verification: 'approved', status: 'active' }).first();
   // Blocked either way looks the same as missing, like the host list.
   if (!u || (await isBlockedEitherWay(db, viewer.id, id))) throw notFound('Host not found');
-  return hostItem(u);
+  const [favorite, calls] = await Promise.all([
+    db('host_favorites').where({ user_id: viewer.id, host_id: id }).first('host_id'),
+    // Calls that were answered, as caller or callee (random matches included).
+    db('calls')
+      .where((w) => w.where('caller_id', id).orWhere('callee_id', id))
+      .whereNotNull('started_at')
+      .count({ n: '*' })
+      .first(),
+  ]);
+  return { ...hostItem(u, { isFavorite: !!favorite }), totalCalls: Number(calls?.n ?? 0) };
+}
+
+// ---------- Favorites ----------
+
+function hostIdFrom(param) {
+  const id = parseId('usr', param);
+  if (!id) throw notFound('Host not found');
+  return id;
+}
+
+// Saving twice is fine.
+export async function addFavorite(user, idParam) {
+  const id = hostIdFrom(idParam);
+  if (id === user.id) throw validation('You cannot add yourself to favorites');
+  if (!(await visibleHosts(user.id).where('u.id', id).first('u.id'))) throw notFound('Host not found');
+  await db('host_favorites').insert({ user_id: user.id, host_id: id, created_at: new Date() }).onConflict(['user_id', 'host_id']).ignore();
+  return { ok: true, isFavorite: true };
+}
+
+// Removing one that is not saved is fine.
+export async function removeFavorite(user, idParam) {
+  const id = hostIdFrom(idParam);
+  await db('host_favorites').where({ user_id: user.id, host_id: id }).del();
+  return { ok: true, isFavorite: false };
+}
+
+// Newest saved first. Hosts that are hidden now (blocked, suspended, no longer hosts) are left out
+// but stay saved, so they come back if that changes.
+export async function listFavorites(user, query) {
+  const { limit, cursor } = pageParams(query, { defaultLimit: 20, maxLimit: 50 });
+  const q = visibleHosts(user.id)
+    .join('host_favorites as f', 'f.host_id', 'u.id')
+    .where('f.user_id', user.id)
+    .select('u.*', 'f.created_at as fav_at');
+  if (cursor) {
+    if (!Number.isSafeInteger(cursor.at) || !Number.isSafeInteger(cursor.id)) throw validation('Invalid cursor');
+    const at = new Date(cursor.at);
+    q.where((w) => w.where('f.created_at', '<', at).orWhere((w2) => w2.where('f.created_at', at).andWhere('u.id', '<', cursor.id)));
+  }
+  const rows = await q.orderBy([{ column: 'f.created_at', order: 'desc' }, { column: 'u.id', order: 'desc' }]).limit(limit + 1);
+  const page = finishPage(rows, limit, (u) => ({ at: new Date(u.fav_at).getTime(), id: u.id }));
+  return { items: page.items.map((u) => hostItem(u, { isFavorite: true })), nextCursor: page.nextCursor };
 }

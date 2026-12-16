@@ -166,7 +166,8 @@ const reviewSchema = z.object({
   closeOthers: z.boolean('closeOthers must be true or false').optional(),
 });
 
-const STATUS_RANK = Object.freeze({ active: 0, suspended: 1, blocked: 2 });
+// deleted is above blocked: a deleted account is never given a new status by a report.
+const STATUS_RANK = Object.freeze({ active: 0, suspended: 1, blocked: 2, deleted: 3 });
 
 // POST /admin/reports/:id/review
 //   dismissed: nothing wrong, just close it.

@@ -42,15 +42,19 @@ export function peer(u, { withAvailability = false } = {}) {
   return o;
 }
 
-export function hostItem(u) {
+// A host in the host list. isFavorite is for the person asking.
+export function hostItem(u, { isFavorite = false } = {}) {
   return {
     id: toId('usr', u.id),
     displayName: u.display_name,
     bio: u.bio,
     avatarUrl: mediaUrl(u.avatar_url),
+    gender: u.gender ?? null,
+    countryIso: u.country_iso,
     availability: u.availability,
     isVip: isVipActive(u),
     isHost: u.host_verification === 'approved',
+    isFavorite: !!isFavorite,
   };
 }
 

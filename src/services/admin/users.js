@@ -3,7 +3,8 @@ import { invalidState, notFound, validation } from '../../lib/errors.js';
 import { z, parse } from '../../lib/validate.js';
 import { parseId, PREFIX } from '../../lib/ids.js';
 import { withTx } from '../../lib/tx.js';
-import { loadUsers } from '../serializers.js';
+import { loadUsers, isVipActive, iso } from '../serializers.js';
+import { getSettings } from '../settings.js';
 import { lockUser } from '../wallet.js';
 import { recomputeAvailability } from '../availability.js';
 import { endUserActivity } from '../presence.js';
@@ -13,7 +14,9 @@ import { adminCall, adminLedger, adminOrder, adminReport, adminUser, adminUserDe
 import { audit, lastStatusChange } from './audit.js';
 import { likeEscape, offsetPage, pageResult } from './paging.js';
 
+// Statuses an admin can set. 'deleted' is only set by the owner (DELETE /me) and can be filtered on.
 export const USER_STATUSES = Object.freeze(['active', 'suspended', 'blocked']);
+const LISTED_STATUSES = Object.freeze([...USER_STATUSES, 'deleted']);
 const USER_TYPES = Object.freeze(['user', 'host', 'applicant']);
 
 export function userIdParam(value) {
@@ -41,7 +44,9 @@ export function applyUserSearch(q, raw, { col = 'u', nameCols = [`${col}.display
   const digits = text.replace(/[\s+\-()]/g, '');
   if (/^\d+$/.test(digits)) {
     q.where((w) => {
-      w.where(`${col}.phone`, 'like', `%${digits}%`).orWhereRaw(`CONCAT(${col}.dial_code, ${col}.phone) LIKE ?`, [`${digits}%`]);
+      w.where(`${col}.phone`, 'like', `%${digits}%`)
+        .orWhereRaw(`CONCAT(${col}.dial_code, ${col}.phone) LIKE ?`, [`${digits}%`])
+        .orWhere(`${col}.deleted_phone`, 'like', `%${digits}%`);
       if (digits.length <= 9) w.orWhere(`${col}.id`, Number(digits));
     });
     return;
@@ -56,7 +61,7 @@ export async function listUsers(query) {
   const q = db('users as u');
   applyUserSearch(q, query.q);
   if (query.status) {
-    if (!USER_STATUSES.includes(query.status)) throw validation('status must be active, suspended or blocked');
+    if (!LISTED_STATUSES.includes(query.status)) throw validation('status must be active, suspended, blocked or deleted');
     q.where('u.status', query.status);
   }
   if (query.type) {
@@ -193,6 +198,7 @@ export async function setUserStatus(ctx, idParam, body) {
   await withTx(async (trx) => {
     const u = await lockUser(trx, id);
     if (!u) throw notFound('User not found');
+    if (u.status === 'deleted') throw invalidState('This account was deleted by its owner');
     if (u.status === status) throw invalidState(`This user is already ${status}`);
     const patch = { status, updated_at: new Date() };
     if (status !== 'active') patch.host_online_pref = false;
@@ -210,5 +216,73 @@ export async function setUserStatus(ctx, idParam, body) {
     await withTx((trx) => recomputeAvailability(trx, id));
   }
   pushToUser(id, { ...STATUS_PUSH[status], data: { type: 'account.status', status } });
+  return getUser(idParam);
+}
+
+// ---------- VIP by hand ----------
+
+const DAY_MS = 86_400_000;
+
+const vipSchema = z.object({
+  action: z.enum(['activate', 'deactivate'], 'action must be activate or deactivate'),
+  // Only for activate. Default: the VIP validity from settings.
+  days: z
+    .number({ message: 'days must be a number' })
+    .int('days must be a whole number')
+    .min(1, 'days must be at least 1')
+    .max(3650, 'days can be at most 3,650')
+    .optional(),
+  reason: z
+    .string({ message: 'reason is required' })
+    .trim()
+    .min(3, 'Write a reason (at least 3 characters)')
+    .max(500, 'reason can be at most 500 characters'),
+});
+
+// POST /admin/users/:id/vip. Activate adds days to a running membership, or starts one now.
+// Deactivate ends it now (it then shows as expired). This is not a payment: the audit log keeps
+// who did it, why, and the dates before and after.
+export async function setUserVip(ctx, idParam, body) {
+  const id = userIdParam(idParam);
+  const { action, days, reason } = parse(vipSchema, body);
+  if (action === 'deactivate' && days !== undefined) throw validation('days is only used with activate');
+  const settings = await getSettings();
+
+  const expiresAt = await withTx(async (trx) => {
+    const u = await lockUser(trx, id);
+    if (!u) throw notFound('User not found');
+    if (u.status === 'deleted') throw invalidState('This account was deleted by its owner');
+    const now = new Date();
+    const active = isVipActive(u, now);
+    let next;
+    let addedDays = null;
+    if (action === 'activate') {
+      addedDays = days ?? settings.vipValidityDays;
+      next = new Date((active ? new Date(u.vip_expires_at) : now).getTime() + addedDays * DAY_MS);
+    } else {
+      if (!active) throw invalidState('This user is not a VIP member');
+      next = now;
+    }
+    await trx('users').where({ id }).update({ vip_expires_at: next, updated_at: now });
+    await audit(trx, ctx, 'user.vip', {
+      targetType: 'user',
+      targetId: id,
+      details: {
+        action,
+        days: addedDays,
+        reason,
+        before: { vipExpiresAt: iso(u.vip_expires_at) },
+        after: { vipExpiresAt: iso(next) },
+      },
+    });
+    return next;
+  });
+
+  pushToUser(
+    id,
+    action === 'activate'
+      ? { title: `${settings.vipName} activated`, body: `Your ${settings.vipName} membership is active.`, data: { type: 'vip', vipExpiresAt: iso(expiresAt) } }
+      : { title: `${settings.vipName} ended`, body: `Your ${settings.vipName} membership has ended.`, data: { type: 'vip', vipExpiresAt: iso(expiresAt) } },
+  );
   return getUser(idParam);
 }

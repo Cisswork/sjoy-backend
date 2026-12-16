@@ -57,7 +57,8 @@ router.post('/payouts/:id/reject', async (req, res) =>
 router.post('/users/:id/status', async (req, res) => {
   const { status } = parse(z.object({ status: z.enum(['active', 'suspended', 'blocked'], 'Invalid status') }), req.body);
   const id = idOf('usr', req.params.id);
-  const updated = await db('users').where({ id }).update({ status, updated_at: new Date() });
+  // A deleted account stays deleted.
+  const updated = await db('users').where({ id }).whereNot('status', 'deleted').update({ status, updated_at: new Date() });
   if (!updated) throw notFound('User not found');
   if (status !== 'active') {
     // Stop billing and earning right away, tell the other side, then drop the sockets.
@@ -77,6 +78,8 @@ const settingsSchema = z
     vipValidityDays: z.number().int().positive(),
     vipBenefits: z.array(z.string().min(1)).min(1),
     roomEntryFeeCoins: z.number().int().positive().nullable(),
+    roomListenerLimit: z.number().int().min(2).max(10000).nullable(),
+    roomVipSeats: z.number().int().min(0).max(10000),
   })
   .partial()
   .strict();

@@ -51,9 +51,44 @@ const settingsSchema = z
       .max(10, 'At most 10 VIP benefits'),
     // null: paid rooms are free to enter.
     roomEntryFeeCoins: wholeNumber('roomEntryFeeCoins', { max: 100000 }).nullable(),
+    // null: no limit.
+    roomListenerLimit: wholeNumber('roomListenerLimit', { min: 2, max: 10000 }).nullable(),
+    roomVipSeats: wholeNumber('roomVipSeats', { min: 0, max: 10000 }),
+    termsUrl: pageUrl('termsUrl'),
+    privacyUrl: pageUrl('privacyUrl'),
+    guidelinesUrl: pageUrl('guidelinesUrl'),
+    supportEmail: z
+      .string('supportEmail must be text')
+      .trim()
+      .max(120, 'supportEmail can be at most 120 characters')
+      .pipe(z.email('supportEmail must be an email address'))
+      .nullable(),
   })
   .partial()
   .strict();
+
+// A link the app opens. https only; null removes it.
+function pageUrl(field) {
+  return z
+    .string(`${field} must be text`)
+    .trim()
+    .max(500, `${field} can be at most 500 characters`)
+    .refine((v) => {
+      try {
+        return new URL(v).protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }, `${field} must be a full https:// link`)
+    .nullable();
+}
+
+// Rules that need more than one setting, checked on the values after the change.
+function checkTogether(s) {
+  if (Number.isInteger(s.roomListenerLimit) && s.roomVipSeats >= s.roomListenerLimit) {
+    throw validation('roomVipSeats must be less than roomListenerLimit');
+  }
+}
 
 // GET /admin/settings
 export async function adminSettings() {
@@ -66,7 +101,9 @@ export async function patchSettings(ctx, body) {
   const patch = parse(settingsSchema, body);
   if (!Object.keys(patch).length) throw validation('Send at least one setting');
   await withTx(async (trx) => {
-    const { before, after } = diff(await getSettings(trx), patch);
+    const current = await getSettings(trx);
+    const { before, after } = diff(current, patch);
+    checkTogether({ ...current, ...after });
     await updateSettings(after, trx);
     await audit(trx, ctx, 'settings.update', { details: { before, after } });
   });

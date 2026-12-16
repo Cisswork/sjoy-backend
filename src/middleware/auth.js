@@ -1,4 +1,4 @@
-import { AppError, hostNotApproved } from '../lib/errors.js';
+import { AppError, hostNotApproved, accountDeleted } from '../lib/errors.js';
 import { verifyAccessToken } from '../services/auth.js';
 
 export function bearer(req) {
@@ -7,6 +7,7 @@ export function bearer(req) {
 }
 
 export function accountStatusError(status) {
+  if (status === 'deleted') return accountDeleted();
   return status === 'blocked'
     ? new AppError(403, 'ACCOUNT_BLOCKED', 'Your account has been blocked')
     : new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');

@@ -11,8 +11,10 @@ export function adminUser(u) {
     avatarUrl: mediaUrl(u.avatar_url),
     countryIso: u.country_iso,
     dialCode: u.dial_code,
-    phone: u.phone,
+    // A deleted account frees its number; the panel still shows the number it had.
+    phone: u.status === 'deleted' ? (u.deleted_phone ?? u.phone) : u.phone,
     status: u.status,
+    deletedAt: iso(u.deleted_at),
     isVip: isVipActive(u),
     vipExpiresAt: iso(u.vip_expires_at),
     hostVerification: u.host_verification,

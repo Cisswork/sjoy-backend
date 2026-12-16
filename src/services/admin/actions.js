@@ -4,6 +4,7 @@ export const AUDIT_ACTIONS = Object.freeze([
   'auth.logout',
   'auth.password_change',
   'user.status',
+  'user.vip',
   'host.approve',
   'host.reject',
   'kyc.document_view',
@@ -23,5 +24,6 @@ export const AUDIT_ACTIONS = Object.freeze([
   'report.chat_view',
   'call.end',
   'room.end',
+  'room.entry',
   'coins.adjust',
 ]);

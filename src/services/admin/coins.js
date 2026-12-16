@@ -45,6 +45,7 @@ export async function adjustCoins(ctx, idParam, body) {
   const adjustment = await withTx(async (trx) => {
     const u = await lockUser(trx, userId);
     if (!u) throw notFound('User not found');
+    if (u.status === 'deleted') throw invalidState('This account was deleted by its owner');
     if (direction === 'debit' && u.coin_balance < coins) {
       throw invalidState(`They have only ${u.coin_balance} coins, so ${coins} cannot be removed`);
     }

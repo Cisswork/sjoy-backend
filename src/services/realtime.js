@@ -10,6 +10,13 @@ export function emitToUser(userId, event, payload) {
   io?.to(`user:${userId}`).emit(event, payload);
 }
 
+// Every connected account except the given user ids.
+export function emitToAllExcept(userIds, event, payload) {
+  if (!io) return;
+  const target = userIds.length ? io.except(userIds.map((id) => `user:${id}`)) : io;
+  target.emit(event, payload);
+}
+
 export function emitToVoiceRoom(roomId, event, payload) {
   io?.to(`vroom:${roomId}`).emit(event, payload);
 }

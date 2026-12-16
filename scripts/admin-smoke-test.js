@@ -415,6 +415,28 @@ async function phase2({ SA, SUP, MOD, FIN, superA, finA, H, U, order, pkgId }) {
   const restore = await SA.patch('/settings', { videoCoinsPerMinute: orig.videoCoinsPerMinute, roomEntryFeeCoins: orig.roomEntryFeeCoins });
   check('settings put back', restore.body.settings?.videoCoinsPerMinute === orig.videoCoinsPerMinute && restore.body.settings.roomEntryFeeCoins === orig.roomEntryFeeCoins, restore.body);
 
+  // Room seats (VIP priority) and the links the app shows.
+  check('VIP seats not below the limit -> 400', code(await SA.patch('/settings', { roomListenerLimit: 5, roomVipSeats: 5 })) === 'VALIDATION');
+  check('limit of 1 -> 400', code(await SA.patch('/settings', { roomListenerLimit: 1 })) === 'VALIDATION');
+  check('http:// link -> 400', code(await SA.patch('/settings', { termsUrl: 'http://example.com/terms' })) === 'VALIDATION');
+  check('not a link -> 400', code(await SA.patch('/settings', { privacyUrl: 'our privacy page' })) === 'VALIDATION');
+  check('bad support email -> 400', code(await SA.patch('/settings', { supportEmail: 'not-an-email' })) === 'VALIDATION');
+  const links = { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', guidelinesUrl: 'https://example.com/rules', supportEmail: 'help@example.com' };
+  const s2 = await SA.patch('/settings', { roomListenerLimit: 50, roomVipSeats: 5, ...links });
+  check('save seats and links', s2.body.settings?.roomListenerLimit === 50 && s2.body.settings.roomVipSeats === 5 && s2.body.settings.termsUrl === links.termsUrl && s2.body.settings.supportEmail === links.supportEmail, s2.body);
+  const cfg2 = await api('GET', '/config');
+  check('app config has seats and links', cfg2.body.roomListenerLimit === 50 && cfg2.body.roomVipSeats === 5 && cfg2.body.privacyUrl === links.privacyUrl && cfg2.body.guidelinesUrl === links.guidelinesUrl, cfg2.body);
+  check('VIP seats alone must stay below the saved limit', code(await SA.patch('/settings', { roomVipSeats: 50 })) === 'VALIDATION');
+  const s3 = await SA.patch('/settings', {
+    roomListenerLimit: orig.roomListenerLimit,
+    roomVipSeats: orig.roomVipSeats,
+    termsUrl: orig.termsUrl,
+    privacyUrl: orig.privacyUrl,
+    guidelinesUrl: orig.guidelinesUrl,
+    supportEmail: orig.supportEmail,
+  });
+  check('seats and links put back', s3.body.settings?.roomListenerLimit === orig.roomListenerLimit && s3.body.settings.termsUrl === orig.termsUrl, s3.body);
+
   section('Coin packages and gifts');
   const pk0 = await FIN.get('/coin-packages');
   check('packages with sold counts', pk0.body.items?.find((p) => p.id === pkgId)?.sold >= 1, pk0.body.items);
@@ -598,6 +620,32 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   const lr = live.body.rooms?.find((r) => r.id === room.body.id);
   check('live: room with host and listener', lr?.host.id === H2.id && lr.listenerCount === 1 && lr.giftCoins === 0, lr ?? live.body);
   check('live: match count is a number', Number.isInteger(live.body.matchSearching));
+
+  // Free / paid entry for a live room.
+  check('support: cannot change entry -> 403', code(await SUP.post(`/rooms/${room.body.id}/entry`, { isPaid: true })) === 'FORBIDDEN');
+  check('finance: cannot change entry -> 403', code(await FIN.post(`/rooms/${room.body.id}/entry`, { isPaid: true })) === 'FORBIDDEN');
+  check('entry without isPaid -> 400', code(await MOD.post(`/rooms/${room.body.id}/entry`, {})) === 'VALIDATION');
+  const feeBefore = (await SA.get('/settings')).body.settings.roomEntryFeeCoins;
+  if (feeBefore !== null) await SA.patch('/settings', { roomEntryFeeCoins: null });
+  check('paid before a fee is set -> 409', code(await MOD.post(`/rooms/${room.body.id}/entry`, { isPaid: true })) === 'INVALID_STATE');
+  await SA.patch('/settings', { roomEntryFeeCoins: 30 });
+  const r1Coins = (await api('GET', '/me', { token: R1.token })).body.coinBalance;
+  const sR0 = connect(R1.token);
+  await sR0.ready;
+  await sleep(300);
+  const pe = await MOD.post(`/rooms/${room.body.id}/entry`, { isPaid: true });
+  check('moderator makes the room paid', pe.body.room?.isPaid === true && pe.body.room.listenerCount === 1, pe.body);
+  check('room members got room.updated', !!(await sR0.waitFor('room.updated', (p) => p.roomId === room.body.id && p.isPaid === true && p.entryFee === 30)));
+  sR0.socket.close();
+  check('app sees the fee', (await api('GET', `/rooms/${room.body.id}`, { token: U.token })).body.entryFee === 30);
+  check('listener already inside was not charged', (await api('GET', '/me', { token: R1.token })).body.coinBalance === r1Coins);
+  check('already paid -> 409', code(await MOD.post(`/rooms/${room.body.id}/entry`, { isPaid: true })) === 'INVALID_STATE');
+  const fe = await SA.post(`/rooms/${room.body.id}/entry`, { isPaid: false });
+  check('super admin makes it free again', fe.body.room?.isPaid === false && (await api('GET', `/rooms/${room.body.id}`, { token: U.token })).body.entryFee === 0, fe.body);
+  const entryAud = await SA.get(`/audit-logs?target=${room.body.id}&action=room.entry`);
+  check('entry changes logged', entryAud.body.total === 2 && entryAud.body.items[1].details.isPaid === true && entryAud.body.items[1].details.entryFee === 30, entryAud.body.items);
+  await SA.patch('/settings', { roomEntryFeeCoins: feeBefore });
+  check('entry: unknown room -> 404', (await MOD.post('/rooms/room_99999999/entry', { isPaid: true })).status === 404);
   check('support: can see live', (await SUP.get('/live')).status === 200);
   check('support: cannot end -> 403', code(await SUP.post(`/calls/${c1.body.id}/end`, { reason: 'test' })) === 'FORBIDDEN');
   check('finance: cannot end -> 403', code(await FIN.post(`/rooms/${room.body.id}/end`, { reason: 'test' })) === 'FORBIDDEN');
@@ -624,6 +672,7 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   sR.socket.close();
   check('room gone from live', !(await SA.get('/live')).body.rooms.some((r) => r.id === room.body.id));
   check('end room again -> 409', code(await MOD.post(`/rooms/${room.body.id}/end`, { reason: 'again' })) === 'INVALID_STATE');
+  check('entry on an ended room -> 409', code(await MOD.post(`/rooms/${room.body.id}/entry`, { isPaid: true })) === 'INVALID_STATE');
   const callAud = await SA.get(`/audit-logs?target=${c1.body.id}`);
   check('call end logged with reason', callAud.body.items?.[0]?.action === 'call.end' && callAud.body.items[0].details.reason === 'Nudity reported' && callAud.body.items[0].details.was === 'active', callAud.body.items?.[0]);
   const roomAud = await SA.get(`/audit-logs?target=${room.body.id}`);
@@ -652,6 +701,52 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   check('admin ledger shows why and who', led.body.items?.[1]?.adjustment?.reason === `Call dropped ${RUN}` && led.body.items[1].adjustment.admin?.name === 'Smoke finance' && led.body.items[0].adjustment?.reason === 'Added twice by mistake', led.body.items?.slice(0, 2));
   const coinAud = await SA.get(`/audit-logs?target=${U.id}&action=coins.adjust`);
   check('coin changes logged with before/after', coinAud.body.total === 2 && coinAud.body.items[1].details.before.coinBalance === b0 && coinAud.body.items[1].details.after.coinBalance === b0 + 40, coinAud.body.items);
+
+  section('VIP by hand');
+  const vipUserNow = async () => (await SA.get(`/users/${U.id}`)).body.user;
+  check('support: cannot -> 403', code(await SUP.post(`/users/${U.id}/vip`, { action: 'activate', reason: 'test' })) === 'FORBIDDEN');
+  check('moderator: cannot -> 403', code(await MOD.post(`/users/${U.id}/vip`, { action: 'activate', reason: 'test' })) === 'FORBIDDEN');
+  check('no reason -> 400', code(await FIN.post(`/users/${U.id}/vip`, { action: 'activate' })) === 'VALIDATION');
+  check('bad action -> 400', code(await FIN.post(`/users/${U.id}/vip`, { action: 'gift', reason: 'test' })) === 'VALIDATION');
+  check('days with deactivate -> 400', code(await FIN.post(`/users/${U.id}/vip`, { action: 'deactivate', days: 3, reason: 'test' })) === 'VALIDATION');
+  check('0 days -> 400', code(await FIN.post(`/users/${U.id}/vip`, { action: 'activate', days: 0, reason: 'test' })) === 'VALIDATION');
+  check('unknown user -> 404', (await FIN.post('/users/usr_99999999/vip', { action: 'activate', reason: 'test' })).status === 404);
+  if ((await vipUserNow()).isVip) await FIN.post(`/users/${U.id}/vip`, { action: 'deactivate', reason: 'reset for the test' });
+  const vipAudBefore = (await SA.get(`/audit-logs?target=${U.id}&action=user.vip`)).body.total;
+  check('deactivate when not VIP -> 409', code(await FIN.post(`/users/${U.id}/vip`, { action: 'deactivate', reason: 'nothing to end' })) === 'INVALID_STATE');
+  const t0 = Date.now();
+  const va = await FIN.post(`/users/${U.id}/vip`, { action: 'activate', days: 7, reason: `Payment failed ${RUN}` });
+  const exp1 = Date.parse(va.body.user?.vipExpiresAt);
+  check('finance activates 7 days', va.body.user?.isVip === true && Math.abs(exp1 - (t0 + 7 * 86_400_000)) < 60_000, va.body.user);
+  check('app sees VIP', (await api('GET', '/vip', { token: U.token })).body.active === true && (await api('GET', '/me', { token: U.token })).body.isVip === true);
+  const vipDays = (await SA.get('/settings')).body.settings.vipValidityDays;
+  const vb = await SA.post(`/users/${U.id}/vip`, { action: 'activate', reason: 'Default days on top' });
+  check('activate again adds the default days on top', Math.round((Date.parse(vb.body.user?.vipExpiresAt) - exp1) / 86_400_000) === vipDays, vb.body.user);
+  check('VIP filter lists them', (await SA.get(`/users?vip=true&q=${U.id}`)).body.items?.some((x) => x.id === U.id));
+  const vd = await FIN.post(`/users/${U.id}/vip`, { action: 'deactivate', reason: 'Refund given instead' });
+  check('deactivate ends it now (shows expired)', vd.body.user?.isVip === false && Date.parse(vd.body.user.vipExpiresAt) <= Date.now(), vd.body.user);
+  check('app sees VIP ended', (await api('GET', '/vip', { token: U.token })).body.active === false);
+  const vipAud = await SA.get(`/audit-logs?target=${U.id}&action=user.vip`);
+  check(
+    'VIP changes logged with reason and dates',
+    vipAud.body.total === vipAudBefore + 3 && vipAud.body.items[2].details.reason === `Payment failed ${RUN}` && vipAud.body.items[2].details.days === 7 && vipAud.body.items[0].details.action === 'deactivate' && !!vipAud.body.items[0].details.before.vipExpiresAt,
+    vipAud.body.items,
+  );
+
+  section('Deleted accounts');
+  const Z = await appLogin('Smoke Leaver');
+  const usersBefore = (await SA.get('/dashboard')).body.totals.users;
+  check('the app deletes the account', (await api('DELETE', '/me', { token: Z.token })).body?.ok === true);
+  const zd = await SA.get(`/users/${Z.id}`);
+  check('admin sees deleted, when, and the old number', zd.body.user?.status === 'deleted' && !!Date.parse(zd.body.user.deletedAt) && zd.body.user.phone === Z.phone && zd.body.user.displayName === 'Deleted user', zd.body.user);
+  check('status filter: deleted', (await SA.get(`/users?status=deleted&q=${Z.id}`)).body.items?.some((x) => x.id === Z.id));
+  check('search by the old number finds it', (await SA.get(`/users?q=${Z.phone}`)).body.items?.some((x) => x.id === Z.id));
+  check('bad status filter -> 400', code(await SA.get('/users?status=gone')) === 'VALIDATION');
+  check('cannot reactivate -> 409', code(await SA.post(`/users/${Z.id}/status`, { status: 'active' })) === 'INVALID_STATE');
+  check('cannot suspend -> 409', code(await SA.post(`/users/${Z.id}/status`, { status: 'suspended', reason: 'test test' })) === 'INVALID_STATE');
+  check('no coins for a deleted account -> 409', code(await FIN.post(`/users/${Z.id}/coins`, { direction: 'credit', coins: 5, reason: 'test' })) === 'INVALID_STATE');
+  check('no VIP for a deleted account -> 409', code(await FIN.post(`/users/${Z.id}/vip`, { action: 'activate', reason: 'test' })) === 'INVALID_STATE');
+  check('dashboard does not count deleted accounts', (await SA.get('/dashboard')).body.totals.users === usersBefore - 1);
 }
 
 try {

@@ -70,8 +70,9 @@ export function adminSpec(h) {
         avatarUrl: str(''),
         countryIso: str('IN'),
         dialCode: str('91'),
-        phone: str('9876543210'),
-        status: oneOfStr(['active', 'suspended', 'blocked']),
+        phone: str('9876543210', { description: 'For a deleted account, the number it had' }),
+        status: oneOfStr(['active', 'suspended', 'blocked', 'deleted'], 'active', { description: 'deleted = the owner deleted the account in the app (cannot be changed)' }),
+        deletedAt: timeOrNull(null, { description: 'When the owner deleted the account' }),
         isVip: bool(false),
         vipExpiresAt: timeOrNull(),
         hostVerification: oneOfStr(['none', 'pending', 'approved', 'rejected']),
@@ -256,6 +257,7 @@ export function adminSpec(h) {
       calls: arr(S('AdminCallSummary'), { description: 'Ringing and active, oldest first (up to 200)' }),
       rooms: arr({ allOf: [S('AdminRoom'), obj({ giftCoins: int(120, { description: 'Gifts sent in this room' }) })] }),
       matchSearching: int(2, { description: 'People in random match search' }),
+      roomEntryFeeCoins: intOrNull(20, { description: 'What a paid room charges each new listener; null = not set, so rooms cannot be made paid' }),
       at: time(),
     }),
     CoinAdjustment: obj({
@@ -393,6 +395,12 @@ export function adminSpec(h) {
         vipValidityDays: int(30),
         vipBenefits: arr(str('VIP badge on your profile')),
         roomEntryFeeCoins: intOrNull(20, { description: 'Fee to enter a paid room; null = paid rooms are free to enter' }),
+        roomListenerLimit: intOrNull(50, { description: 'Most listeners one room can hold; null = no limit' }),
+        roomVipSeats: int(5, { description: 'Of those, the last seats only VIP members can take (VIP priority access); used only with a limit' }),
+        termsUrl: strOrNull('https://example.com/terms'),
+        privacyUrl: strOrNull('https://example.com/privacy'),
+        guidelinesUrl: strOrNull('https://example.com/community-guidelines'),
+        supportEmail: strOrNull('support@example.com'),
       }),
       updatedAt: timeOrNull('2026-12-11T09:15:00.000Z', { description: 'Last change to any setting; null = all defaults' }),
     }),
@@ -438,8 +446,31 @@ export function adminSpec(h) {
       vipValidityDays: int(30, { minimum: 1, maximum: 3650 }),
       vipBenefits: arr(str('VIP badge', { maxLength: 120 }), { minItems: 1, maxItems: 10 }),
       roomEntryFeeCoins: intOrNull(20, { minimum: 1, maximum: 100000 }),
+      roomListenerLimit: intOrNull(50, { minimum: 2, maximum: 10000, description: 'null = no limit' }),
+      roomVipSeats: int(5, { minimum: 0, maximum: 10000, description: 'Must be less than roomListenerLimit' }),
+      termsUrl: strOrNull('https://example.com/terms', { maxLength: 500, description: 'Full https:// link; null removes it' }),
+      privacyUrl: strOrNull('https://example.com/privacy', { maxLength: 500, description: 'Full https:// link; null removes it' }),
+      guidelinesUrl: strOrNull('https://example.com/community-guidelines', { maxLength: 500, description: 'Full https:// link; null removes it' }),
+      supportEmail: strOrNull('support@example.com', { maxLength: 120, description: 'An email address; null removes it' }),
     },
-    { optional: ['voiceCoinsPerMinute', 'videoCoinsPerMinute', 'hostSharePercent', 'vipName', 'vipPriceInr', 'vipValidityDays', 'vipBenefits', 'roomEntryFeeCoins'] },
+    {
+      optional: [
+        'voiceCoinsPerMinute',
+        'videoCoinsPerMinute',
+        'hostSharePercent',
+        'vipName',
+        'vipPriceInr',
+        'vipValidityDays',
+        'vipBenefits',
+        'roomEntryFeeCoins',
+        'roomListenerLimit',
+        'roomVipSeats',
+        'termsUrl',
+        'privacyUrl',
+        'guidelinesUrl',
+        'supportEmail',
+      ],
+    },
   );
   const packageFields = {
     coins: int(250, { minimum: 1, maximum: 1000000 }),
@@ -514,7 +545,7 @@ export function adminSpec(h) {
         roles: roles('users.view'),
         query: [
           { name: 'q', description: 'Search text', schema: { type: 'string', maxLength: 80, example: '98765' } },
-          { name: 'status', schema: { type: 'string', enum: ['active', 'suspended', 'blocked'] } },
+          { name: 'status', schema: { type: 'string', enum: ['active', 'suspended', 'blocked', 'deleted'] } },
           { name: 'type', description: 'host = approved hosts, applicant = pending application, user = everyone else', schema: { type: 'string', enum: ['user', 'host', 'applicant'] } },
           { name: 'vip', description: 'true = VIP now', schema: { type: 'string', enum: ['true', 'false'] } },
           ...pageQ(),
@@ -555,7 +586,8 @@ export function adminSpec(h) {
         summary: 'Suspend, block or reactivate',
         description:
           'Suspend or block ends their calls (end reason "admin"), their room and match search, takes a host offline and drops their sockets. ' +
-          'The app then gets ACCOUNT_SUSPENDED / ACCOUNT_BLOCKED. A reason (3+ characters) is required except for active. Sends a push.',
+          'The app then gets ACCOUNT_SUSPENDED / ACCOUNT_BLOCKED. A reason (3+ characters) is required except for active. Sends a push. ' +
+          'A deleted account cannot be changed (INVALID_STATE).',
         roles: roles('users.status'),
         path: userPath,
         body: obj({ status: oneOfStr(['active', 'suspended', 'blocked'], 'suspended'), reason: str('Abusive messages', { maxLength: 500 }) }, { optional: ['reason'] }),
@@ -584,6 +616,28 @@ export function adminSpec(h) {
           { optional: ['kind'] },
         ),
         response: obj({ user: S('AdminUserDetail'), adjustment: S('CoinAdjustment') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/users/{id}/vip': {
+      post: A({
+        tag: T.adminUsers,
+        summary: 'Activate or deactivate VIP',
+        description:
+          'activate adds days to a running membership, or starts one now (default days: vipValidityDays from settings). ' +
+          'deactivate ends it now; it then shows as expired. Not a payment: the reason and the dates before and after go to the audit log. Sends a push.',
+        roles: roles('vip.manage'),
+        path: userPath,
+        limit: '60 per 15 minutes per admin',
+        body: obj(
+          {
+            action: oneOfStr(['activate', 'deactivate']),
+            days: int(30, { minimum: 1, maximum: 3650, description: 'Only with activate' }),
+            reason: str('Compensation for a failed payment', { minLength: 3, maxLength: 500 }),
+          },
+          { optional: ['days'] },
+        ),
+        response: S('AdminUserView'),
         errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
       }),
     },
@@ -940,6 +994,20 @@ export function adminSpec(h) {
         roles: roles('live.end'),
         path: [pathId('room', 'Room')],
         body: obj({ reason: str('Hate speech in the room', { minLength: 3, maxLength: 300, description: 'For the audit log' }) }),
+        response: obj({ room: S('AdminRoom') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/rooms/{id}/entry': {
+      post: A({
+        tag: T.adminLive,
+        summary: 'Make a live room free or paid',
+        description:
+          'Paid rooms charge the one standard entry fee (roomEntryFeeCoins in settings, which must be set first). ' +
+          'Only people who join after the change pay; nobody inside is charged or refunded. The room gets the socket event room.updated.',
+        roles: roles('rooms.entry'),
+        path: [pathId('room', 'Room')],
+        body: obj({ isPaid: bool(true) }),
         response: obj({ room: S('AdminRoom') }),
         errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
       }),

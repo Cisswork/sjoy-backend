@@ -10,6 +10,15 @@ const DEFAULTS = Object.freeze({
   vipValidityDays: 30,
   vipBenefits: ['VIP badge on your profile, in chat, and in voice rooms'],
   roomEntryFeeCoins: null,
+  // Listeners one room can hold. null: no limit.
+  roomListenerLimit: null,
+  // Of those, the last seats only VIP members can take (VIP priority access). Used only with a limit.
+  roomVipSeats: 0,
+  // Pages the app links to (sign-up consent, settings). null until the client gives them.
+  termsUrl: null,
+  privacyUrl: null,
+  guidelinesUrl: null,
+  supportEmail: null,
 });
 
 export const SETTING_KEYS = Object.keys(DEFAULTS);
@@ -49,7 +58,29 @@ export function publicConfig(s) {
     vipValidityDays: s.vipValidityDays,
     vipBenefits: s.vipBenefits,
     roomEntryFeeCoins: s.roomEntryFeeCoins,
+    roomListenerLimit: s.roomListenerLimit,
+    roomVipSeats: roomVipSeats(s),
+    termsUrl: s.termsUrl,
+    privacyUrl: s.privacyUrl,
+    guidelinesUrl: s.guidelinesUrl,
+    supportEmail: s.supportEmail,
   };
+}
+
+const hasLimit = (s) => Number.isInteger(s.roomListenerLimit) && s.roomListenerLimit > 0;
+
+// VIP-only seats in effect: 0 without a limit, and never all the seats.
+export function roomVipSeats(s) {
+  if (!hasLimit(s)) return 0;
+  const seats = Number.isInteger(s.roomVipSeats) ? s.roomVipSeats : 0;
+  return Math.max(0, Math.min(seats, s.roomListenerLimit - 1));
+}
+
+// Seats a listener may fill: everyone up to limit - VIP seats, VIP members up to the limit.
+// null: no limit.
+export function roomSeatLimit(s, isVip) {
+  if (!hasLimit(s)) return null;
+  return isVip ? s.roomListenerLimit : s.roomListenerLimit - roomVipSeats(s);
 }
 
 export const rateFor = (s, type) => (type === 'video' ? s.videoCoinsPerMinute : s.voiceCoinsPerMinute);

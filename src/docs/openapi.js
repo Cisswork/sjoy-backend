@@ -23,6 +23,7 @@ export const ERRORS = {
   PROFILE_INCOMPLETE: [403, 'Set a display name first (PATCH /me)'],
   ACCOUNT_SUSPENDED: [403, 'Account suspended by admin; only GET /me and logout work'],
   ACCOUNT_BLOCKED: [403, 'Account blocked by admin; only GET /me and logout work'],
+  ACCOUNT_DELETED: [403, 'This account was deleted (DELETE /me)'],
   LINK_EXPIRED: [403, 'Signed media link expired or changed; reload the messages'],
   NOT_FOUND: [404, 'The item does not exist (or is hidden because of a block)'],
   ALREADY_IN_CALL: [409, 'You already have an open call (or a live room)'],
@@ -31,6 +32,8 @@ export const ERRORS = {
   ALREADY_APPROVED: [409, 'Host application: you are already an approved host'],
   INVALID_STATE: [409, 'Not possible in the current state (message says why)'],
   ROOM_ENDED: [409, 'The room has ended'],
+  ROOM_FULL: [409, 'The room has no free seat for you (the last seats may be for VIP members only)'],
+  PAYOUT_PENDING: [409, 'Account deletion: a payout request is still waiting; try again once it is paid or rejected'],
   OFFER_EXPIRED: [409, 'Match offer expired, was used, or the host left'],
   TOO_MANY_REQUESTS: [429, 'Rate limit hit, or 5 wrong OTP attempts'],
   INTERNAL: [500, 'Server error'],
@@ -124,15 +127,28 @@ const schemas = {
     isVip: bool(false),
     availability: oneOfStr(['online', 'offline', 'busy'], 'online'),
   }),
-  HostItem: obj({
-    id: id('usr', 5),
-    displayName: str('Maya'),
-    bio: str('Let us talk music'),
-    avatarUrl: str(''),
-    availability: oneOfStr(['online', 'busy', 'offline']),
-    isVip: bool(false),
-    isHost: bool(true),
-  }),
+  HostItem: obj(
+    {
+      id: id('usr', 5),
+      displayName: str('Maya'),
+      bio: str('Let us talk music'),
+      avatarUrl: str(''),
+      gender: genderOrNull('Optional; null when the host did not give it'),
+      countryIso: str('IN', { description: 'Country of the phone number the host signed up with' }),
+      availability: oneOfStr(['online', 'busy', 'offline']),
+      isVip: bool(false),
+      isHost: bool(true),
+      isFavorite: bool(false, { description: 'You saved this host (heart). Change with POST / DELETE /hosts/{id}/favorite' }),
+    },
+    { description: 'Call rates are the same for every host: show voiceCoinsPerMinute / videoCoinsPerMinute from GET /config.' },
+  ),
+  HostProfile: {
+    allOf: [
+      S('HostItem'),
+      obj({ totalCalls: int(120, { description: 'Answered calls of this host (including random matches); 0 for a new host' }) }),
+    ],
+  },
+  FavoriteState: obj({ ok: { type: 'boolean', const: true, example: true }, isFavorite: bool(true) }),
   Verification: obj(
     {
       status: oneOfStr(['none', 'pending', 'approved', 'rejected'], 'pending'),
@@ -254,9 +270,11 @@ const schemas = {
     isPaid: bool(false),
     entryFee: int(0, { description: 'Coins charged on each join; 0 = free' }),
     listenerCount: int(4),
+    listenerLimit: intOrNull(null, { description: 'Most listeners the room can hold; null = no limit' }),
+    vipSeats: int(0, { description: 'Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats' }),
     host: S('Peer'),
   }),
-  RoomDetail: { allOf: [S('Room'), obj({ listeners: arr(S('Peer')) })] },
+  RoomDetail: { allOf: [S('Room'), obj({ listeners: arr(S('Peer'), { description: 'VIP members first, then in the order they joined' }) })] },
   Gift: obj({ id: id('gft', 1), name: str('Rose'), icon: str('🌹'), priceCoins: int(10) }),
   GiftSent: obj({ gift: S('Gift'), coinsCharged: int(10), coinBalance: int(230) }),
 
@@ -303,8 +321,8 @@ const schemas = {
     createdAt: time(),
   }),
   Config: obj({
-    voiceCoinsPerMinute: int(4),
-    videoCoinsPerMinute: int(6),
+    voiceCoinsPerMinute: int(4, { description: 'Same for every host. Show it on host cards and before a call' }),
+    videoCoinsPerMinute: int(6, { description: 'Same for every host' }),
     hostSharePercent: int(40),
     platformSharePercent: int(60),
     vipName: str('VIP'),
@@ -312,6 +330,12 @@ const schemas = {
     vipValidityDays: int(30),
     vipBenefits: arr(str('VIP badge on your profile, in chat, and in voice rooms')),
     roomEntryFeeCoins: intOrNull(null, { description: 'Fee for rooms marked paid; null = no paid rooms' }),
+    roomListenerLimit: intOrNull(null, { description: 'Most listeners one room can hold; null = no limit' }),
+    roomVipSeats: int(0, { description: 'Of those, the last seats only VIP members can take (VIP priority access); 0 without a limit' }),
+    termsUrl: strOrNull('https://example.com/terms', { description: 'Terms & Conditions page; null until set' }),
+    privacyUrl: strOrNull('https://example.com/privacy', { description: 'Privacy Policy page; null until set' }),
+    guidelinesUrl: strOrNull('https://example.com/community-guidelines', { description: 'Community guidelines page; null until set' }),
+    supportEmail: strOrNull('support@example.com', { description: 'Where users write for help (suspended accounts, payouts); null until set' }),
   }),
 };
 
@@ -479,7 +503,7 @@ const paths = {
       auth: 'none',
       body: obj({ ...phoneFields, code: str('123456', { description: '6 digits' }) }),
       response: S('Session'),
-      errors: ['VALIDATION', 'OTP_INVALID', 'OTP_EXPIRED'],
+      errors: ['VALIDATION', 'OTP_INVALID', 'OTP_EXPIRED', 'ACCOUNT_DELETED'],
       limit: '60 per 15 minutes per IP',
     }),
   },
@@ -502,6 +526,19 @@ const paths = {
   // Me
   '/me': {
     get: op({ tag: T.me, summary: 'My account', description: 'Use status to show a suspended/blocked screen.', auth: 'any', response: S('Account') }),
+    delete: op({
+      tag: T.me,
+      summary: 'Delete my account',
+      description:
+        'Permanent. Works for suspended and blocked accounts too (app-store rule). Ask the user to confirm first and warn that coins and unpaid earnings are lost. ' +
+        'At once: every session is logged out, the profile (name, bio, photo, gender) is cleared, calls, the room and a match search end, and the host leaves the host list. ' +
+        'Money, call and report records are kept as the law requires. An active account frees its phone number, so it can sign up again as a new account; ' +
+        'a suspended or blocked account keeps its number taken (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.',
+      auth: 'any',
+      response: S('Ok'),
+      errors: ['PAYOUT_PENDING'],
+      limit: '5 per hour',
+    }),
     patch: op({
       tag: T.me,
       summary: 'Update display name / bio / gender',
@@ -625,14 +662,58 @@ const paths = {
     get: op({
       tag: T.hosts,
       summary: 'Browse hosts',
-      description: 'Online first, then busy, then offline. Hides yourself and anyone blocked either way.',
-      query: [{ name: 'availability', description: 'Filter', schema: oneOfStr(['online', 'offline', 'busy']) }, ...paging()],
+      description:
+        'Online first, then busy, then offline. Hides yourself and anyone blocked either way. Filters can be combined; an empty value means no filter. ' +
+        'The socket event host.availability tells you when a host turns online, busy or offline.',
+      query: [
+        { name: 'availability', description: 'Only this availability', schema: oneOfStr(['online', 'offline', 'busy']) },
+        { name: 'gender', description: 'Only this gender (hosts who did not give one are left out)', schema: oneOfStr(GENDERS) },
+        { name: 'q', description: 'Search: part of the display name, any case (max 32 characters)', schema: str('may', { maxLength: 32 }) },
+        ...paging(),
+      ],
+      response: page(S('HostItem')),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/hosts/favorites': {
+    get: op({
+      tag: T.hosts,
+      summary: 'My favorite hosts',
+      description: 'Newest saved first. Hosts hidden right now (blocked, suspended, no longer a host) are left out but stay saved.',
+      query: paging(),
       response: page(S('HostItem')),
       errors: ['VALIDATION'],
     }),
   },
   '/hosts/{id}': {
-    get: op({ tag: T.hosts, summary: 'Host profile', path: [pathId('usr', 'Host user')], response: S('HostItem'), errors: ['NOT_FOUND'] }),
+    get: op({
+      tag: T.hosts,
+      summary: 'Host profile',
+      description: 'The host list item plus totalCalls. Your own host profile works too (preview).',
+      path: [pathId('usr', 'Host user')],
+      response: S('HostProfile'),
+      errors: ['NOT_FOUND'],
+    }),
+  },
+  '/hosts/{id}/favorite': {
+    post: op({
+      tag: T.hosts,
+      summary: 'Add host to favorites',
+      description: 'Saving again is fine.',
+      path: [pathId('usr', 'Host user')],
+      response: S('FavoriteState'),
+      errors: ['VALIDATION', 'NOT_FOUND'],
+      limit: '60 per minute (with remove)',
+    }),
+    delete: op({
+      tag: T.hosts,
+      summary: 'Remove host from favorites',
+      description: 'Removing one that is not saved is fine.',
+      path: [pathId('usr', 'Host user')],
+      response: S('FavoriteState'),
+      errors: ['NOT_FOUND'],
+      limit: '60 per minute (with add)',
+    }),
   },
 
   // Chat
@@ -797,7 +878,7 @@ const paths = {
 
   // Rooms
   '/rooms': {
-    get: op({ tag: T.rooms, summary: 'Live voice rooms', description: 'Newest first.', query: paging(), response: page(S('Room')), errors: ['VALIDATION'] }),
+    get: op({ tag: T.rooms, summary: 'Live voice rooms', description: 'Newest first. Rooms of a host blocked either way are hidden.', query: paging(), response: page(S('Room')), errors: ['VALIDATION'] }),
     post: op({
       tag: T.rooms,
       summary: 'Start a room (host)',
@@ -810,7 +891,7 @@ const paths = {
     }),
   },
   '/rooms/{id}': {
-    get: op({ tag: T.rooms, summary: 'Room with listeners', path: [pathId('room', 'Room')], response: S('RoomDetail'), errors: ['NOT_FOUND'] }),
+    get: op({ tag: T.rooms, summary: 'Room with listeners', description: 'Show entryFee and free seats before joining. NOT_FOUND when the host and you blocked each other.', path: [pathId('room', 'Room')], response: S('RoomDetail'), errors: ['NOT_FOUND'] }),
   },
   '/rooms/{id}/join': {
     post: op({
@@ -818,10 +899,12 @@ const paths = {
       summary: 'Join as listener',
       description:
         'Paid rooms charge entryFee on every join (no refund when the room ends). A listener is in one room at a time: joining leaves the other room. ' +
-        'Joining again while inside does nothing. Someone removed by the host cannot rejoin.',
+        'Joining again while inside does nothing. Someone removed by the host cannot rejoin. ' +
+        'With a listener limit, ROOM_FULL when there is no seat; VIP members can also take the vipSeats kept for them (VIP priority access). ' +
+        'USER_BLOCKED when the host and you blocked each other.',
       path: [pathId('room', 'Room')],
       response: S('RoomDetail'),
-      errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS'],
+      errors: ['NOT_FOUND', 'ROOM_ENDED', 'ROOM_FULL', 'FORBIDDEN', 'USER_BLOCKED', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS'],
       limit: '30 per minute (with create)',
     }),
   },
@@ -983,8 +1066,23 @@ const paths = {
           vipValidityDays: int(30, { minimum: 1 }),
           vipBenefits: arr(str('VIP badge'), { minItems: 1 }),
           roomEntryFeeCoins: intOrNull(20, { minimum: 1 }),
+          roomListenerLimit: intOrNull(50, { minimum: 2, maximum: 10000 }),
+          roomVipSeats: int(5, { minimum: 0, maximum: 10000 }),
         },
-        { optional: ['voiceCoinsPerMinute', 'videoCoinsPerMinute', 'hostSharePercent', 'vipName', 'vipPriceInr', 'vipValidityDays', 'vipBenefits', 'roomEntryFeeCoins'] },
+        {
+          optional: [
+            'voiceCoinsPerMinute',
+            'videoCoinsPerMinute',
+            'hostSharePercent',
+            'vipName',
+            'vipPriceInr',
+            'vipValidityDays',
+            'vipBenefits',
+            'roomEntryFeeCoins',
+            'roomListenerLimit',
+            'roomVipSeats',
+          ],
+        },
       ),
       response: S('Config'),
       errors: ['VALIDATION'],
@@ -1010,9 +1108,11 @@ export const SOCKET_EVENTS = [
   ['room.listener_joined', '{ roomId, listener: Peer, listenerCount }', 'Room members'],
   ['room.listener_left', '{ roomId, userId, listenerCount, removed }', 'Room members; removed = true when the host removed them'],
   ['room.ended', '{ roomId, reason? }', 'Room members; reason is "admin" when SJoy ended the room'],
+  ['room.updated', '{ roomId, isPaid, entryFee }', 'Room members: an admin made the room free or paid (only people who join later pay)'],
   ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
   ['account.warning', '{ message }', 'You: a warning from SJoy after a report (show it to the user)'],
   ['host.verification', '{ status, rejectReason? }', 'You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me'],
+  ['host.availability', '{ hostId, availability }', 'Everyone (except accounts blocked either way): a host turned online, busy or offline; update the host list'],
 ];
 
 // The overview for the app teams; the full spec adds a paragraph on the admin panel API.

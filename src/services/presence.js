@@ -41,9 +41,10 @@ export function onSocketDisconnected(userId) {
 // Ends everything that costs or earns money for this account.
 // Disconnect (default): a ringing call where this user is the host is left to the ring timeout.
 // Admin (suspend/block): every open call ends, active ones with end_reason "admin".
-export async function endUserActivity(userId, { admin = false } = {}) {
+// Deleted (the owner deleted the account): every open call ends, active ones as a normal hang-up.
+export async function endUserActivity(userId, { admin = false, deleted = false } = {}) {
   for (const c of await openCallIdsFor(userId)) {
-    if (!admin && c.status === 'ringing' && c.caller_id !== userId) continue;
+    if (!admin && !deleted && c.status === 'ringing' && c.caller_id !== userId) continue;
     await forceEndCall(c.id, admin ? 'admin' : 'hangup');
   }
   await dropUserFromRooms(userId);

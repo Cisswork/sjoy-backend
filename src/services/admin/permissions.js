@@ -37,6 +37,10 @@ const PERMISSIONS = Object.freeze({
   'live.end': ['super_admin', 'moderator'],
   // Adding or removing a user's coins by hand (refunds, fixing mistakes).
   'coins.adjust': ['super_admin', 'finance'],
+  // Turning a user's VIP membership on (free days) or off by hand.
+  'vip.manage': ['super_admin', 'finance'],
+  // Making a live voice room free or paid (at the one standard entry fee).
+  'rooms.entry': ['super_admin', 'moderator'],
 });
 
 export const PERMISSION_NAMES = Object.freeze(Object.keys(PERMISSIONS));

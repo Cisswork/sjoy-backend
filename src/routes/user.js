@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { requireActive, requireHost } from '../middleware/auth.js';
 import { uploadSingle, MB } from '../middleware/upload.js';
 import { perUser, MINUTE, HOUR } from '../middleware/rateLimit.js';
-import { listHosts, getHost } from '../services/hosts.js';
+import { listHosts, getHost, addFavorite, removeFavorite, listFavorites } from '../services/hosts.js';
 import { blockUser, unblockUser } from '../services/profile.js';
 import { listConversations, openConversation, listMessages, sendText, sendVoice, markRead } from '../services/chat.js';
 import {
@@ -42,6 +42,7 @@ const limit = {
   text: perUser(60, MINUTE),
   voice: perUser(20, MINUTE),
   block: perUser(30, MINUTE),
+  favorite: perUser(60, MINUTE),
   call: perUser(20, MINUTE),
   match: perUser(60, MINUTE),
   room: perUser(30, MINUTE),
@@ -50,9 +51,14 @@ const limit = {
   report: perUser(20, HOUR),
 };
 
-// Hosts
+// Hosts. /hosts/favorites comes before /hosts/:id so "favorites" is not read as an id.
 router.get('/hosts', async (req, res) => res.json(await listHosts(req.user, req.query)));
+router.get('/hosts/favorites', async (req, res) => res.json(await listFavorites(req.user, req.query)));
 router.get('/hosts/:id', async (req, res) => res.json(await getHost(req.user, req.params.id)));
+router.post('/hosts/:id/favorite', limit.favorite, async (req, res) => res.json(await addFavorite(req.user, req.params.id)));
+router.delete('/hosts/:id/favorite', limit.favorite, async (req, res) =>
+  res.json(await removeFavorite(req.user, req.params.id)),
+);
 
 // Chat
 router.get('/conversations', async (req, res) => res.json(await listConversations(req.user, req.query)));
@@ -90,9 +96,9 @@ router.post('/match/decline', async (req, res) => res.json(await declineMatch(re
 router.post('/match/cancel', async (req, res) => res.json(await cancelMatch(req.user)));
 
 // Rooms
-router.get('/rooms', async (req, res) => res.json(await listRooms(req.query)));
+router.get('/rooms', async (req, res) => res.json(await listRooms(req.user, req.query)));
 router.post('/rooms', requireHost, limit.room, async (req, res) => res.json(await createRoom(req.user, req.body)));
-router.get('/rooms/:id', async (req, res) => res.json(await getRoom(req.params.id)));
+router.get('/rooms/:id', async (req, res) => res.json(await getRoom(req.user, req.params.id)));
 router.post('/rooms/:id/join', limit.room, async (req, res) => res.json(await joinRoom(req.user, req.params.id)));
 router.post('/rooms/:id/leave', async (req, res) => res.json(await leaveRoom(req.user, req.params.id)));
 router.post('/rooms/:id/rtc', async (req, res) => res.json(await roomRtc(req.user, req.params.id)));

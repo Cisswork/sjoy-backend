@@ -38,9 +38,11 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `room.listener_joined` | `{ roomId, listener: Peer, listenerCount }` | Room members |
 | `room.listener_left` | `{ roomId, userId, listenerCount, removed }` | Room members; removed = true when the host removed them |
 | `room.ended` | `{ roomId, reason? }` | Room members; reason is "admin" when SJoy ended the room |
+| `room.updated` | `{ roomId, isPaid, entryFee }` | Room members: an admin made the room free or paid (only people who join later pay) |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
 | `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
 | `host.verification` | `{ status, rejectReason? }` | You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me |
+| `host.availability` | `{ hostId, availability }` | Everyone (except accounts blocked either way): a host turned online, busy or offline; update the host list |
 
 **Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; the `Rtc` schema says how to join and renew the token.
 
@@ -71,6 +73,7 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | --- | --- | --- |
 | GET | [`/v1/me`](#get-v1me--my-account) | My account |
 | PATCH | [`/v1/me`](#patch-v1me--update-display-name--bio--gender) | Update display name / bio / gender |
+| DELETE | [`/v1/me`](#delete-v1me--delete-my-account) | Delete my account |
 | POST | [`/v1/me/avatar`](#post-v1meavatar--upload-profile-photo) | Upload profile photo |
 | POST | [`/v1/me/age-confirmation`](#post-v1meage-confirmation--confirm-18) | Confirm 18+ |
 | PUT | [`/v1/me/device`](#put-v1medevice--save-push-fcm-token) | Save push (FCM) token |
@@ -91,7 +94,10 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | Method | Path | What |
 | --- | --- | --- |
 | GET | [`/v1/hosts`](#get-v1hosts--browse-hosts) | Browse hosts |
+| GET | [`/v1/hosts/favorites`](#get-v1hostsfavorites--my-favorite-hosts) | My favorite hosts |
 | GET | [`/v1/hosts/{id}`](#get-v1hostsid--host-profile) | Host profile |
+| POST | [`/v1/hosts/{id}/favorite`](#post-v1hostsidfavorite--add-host-to-favorites) | Add host to favorites |
+| DELETE | [`/v1/hosts/{id}/favorite`](#delete-v1hostsidfavorite--remove-host-from-favorites) | Remove host from favorites |
 
 **Chat**
 
@@ -203,6 +209,7 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `PROFILE_INCOMPLETE` | 403 | Set a display name first (PATCH /me) |
 | `ACCOUNT_SUSPENDED` | 403 | Account suspended by admin; only GET /me and logout work |
 | `ACCOUNT_BLOCKED` | 403 | Account blocked by admin; only GET /me and logout work |
+| `ACCOUNT_DELETED` | 403 | This account was deleted (DELETE /me) |
 | `LINK_EXPIRED` | 403 | Signed media link expired or changed; reload the messages |
 | `NOT_FOUND` | 404 | The item does not exist (or is hidden because of a block) |
 | `ALREADY_IN_CALL` | 409 | You already have an open call (or a live room) |
@@ -211,6 +218,8 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `ALREADY_APPROVED` | 409 | Host application: you are already an approved host |
 | `INVALID_STATE` | 409 | Not possible in the current state (message says why) |
 | `ROOM_ENDED` | 409 | The room has ended |
+| `ROOM_FULL` | 409 | The room has no free seat for you (the last seats may be for VIP members only) |
+| `PAYOUT_PENDING` | 409 | Account deletion: a payout request is still waiting; try again once it is paid or rejected |
 | `OFFER_EXPIRED` | 409 | Match offer expired, was used, or the host left |
 | `TOO_MANY_REQUESTS` | 429 | Rate limit hit, or 5 wrong OTP attempts |
 | `INTERNAL` | 500 | Server error |
@@ -264,7 +273,13 @@ Call rates, host share, VIP price and benefits, room fee. Changed by admin.
   "vipBenefits": [
     "VIP badge on your profile, in chat, and in voice rooms"
   ],
-  "roomEntryFeeCoins": null
+  "roomEntryFeeCoins": null,
+  "roomListenerLimit": null,
+  "roomVipSeats": 0,
+  "termsUrl": "https://example.com/terms",
+  "privacyUrl": "https://example.com/privacy",
+  "guidelinesUrl": "https://example.com/community-guidelines",
+  "supportEmail": "support@example.com"
 }
 ```
 
@@ -363,7 +378,7 @@ Creates the account on first login. After 5 wrong codes, request a new code.
 }
 ```
 
-**Errors:** `VALIDATION` (400), `OTP_INVALID` (401), `OTP_EXPIRED` (401), `TOO_MANY_REQUESTS` (429)
+**Errors:** `VALIDATION` (400), `OTP_INVALID` (401), `OTP_EXPIRED` (401), `ACCOUNT_DELETED` (403), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/auth/refresh — Get new tokens
 
@@ -495,6 +510,24 @@ Send only the fields to change. A display name is needed before calls, match, ro
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### DELETE /v1/me — Delete my account
+
+Permanent. Works for suspended and blocked accounts too (app-store rule). Ask the user to confirm first and warn that coins and unpaid earnings are lost. At once: every session is logged out, the profile (name, bio, photo, gender) is cleared, calls, the room and a match search end, and the host leaves the host list. Money, call and report records are kept as the law requires. An active account frees its phone number, so it can sign up again as a new account; a suspended or blocked account keeps its number taken (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Rate limit:** 5 per hour.
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `PAYOUT_PENDING` (409), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/me/avatar — Upload profile photo
 
@@ -836,7 +869,7 @@ The coins leave the earnings balance at once. If admin rejects, they come back. 
 
 ### GET /v1/hosts — Browse hosts
 
-Online first, then busy, then offline. Hides yourself and anyone blocked either way.
+Online first, then busy, then offline. Hides yourself and anyone blocked either way. Filters can be combined; an empty value means no filter. The socket event host.availability tells you when a host turns online, busy or offline.
 
 **Auth:** Bearer token, active account.
 
@@ -844,7 +877,9 @@ Online first, then busy, then offline. Hides yourself and anyone blocked either 
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `availability` | "online" \| "offline" \| "busy" | no | Filter |
+| `availability` | "online" \| "offline" \| "busy" | no | Only this availability |
+| `gender` | "female" \| "male" \| "other" | no | Only this gender (hosts who did not give one are left out) |
+| `q` | string | no | Search: part of the display name, any case (max 32 characters); 0-32 characters; e.g. `may` |
 | `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
 | `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
 
@@ -858,9 +893,49 @@ Online first, then busy, then offline. Hides yourself and anyone blocked either 
       "displayName": "Maya",
       "bio": "Let us talk music",
       "avatarUrl": "",
+      "gender": "female",
+      "countryIso": "IN",
       "availability": "online",
       "isVip": false,
-      "isHost": true
+      "isHost": true,
+      "isFavorite": false
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### GET /v1/hosts/favorites — My favorite hosts
+
+Newest saved first. Hosts hidden right now (blocked, suspended, no longer a host) are left out but stay saved.
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "bio": "Let us talk music",
+      "avatarUrl": "",
+      "gender": "female",
+      "countryIso": "IN",
+      "availability": "online",
+      "isVip": false,
+      "isHost": true,
+      "isFavorite": false
     }
   ],
   "nextCursor": null
@@ -871,6 +946,8 @@ Online first, then busy, then offline. Hides yourself and anyone blocked either 
 
 ### GET /v1/hosts/{id} — Host profile
 
+The host list item plus totalCalls. Your own host profile works too (preview).
+
 **Auth:** Bearer token, active account.
 
 **Path parameters**
@@ -879,7 +956,7 @@ Online first, then busy, then offline. Hides yourself and anyone blocked either 
 | --- | --- | --- | --- |
 | `id` | string | yes | Host user id; e.g. `usr_1` |
 
-**Response 200** — [HostItem](#hostitem)
+**Response 200** — [HostProfile](#hostprofile)
 
 ```json
 {
@@ -887,13 +964,67 @@ Online first, then busy, then offline. Hides yourself and anyone blocked either 
   "displayName": "Maya",
   "bio": "Let us talk music",
   "avatarUrl": "",
+  "gender": "female",
+  "countryIso": "IN",
   "availability": "online",
   "isVip": false,
-  "isHost": true
+  "isHost": true,
+  "isFavorite": false,
+  "totalCalls": 120
 }
 ```
 
 **Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### POST /v1/hosts/{id}/favorite — Add host to favorites
+
+Saving again is fine.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (with remove).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Host user id; e.g. `usr_1` |
+
+**Response 200** — [FavoriteState](#favoritestate)
+
+```json
+{
+  "ok": true,
+  "isFavorite": true
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### DELETE /v1/hosts/{id}/favorite — Remove host from favorites
+
+Removing one that is not saved is fine.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (with add).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Host user id; e.g. `usr_1` |
+
+**Response 200** — [FavoriteState](#favoritestate)
+
+```json
+{
+  "ok": true,
+  "isFavorite": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
 
 ## Chat
 
@@ -1676,7 +1807,7 @@ A skipped host is not offered again in this search.
 
 ### GET /v1/rooms — Live voice rooms
 
-Newest first.
+Newest first. Rooms of a host blocked either way are hidden.
 
 **Auth:** Bearer token, active account.
 
@@ -1699,6 +1830,8 @@ Newest first.
       "isPaid": false,
       "entryFee": 0,
       "listenerCount": 4,
+      "listenerLimit": null,
+      "vipSeats": 0,
       "host": {
         "id": "usr_5",
         "displayName": "Maya",
@@ -1743,6 +1876,8 @@ One live room per host; the host shows busy until it ends. Only the host speaks.
   "isPaid": false,
   "entryFee": 0,
   "listenerCount": 4,
+  "listenerLimit": null,
+  "vipSeats": 0,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
@@ -1755,6 +1890,8 @@ One live room per host; the host shows busy until it ends. Only the host speaks.
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `ALREADY_IN_CALL` (409), `TOO_MANY_REQUESTS` (429)
 
 ### GET /v1/rooms/{id} — Room with listeners
+
+Show entryFee and free seats before joining. NOT_FOUND when the host and you blocked each other.
 
 **Auth:** Bearer token, active account.
 
@@ -1774,6 +1911,8 @@ One live room per host; the host shows busy until it ends. Only the host speaks.
   "isPaid": false,
   "entryFee": 0,
   "listenerCount": 4,
+  "listenerLimit": null,
+  "vipSeats": 0,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
@@ -1795,7 +1934,7 @@ One live room per host; the host shows busy until it ends. Only the host speaks.
 
 ### POST /v1/rooms/{id}/join — Join as listener
 
-Paid rooms charge entryFee on every join (no refund when the room ends). A listener is in one room at a time: joining leaves the other room. Joining again while inside does nothing. Someone removed by the host cannot rejoin.
+Paid rooms charge entryFee on every join (no refund when the room ends). A listener is in one room at a time: joining leaves the other room. Joining again while inside does nothing. Someone removed by the host cannot rejoin. With a listener limit, ROOM_FULL when there is no seat; VIP members can also take the vipSeats kept for them (VIP priority access). USER_BLOCKED when the host and you blocked each other.
 
 **Auth:** Bearer token, active account.
 
@@ -1817,6 +1956,8 @@ Paid rooms charge entryFee on every join (no refund when the room ends). A liste
   "isPaid": false,
   "entryFee": 0,
   "listenerCount": 4,
+  "listenerLimit": null,
+  "vipSeats": 0,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
@@ -1834,7 +1975,7 @@ Paid rooms charge entryFee on every join (no refund when the room ends). A liste
 }
 ```
 
-**Errors:** `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `TOO_MANY_REQUESTS` (429)
+**Errors:** `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `USER_BLOCKED` (403), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `ROOM_FULL` (409), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/rooms/{id}/leave — Leave the room
 
@@ -1971,6 +2112,8 @@ Everyone gets `room.ended`. Entry fees are not refunded.
   "isPaid": false,
   "entryFee": 0,
   "listenerCount": 4,
+  "listenerLimit": null,
+  "vipSeats": 0,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
@@ -2426,6 +2569,8 @@ Paid needs roomEntryFeeCoins set (PATCH /dev/config).
   "isPaid": false,
   "entryFee": 0,
   "listenerCount": 4,
+  "listenerLimit": null,
+  "vipSeats": 0,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
@@ -2568,6 +2713,8 @@ Send at least one field.
 | `vipValidityDays` | integer | no | 1 to ∞; e.g. `30` |
 | `vipBenefits` | string[] | no |  |
 | `roomEntryFeeCoins` | integer \| null | no | 1 to ∞; e.g. `20` |
+| `roomListenerLimit` | integer \| null | no | 2 to 10000; e.g. `50` |
+| `roomVipSeats` | integer | no | 0 to 10000; e.g. `5` |
 
 ```json
 {
@@ -2580,7 +2727,9 @@ Send at least one field.
   "vipBenefits": [
     "VIP badge"
   ],
-  "roomEntryFeeCoins": 20
+  "roomEntryFeeCoins": 20,
+  "roomListenerLimit": 50,
+  "roomVipSeats": 5
 }
 ```
 
@@ -2598,7 +2747,13 @@ Send at least one field.
   "vipBenefits": [
     "VIP badge on your profile, in chat, and in voice rooms"
   ],
-  "roomEntryFeeCoins": null
+  "roomEntryFeeCoins": null,
+  "roomListenerLimit": null,
+  "roomVipSeats": 0,
+  "termsUrl": "https://example.com/terms",
+  "privacyUrl": "https://example.com/privacy",
+  "guidelinesUrl": "https://example.com/community-guidelines",
+  "supportEmail": "support@example.com"
 }
 ```
 
@@ -2611,7 +2766,7 @@ Send at least one field.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `error` | object | yes |  |
-| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "SMS_NOT_CONFIGURED" | yes |  |
+| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "SMS_NOT_CONFIGURED" | yes |  |
 | `error.message` | string | yes | e.g. `phone is required` |
 
 ### Ok
@@ -2668,15 +2823,43 @@ Another user as others see them (no phone, no balance).
 
 ### HostItem
 
+Call rates are the same for every host: show voiceCoinsPerMinute / videoCoinsPerMinute from GET /config.
+
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `usr_5` |
 | `displayName` | string | yes | e.g. `Maya` |
 | `bio` | string | yes | e.g. `Let us talk music` |
 | `avatarUrl` | string | yes |  |
+| `gender` | "female" \| "male" \| "other" \| null | yes | Optional; null when the host did not give it |
+| `countryIso` | string | yes | Country of the phone number the host signed up with; e.g. `IN` |
 | `availability` | "online" \| "busy" \| "offline" | yes |  |
 | `isVip` | boolean | yes | e.g. `false` |
 | `isHost` | boolean | yes | e.g. `true` |
+| `isFavorite` | boolean | yes | You saved this host (heart). Change with POST / DELETE /hosts/{id}/favorite; e.g. `false` |
+
+### HostProfile
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_5` |
+| `displayName` | string | yes | e.g. `Maya` |
+| `bio` | string | yes | e.g. `Let us talk music` |
+| `avatarUrl` | string | yes |  |
+| `gender` | "female" \| "male" \| "other" \| null | yes | Optional; null when the host did not give it |
+| `countryIso` | string | yes | Country of the phone number the host signed up with; e.g. `IN` |
+| `availability` | "online" \| "busy" \| "offline" | yes |  |
+| `isVip` | boolean | yes | e.g. `false` |
+| `isHost` | boolean | yes | e.g. `true` |
+| `isFavorite` | boolean | yes | You saved this host (heart). Change with POST / DELETE /hosts/{id}/favorite; e.g. `false` |
+| `totalCalls` | integer | yes | Answered calls of this host (including random matches); 0 for a new host; e.g. `120` |
+
+### FavoriteState
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `ok` | "true" | yes |  |
+| `isFavorite` | boolean | yes | e.g. `true` |
 
 ### Verification
 
@@ -2837,6 +3020,8 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `isPaid` | boolean | yes | e.g. `false` |
 | `entryFee` | integer | yes | Coins charged on each join; 0 = free; e.g. `0` |
 | `listenerCount` | integer | yes | e.g. `4` |
+| `listenerLimit` | integer \| null | yes | Most listeners the room can hold; null = no limit |
+| `vipSeats` | integer | yes | Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats; e.g. `0` |
 | `host` | [Peer](#peer) | yes |  |
 
 ### RoomDetail
@@ -2849,8 +3034,10 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `isPaid` | boolean | yes | e.g. `false` |
 | `entryFee` | integer | yes | Coins charged on each join; 0 = free; e.g. `0` |
 | `listenerCount` | integer | yes | e.g. `4` |
+| `listenerLimit` | integer \| null | yes | Most listeners the room can hold; null = no limit |
+| `vipSeats` | integer | yes | Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats; e.g. `0` |
 | `host` | [Peer](#peer) | yes |  |
-| `listeners` | [Peer](#peer)[] | yes |  |
+| `listeners` | [Peer](#peer)[] | yes | VIP members first, then in the order they joined |
 
 ### Gift
 
@@ -2938,8 +3125,8 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `voiceCoinsPerMinute` | integer | yes | e.g. `4` |
-| `videoCoinsPerMinute` | integer | yes | e.g. `6` |
+| `voiceCoinsPerMinute` | integer | yes | Same for every host. Show it on host cards and before a call; e.g. `4` |
+| `videoCoinsPerMinute` | integer | yes | Same for every host; e.g. `6` |
 | `hostSharePercent` | integer | yes | e.g. `40` |
 | `platformSharePercent` | integer | yes | e.g. `60` |
 | `vipName` | string | yes | e.g. `VIP` |
@@ -2947,3 +3134,9 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `vipValidityDays` | integer | yes | e.g. `30` |
 | `vipBenefits` | string[] | yes |  |
 | `roomEntryFeeCoins` | integer \| null | yes | Fee for rooms marked paid; null = no paid rooms |
+| `roomListenerLimit` | integer \| null | yes | Most listeners one room can hold; null = no limit |
+| `roomVipSeats` | integer | yes | Of those, the last seats only VIP members can take (VIP priority access); 0 without a limit; e.g. `0` |
+| `termsUrl` | string \| null | yes | Terms & Conditions page; null until set; e.g. `https://example.com/terms` |
+| `privacyUrl` | string \| null | yes | Privacy Policy page; null until set; e.g. `https://example.com/privacy` |
+| `guidelinesUrl` | string \| null | yes | Community guidelines page; null until set; e.g. `https://example.com/community-guidelines` |
+| `supportEmail` | string \| null | yes | Where users write for help (suspended accounts, payouts); null until set; e.g. `support@example.com` |

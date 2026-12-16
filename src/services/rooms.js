@@ -1,17 +1,20 @@
 // Public voice rooms. Only the host speaks; listeners have no mic.
 // Paid rooms use the one global fee (roomEntryFeeCoins). Each join of a paid room charges once.
+// With a listener limit (roomListenerLimit), the last roomVipSeats seats are only for VIP members.
+// Rooms of a host blocked either way are hidden and cannot be joined.
 import { db } from '../db/knex.js';
-import { validation, forbidden, notFound, alreadyInCall, roomEnded, invalidState } from '../lib/errors.js';
+import { validation, forbidden, notFound, alreadyInCall, roomEnded, invalidState, roomFull, userBlocked } from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId, toId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
 import { requireReady, requireName } from '../lib/guards.js';
 import { pageParams, finishPage, cursorId } from '../lib/pagination.js';
-import { getSettings, roomFee, splitShare } from './settings.js';
+import { getSettings, roomFee, splitShare, roomSeatLimit, roomVipSeats } from './settings.js';
 import { lockUser, debitCoins, creditEarnings } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
 import { hasOpenCall } from './calls.js';
-import { peer, loadUsers } from './serializers.js';
+import { peer, loadUsers, isVipActive } from './serializers.js';
+import { isBlockedEitherWay } from './blocks.js';
 import { emitToVoiceRoom, joinVoiceRoom, leaveVoiceRoom, closeVoiceRoom } from './realtime.js';
 import { rtcCredentials } from './rtc.js';
 
@@ -24,6 +27,9 @@ function serializeRoom(room, host, listenerCount, settings) {
     isPaid: fee > 0,
     entryFee: fee,
     listenerCount,
+    // null: no limit. vipSeats of them are only for VIP members.
+    listenerLimit: roomSeatLimit(settings, true),
+    vipSeats: roomVipSeats(settings),
     host: peer(host),
   };
 }
@@ -47,15 +53,18 @@ async function roomObject(roomId, q = db) {
   return serializeRoom(room, host, await listenerCount(q, roomId), await getSettings(q));
 }
 
+// Listeners: VIP members first (VIP priority), then in the order they joined.
 async function roomDetail(roomId) {
   const base = await roomObject(roomId);
   const rows = await db('room_participants as p')
     .join('users as u', 'u.id', 'p.user_id')
     .where('p.room_id', roomId)
     .whereNull('p.left_at')
-    .orderBy('p.joined_at', 'asc')
+    .orderBy([{ column: 'p.joined_at', order: 'asc' }, { column: 'p.id', order: 'asc' }])
     .select('u.*');
-  return { ...base, listeners: rows.map((u) => peer(u)) };
+  const now = new Date();
+  const listeners = [...rows.filter((u) => isVipActive(u, now)), ...rows.filter((u) => !isVipActive(u, now))];
+  return { ...base, listeners: listeners.map((u) => peer(u)) };
 }
 
 function roomIdFrom(param) {
@@ -68,9 +77,20 @@ const lockRoom = (trx, id) => trx('rooms').where({ id }).forUpdate().first();
 const currentParticipation = (q, roomId, userId) =>
   q('room_participants').where({ room_id: roomId, user_id: userId }).whereNull('left_at').first();
 
-export async function listRooms(query) {
+// Rooms whose host and the viewer have not blocked each other.
+const notBlockedHost = (viewerId) =>
+  function () {
+    this.select(1)
+      .from('blocks as b')
+      .whereRaw('((b.blocker_id = ? AND b.blocked_id = rooms.host_id) OR (b.blocker_id = rooms.host_id AND b.blocked_id = ?))', [
+        viewerId,
+        viewerId,
+      ]);
+  };
+
+export async function listRooms(user, query) {
   const { limit, cursor } = pageParams(query, { defaultLimit: 20, maxLimit: 50 });
-  const q = db('rooms').where({ status: 'live' });
+  const q = db('rooms').where({ status: 'live' }).whereNotExists(notBlockedHost(user.id));
   const before = cursorId(cursor);
   if (before) q.where('id', '<', before);
   const rows = await q.orderBy('id', 'desc').limit(limit + 1);
@@ -86,9 +106,13 @@ export async function listRooms(query) {
   };
 }
 
-export async function getRoom(idParam) {
+export async function getRoom(user, idParam) {
   const id = roomIdFrom(idParam);
-  if (!(await db('rooms').where({ id }).first('id'))) throw notFound('Room not found');
+  const room = await db('rooms').where({ id }).first('id', 'host_id');
+  // Blocked either way looks the same as missing, like the host list.
+  if (!room || (room.host_id !== user.id && (await isBlockedEitherWay(db, user.id, room.host_id)))) {
+    throw notFound('Room not found');
+  }
   return roomDetail(id);
 }
 
@@ -203,12 +227,20 @@ export async function joinRoom(user, idParam) {
     // Lock the account before any plain read, so two joins of different rooms by the same user
     // run one after the other and the second one sees (and leaves) the first room.
     // Order is always room -> user, the same as gifts and room end.
-    await lockUser(trx, user.id);
+    const me = await lockUser(trx, user.id);
     if (room.status !== 'live') throw roomEnded();
     if (room.host_id === user.id) throw forbidden('You are the host of this room');
     if (await currentParticipation(trx, roomId, user.id)) return { joined: false, left: [] };
     const removed = await trx('room_participants').where({ room_id: roomId, user_id: user.id, removed: true }).first('id');
     if (removed) throw forbidden('The host removed you from this room');
+    if (await isBlockedEitherWay(trx, user.id, room.host_id)) throw userBlocked('You cannot join this room');
+
+    // Seats. The room row is locked, so two joins cannot both take the last seat.
+    const isVip = isVipActive(me);
+    const seats = roomSeatLimit(settings, isVip);
+    if (seats !== null && (await listenerCount(trx, roomId)) >= seats) {
+      throw roomFull(isVip || roomVipSeats(settings) === 0 ? 'This room is full' : 'This room is full. Only VIP seats are left.');
+    }
 
     // A listener is in one room at a time.
     const left = await leaveRoomsOf(trx, user.id, roomId);

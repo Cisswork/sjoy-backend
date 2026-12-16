@@ -122,6 +122,25 @@ async function waitUntil(fn, ms = 10000) {
   return null;
 }
 
+// A logged-in account with a name and the 18+ confirmation (ready for calls, rooms, gifts).
+async function readyUser(name) {
+  const u = await login();
+  await api('PATCH', '/me', { token: u.token, body: { displayName: name } });
+  await api('POST', '/me/age-confirmation', { token: u.token, body: { confirmed: true } });
+  return u;
+}
+
+// A ready account with an active VIP membership (paid through the dev route).
+async function vipUser(name = 'Vip') {
+  const u = await readyUser(name);
+  const o = await api('POST', '/vip/orders', { token: u.token });
+  await api('POST', `/dev/payments/orders/${o.body.id}/mark-paid`, { dev: true });
+  return u;
+}
+
+// Events that arrived after index `from`.
+const eventsSince = (s, from, event, pred = () => true) => s.events.slice(from).filter((e) => e.event === event && pred(e.payload));
+
 async function main() {
   if (!OTP || !DEV_KEY) throw new Error('Smoke test needs OTP_DEV_CODE and DEV_ROUTES_KEY in .env');
 
@@ -130,6 +149,11 @@ async function main() {
   const cfg = await api('GET', '/config');
   originalConfig = cfg.body;
   check('GET /config', cfg.status === 200 && cfg.body.hostSharePercent + cfg.body.platformSharePercent === 100, cfg.body);
+  check(
+    'config has room limit, VIP seats and legal links',
+    ['roomListenerLimit', 'roomVipSeats', 'termsUrl', 'privacyUrl', 'guidelinesUrl', 'supportEmail'].every((k) => k in cfg.body),
+    cfg.body,
+  );
 
   section('Auth validation');
   const bad = async (body) => code(await api('POST', '/auth/otp/send', { body }));
@@ -235,6 +259,48 @@ async function main() {
   check('host detail', (await api('GET', `/hosts/${H.id}`, { token: A.token })).body.displayName === 'Maya');
   check('non-host detail -> 404', (await api('GET', `/hosts/${C.id}`, { token: A.token })).status === 404);
   check('bad limit -> 400', (await api('GET', '/hosts?limit=500', { token: A.token })).status === 400);
+  check('host item: gender, countryIso, isFavorite', 'gender' in listed && listed.countryIso === 'IN' && listed.isFavorite === false, listed);
+  await api('PATCH', '/me', { token: H.token, body: { gender: 'female' } });
+  const byGender = await api('GET', '/hosts?gender=female&limit=50', { token: A.token });
+  check('gender filter keeps her', byGender.body.items.some((h) => h.id === H.id) && byGender.body.items.every((h) => h.gender === 'female'), byGender.body);
+  check('gender=male leaves her out', !(await api('GET', '/hosts?gender=male&limit=50', { token: A.token })).body.items.some((h) => h.id === H.id));
+  check('bad gender filter -> 400', code(await api('GET', '/hosts?gender=robot', { token: A.token })) === 'VALIDATION');
+  check('empty filter = no filter', (await api('GET', '/hosts?gender=&q=&limit=50', { token: A.token })).body.items.some((h) => h.id === H.id));
+  const found = await api('GET', '/hosts?q=mAy&limit=50', { token: A.token });
+  check('search: part of the name, any case', found.body.items.some((h) => h.id === H.id) && found.body.items.every((h) => /may/i.test(h.displayName)), found.body);
+  check('search with no match', (await api('GET', '/hosts?q=zzqqxxnobody', { token: A.token })).body.items.length === 0);
+  check('search treats % as text', (await api('GET', `/hosts?q=${encodeURIComponent('%')}&limit=50`, { token: A.token })).body.items.every((h) => h.displayName.includes('%')));
+  check('search over 32 characters -> 400', code(await api('GET', `/hosts?q=${'a'.repeat(33)}`, { token: A.token })) === 'VALIDATION');
+  check('search + availability together', (await api('GET', '/hosts?q=maya&availability=offline&limit=50', { token: A.token })).body.items.every((h) => h.availability === 'offline'));
+  const detail = await api('GET', `/hosts/${H.id}`, { token: A.token });
+  check('host detail: totalCalls 0, isFavorite false', detail.body.totalCalls === 0 && detail.body.isFavorite === false && detail.body.gender === 'female', detail.body);
+  check('own host profile works (preview)', (await api('GET', `/hosts/${H.id}`, { token: H.token })).status === 200);
+
+  // Favorites
+  const fav = await api('POST', `/hosts/${H.id}/favorite`, { token: A.token });
+  check('add favorite', fav.body.ok === true && fav.body.isFavorite === true, fav.body);
+  check('add favorite again is fine', (await api('POST', `/hosts/${H.id}/favorite`, { token: A.token })).body.isFavorite === true);
+  check('list item isFavorite', (await api('GET', '/hosts?limit=50', { token: A.token })).body.items.find((h) => h.id === H.id)?.isFavorite === true);
+  check('detail isFavorite', (await api('GET', `/hosts/${H.id}`, { token: A.token })).body.isFavorite === true);
+  check('someone else does not see it as favorite', (await api('GET', `/hosts/${H.id}`, { token: C.token })).body.isFavorite === false);
+  check('favorite a non-host -> 404', code(await api('POST', `/hosts/${C.id}/favorite`, { token: A.token })) === 'NOT_FOUND');
+  check('favorite yourself -> 400', code(await api('POST', `/hosts/${H.id}/favorite`, { token: H.token })) === 'VALIDATION');
+  check('favorite bad id -> 404', code(await api('POST', '/hosts/usr_x/favorite', { token: A.token })) === 'NOT_FOUND');
+  const otherHost = (await api('GET', '/hosts?limit=50', { token: A.token })).body.items.find((h) => h.id !== H.id);
+  if (otherHost) {
+    await sleep(5);
+    await api('POST', `/hosts/${otherHost.id}/favorite`, { token: A.token });
+    const p1 = await api('GET', '/hosts/favorites?limit=1', { token: A.token });
+    check('favorites: newest first, paged', p1.body.items[0]?.id === otherHost.id && !!p1.body.nextCursor, p1.body);
+    const p2 = await api('GET', `/hosts/favorites?limit=1&cursor=${p1.body.nextCursor}`, { token: A.token });
+    check('favorites: second page', p2.body.items[0]?.id === H.id && p2.body.items[0].isFavorite === true, p2.body);
+    const un = await api('DELETE', `/hosts/${otherHost.id}/favorite`, { token: A.token });
+    check('remove favorite', un.body.ok === true && un.body.isFavorite === false, un.body);
+    check('remove again is fine', (await api('DELETE', `/hosts/${otherHost.id}/favorite`, { token: A.token })).status === 200);
+  }
+  const favList = await api('GET', '/hosts/favorites', { token: A.token });
+  check('favorites list', favList.body.items.length === 1 && favList.body.items[0].id === H.id, favList.body);
+  check('favorites bad cursor -> 400', code(await api('GET', '/hosts/favorites?cursor=bad', { token: A.token })) === 'VALIDATION');
 
   section('Coins');
   check('call with 0 coins -> 402', code(await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } })) === 'INSUFFICIENT_COINS');
@@ -265,6 +331,13 @@ async function main() {
   const badSock = connect('nope');
   check('socket rejects bad token', await badSock.ready.then(() => false, () => true));
   badSock.socket.close();
+
+  // host.availability reaches everyone connected.
+  await Promise.all([sA.ready, sH.ready]);
+  await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'offline' } });
+  check('host.availability offline reaches others', !!(await sA.waitFor('host.availability', (p) => p.hostId === H.id && p.availability === 'offline')));
+  await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } });
+  check('host.availability online reaches others', !!(await sA.waitFor('host.availability', (p) => p.hostId === H.id && p.availability === 'online')));
 
   section('Call: accept, per-minute billing, hangup');
   const call = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } });
@@ -375,22 +448,55 @@ async function main() {
   check('blocked: host not listed', !(await api('GET', '/hosts?limit=50', { token: A.token })).body.items.some((h) => h.id === H.id));
   check('blocked: host detail -> 404', (await api('GET', `/hosts/${H.id}`, { token: A.token })).status === 404);
   check('block self rejected', code(await api('POST', `/users/${A.id}/block`, { token: A.token })) === 'VALIDATION');
+  check('blocked: favorite hidden from favorites', !(await api('GET', '/hosts/favorites', { token: A.token })).body.items.some((h) => h.id === H.id));
+  check('blocked: cannot add favorite', code(await api('POST', `/hosts/${H.id}/favorite`, { token: A.token })) === 'NOT_FOUND');
+  const fromA = sA.events.length;
+  const fromC = sC.events.length;
+  await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'offline' } });
+  check('blocked: others still get host.availability', !!(await sC.waitFor('host.availability', (p) => p.hostId === H.id && p.availability === 'offline')));
+  check('blocked: the blocker does not', eventsSince(sA, fromA, 'host.availability', (p) => p.hostId === H.id).length === 0 && eventsSince(sC, fromC, 'host.availability').length > 0);
+  await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } });
   await api('DELETE', `/users/${H.id}/block`, { token: A.token });
   check('unblock restores thread', (await api('GET', '/conversations', { token: H.token })).body.items.some((c) => c.id === conv.body.id));
+  check('unblock brings the favorite back', (await api('GET', '/hosts/favorites', { token: A.token })).body.items.some((h) => h.id === H.id));
 
   section('Rooms and gifts');
   check('non-host cannot create room', code(await api('POST', '/rooms', { token: A.token, body: { name: 'x' } })) === 'HOST_NOT_APPROVED');
   const room = await api('POST', '/rooms', { token: H.token, body: { name: 'Night talk' } });
   check('create room', room.body.status === 'live' && room.body.entryFee === 0 && room.body.listenerCount === 0, room.body);
+  check('no listener limit by default', room.body.listenerLimit === null && room.body.vipSeats === 0, room.body);
   check('second live room -> 409', code(await api('POST', '/rooms', { token: H.token, body: { name: 'Two' } })) === 'ALREADY_IN_CALL');
   check('host busy during room', (await api('GET', `/hosts/${H.id}`, { token: A.token })).body.availability === 'busy');
   check('room listed', (await api('GET', '/rooms', { token: A.token })).body.items.some((r) => r.id === room.body.id));
+  await api('POST', `/users/${H.id}/block`, { token: C.token });
+  check('blocked: room hidden from the list', !(await api('GET', '/rooms?limit=50', { token: C.token })).body.items.some((r) => r.id === room.body.id));
+  check('blocked: room detail -> 404', code(await api('GET', `/rooms/${room.body.id}`, { token: C.token })) === 'NOT_FOUND');
+  check('blocked: join -> USER_BLOCKED', code(await api('POST', `/rooms/${room.body.id}/join`, { token: C.token })) === 'USER_BLOCKED');
+  await api('DELETE', `/users/${H.id}/block`, { token: C.token });
+  check('unblocked: room visible again', (await api('GET', `/rooms/${room.body.id}`, { token: C.token })).status === 200);
   const join = await api('POST', `/rooms/${room.body.id}/join`, { token: A.token });
   check('join free room', join.body.listenerCount === 1 && join.body.listeners[0]?.id === A.id, join.body);
   check('host got room.listener_joined', !!(await sH.waitFor('room.listener_joined', (p) => p.roomId === room.body.id)));
   const balBefore = (await api('GET', '/me', { token: A.token })).body.coinBalance;
   await api('POST', `/rooms/${room.body.id}/join`, { token: A.token });
   check('join twice does not charge or duplicate', (await api('GET', `/rooms/${room.body.id}`, { token: A.token })).body.listenerCount === 1 && (await api('GET', '/me', { token: A.token })).body.coinBalance === balBefore);
+
+  // Seats: limit 2, the last 1 only for VIP members. A (not VIP yet) is inside.
+  await api('PATCH', '/dev/config', { dev: true, body: { roomListenerLimit: 2, roomVipSeats: 1 } });
+  const limited = await api('GET', `/rooms/${room.body.id}`, { token: C.token });
+  check('room shows the limit and VIP seats', limited.body.listenerLimit === 2 && limited.body.vipSeats === 1, limited.body);
+  const fullJoin = await api('POST', `/rooms/${room.body.id}/join`, { token: C.token });
+  check('non-VIP -> ROOM_FULL when only VIP seats are left', code(fullJoin) === 'ROOM_FULL' && /VIP/.test(fullJoin.body.error.message), fullJoin.body);
+  const V = await vipUser('Vee');
+  const vJoin = await api('POST', `/rooms/${room.body.id}/join`, { token: V.token });
+  check('VIP takes the VIP seat', vJoin.status === 200 && vJoin.body.listenerCount === 2, vJoin.body);
+  check('VIP listed first', vJoin.body.listeners[0]?.id === V.id && vJoin.body.listeners[1]?.id === A.id, vJoin.body.listeners);
+  const V2 = await vipUser('Vee two');
+  const fullVip = await api('POST', `/rooms/${room.body.id}/join`, { token: V2.token });
+  check('every seat taken -> ROOM_FULL for VIP too', code(fullVip) === 'ROOM_FULL' && fullVip.body.error.message === 'This room is full', fullVip.body);
+  check('already inside: join again is fine when full', (await api('POST', `/rooms/${room.body.id}/join`, { token: A.token })).status === 200);
+  await api('POST', `/rooms/${room.body.id}/leave`, { token: V.token });
+  await api('PATCH', '/dev/config', { dev: true, body: { roomListenerLimit: null, roomVipSeats: 0 } });
   check('cannot make room paid before fee is set', (await api('POST', `/dev/rooms/${room.body.id}/paid`, { dev: true, body: { isPaid: true } })).status === 409);
   await api('PATCH', '/dev/config', { dev: true, body: { roomEntryFeeCoins: 20 } });
   const paid = await api('POST', `/dev/rooms/${room.body.id}/paid`, { dev: true, body: { isPaid: true } });
@@ -493,6 +599,57 @@ async function main() {
   check('suspended account socket dropped', !!(await waitUntil(async () => !sH.socket.connected, 3000)));
   await api('POST', `/dev/users/${H.id}/status`, { dev: true, body: { status: 'active' } });
 
+  section('Account deletion');
+  const D = await readyUser('Dee');
+  const dAv = await api('POST', '/me/avatar', { token: D.token, form: fileForm({}, { file: [PNG, 'a.png', 'image/png'] }) });
+  const dConv = await api('POST', '/conversations', { token: D.token, body: { userId: A.id } });
+  await api('POST', `/conversations/${dConv.body.id}/messages`, { token: D.token, body: { type: 'text', text: 'bye soon' } });
+  const sD = connect(D.token);
+  await sD.ready;
+  const del = await api('DELETE', '/me', { token: D.token });
+  check('delete my account', del.status === 200 && del.body.ok === true, del.body);
+  check('token dead after delete', (await api('GET', '/me', { token: D.token })).status === 401);
+  check('refresh dead after delete', (await api('POST', '/auth/refresh', { body: { refreshToken: D.refresh } })).status === 401);
+  check('socket dropped after delete', !!(await waitUntil(async () => !sD.socket.connected, 3000)));
+  check('profile photo file removed', (await fetch(dAv.body.avatarUrl)).status === 404);
+  const aList = await api('GET', '/conversations', { token: A.token });
+  const dPeer = aList.body.items.find((c) => c.id === dConv.body.id)?.peer;
+  check('the other side sees "Deleted user"', dPeer?.displayName === 'Deleted user' && dPeer.avatarUrl === '', dPeer);
+  check('cannot open a chat with a deleted account', code(await api('POST', '/conversations', { token: A.token, body: { userId: D.id } })) === 'NOT_FOUND');
+  const dAgain = await login(D.phone);
+  check('same number signs up as a new account', dAgain.isNewUser === true && dAgain.id !== D.id, dAgain);
+
+  // A host with a live room, a listener and a payout waiting.
+  const H2 = await readyUser('Hana');
+  await applyAs(H2, { age: 26, fullName: 'Hana Shah' });
+  await api('POST', `/dev/hosts/${H2.id}/approve`, { dev: true });
+  await api('PATCH', '/host/availability', { token: H2.token, body: { availability: 'online' } });
+  await api('POST', `/hosts/${H2.id}/favorite`, { token: A.token });
+  const h2Room = await api('POST', '/rooms', { token: H2.token, body: { name: 'Last night' } });
+  await api('POST', `/rooms/${h2Room.body.id}/join`, { token: A.token });
+  const pricey = (await api('GET', '/gifts', { token: A.token })).body.items.find((x) => x.priceCoins >= 3);
+  await api('POST', `/rooms/${h2Room.body.id}/gifts`, { token: A.token, body: { giftId: pricey.id } });
+  const h2Payout = await api('POST', '/host/payouts', { token: H2.token, body: { coins: 1, method: 'upi', details: { vpa: 'hana@upi' } } });
+  check('host has a payout waiting', h2Payout.body.status === 'pending', h2Payout.body);
+  check('delete with a payout waiting -> PAYOUT_PENDING', code(await api('DELETE', '/me', { token: H2.token })) === 'PAYOUT_PENDING');
+  check('still a working account', (await api('GET', '/me', { token: H2.token })).status === 200);
+  await api('POST', `/dev/payouts/${h2Payout.body.id}/reject`, { dev: true, body: { reason: 'Test' } });
+  check('host deletes after the payout is settled', (await api('DELETE', '/me', { token: H2.token })).body?.ok === true);
+  check('their live room ended for listeners', !!(await sA.waitFor('room.ended', (p) => p.roomId === h2Room.body.id)));
+  check('host gone from the host list', !(await api('GET', '/hosts?limit=50', { token: A.token })).body.items.some((h) => h.id === H2.id));
+  check('host detail -> 404', (await api('GET', `/hosts/${H2.id}`, { token: A.token })).status === 404);
+  check('removed from favorites', !(await api('GET', '/hosts/favorites', { token: A.token })).body.items.some((h) => h.id === H2.id));
+  check('host.availability offline sent', !!(await sA.waitFor('host.availability', (p) => p.hostId === H2.id && p.availability === 'offline')));
+
+  // A suspended account can delete too, but its number stays taken.
+  const S2 = await readyUser('Sus');
+  await api('POST', `/dev/users/${S2.id}/status`, { dev: true, body: { status: 'suspended' } });
+  check('suspended account can delete', (await api('DELETE', '/me', { token: S2.token })).body?.ok === true);
+  const sPhone = { countryIso: 'IN', dialCode: '91', phone: S2.phone };
+  await api('POST', '/auth/otp/send', { body: sPhone });
+  check('its number cannot sign up again -> ACCOUNT_DELETED', code(await api('POST', '/auth/otp/verify', { body: { ...sPhone, code: OTP } })) === 'ACCOUNT_DELETED');
+  check('dev status cannot bring a deleted account back', code(await api('POST', `/dev/users/${S2.id}/status`, { dev: true, body: { status: 'active' } })) === 'NOT_FOUND');
+
   section('Refresh and logout');
   const r1 = await api('POST', '/auth/refresh', { body: { refreshToken: A.refresh } });
   check('refresh', r1.status === 200 && r1.body.accessToken && r1.body.refreshToken !== A.refresh, r1.body);
@@ -512,8 +669,8 @@ try {
 } finally {
   // Put shared config back even if a step failed.
   if (originalConfig) {
-    const { voiceCoinsPerMinute, roomEntryFeeCoins } = originalConfig;
-    await api('PATCH', '/dev/config', { dev: true, body: { voiceCoinsPerMinute, roomEntryFeeCoins } }).catch(() => {});
+    const { voiceCoinsPerMinute, roomEntryFeeCoins, roomListenerLimit = null, roomVipSeats = 0 } = originalConfig;
+    await api('PATCH', '/dev/config', { dev: true, body: { voiceCoinsPerMinute, roomEntryFeeCoins, roomListenerLimit, roomVipSeats } }).catch(() => {});
   }
   console.log(`\n${passed} passed, ${failures.length} failed`);
   if (failures.length) {

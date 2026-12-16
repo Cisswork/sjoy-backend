@@ -14,6 +14,7 @@ import {
   userCalls,
   userPayments,
   userReports,
+  setUserVip,
 } from '../services/admin/users.js';
 import { listHostApplications, getHostApplication, approveHost, rejectHost, kycDocument } from '../services/admin/hosts.js';
 import { listAudit } from '../services/admin/audit.js';
@@ -31,7 +32,7 @@ import {
 } from '../services/admin/catalog.js';
 import { listAdmins, createAdmin, updateAdmin, setAdminStatus, resetAdminPassword } from '../services/admin/admins.js';
 import { listReports, getReport, reviewReport } from '../services/admin/reports.js';
-import { liveNow, endCallByAdmin, endRoomByAdmin } from '../services/admin/live.js';
+import { liveNow, endCallByAdmin, endRoomByAdmin, setRoomEntryByAdmin } from '../services/admin/live.js';
 import { adjustCoins } from '../services/admin/coins.js';
 
 const router = Router();
@@ -74,6 +75,9 @@ router.post('/users/:id/status', allow('users.status'), async (req, res) =>
 );
 router.post('/users/:id/coins', allow('coins.adjust'), perAdmin(60, 15 * MINUTE), async (req, res) =>
   res.json(await adjustCoins(req.ctx, req.params.id, req.body)),
+);
+router.post('/users/:id/vip', allow('vip.manage'), perAdmin(60, 15 * MINUTE), async (req, res) =>
+  res.json(await setUserVip(req.ctx, req.params.id, req.body)),
 );
 
 router.get('/hosts', allow('hosts.view'), async (req, res) => res.json(await listHostApplications(req.query)));
@@ -135,6 +139,9 @@ router.post('/reports/:id/review', allow('reports.review'), async (req, res) =>
 router.get('/live', allow('live.view'), async (req, res) => res.json(await liveNow()));
 router.post('/calls/:id/end', allow('live.end'), async (req, res) => res.json(await endCallByAdmin(req.ctx, req.params.id, req.body)));
 router.post('/rooms/:id/end', allow('live.end'), async (req, res) => res.json(await endRoomByAdmin(req.ctx, req.params.id, req.body)));
+router.post('/rooms/:id/entry', allow('rooms.entry'), async (req, res) =>
+  res.json(await setRoomEntryByAdmin(req.ctx, req.params.id, req.body)),
+);
 
 router.get('/audit-logs', allow('audit.view'), async (req, res) => res.json(await listAudit(req.query)));
 

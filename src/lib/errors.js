@@ -25,6 +25,10 @@ export const invalidState = (m) => new AppError(409, 'INVALID_STATE', m);
 export const alreadyPending = () => new AppError(409, 'ALREADY_PENDING', 'Your host application is already under review');
 export const alreadyApproved = () => new AppError(409, 'ALREADY_APPROVED', 'You are already an approved host');
 export const roomEnded = () => new AppError(409, 'ROOM_ENDED', 'This room has ended');
+export const roomFull = (m = 'This room is full') => new AppError(409, 'ROOM_FULL', m);
+export const payoutPending = () =>
+  new AppError(409, 'PAYOUT_PENDING', 'You have a payout request in progress. Wait until it is paid or rejected.');
+export const accountDeleted = () => new AppError(403, 'ACCOUNT_DELETED', 'This account was deleted');
 export const offerExpired = (m = 'This match offer has expired') => new AppError(409, 'OFFER_EXPIRED', m);
 export const tooManyRequests = (m = 'Too many requests. Please try again later.') =>
   new AppError(429, 'TOO_MANY_REQUESTS', m);
