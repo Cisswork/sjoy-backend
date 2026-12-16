@@ -16,6 +16,7 @@ import { settlePayout } from '../services/earnings.js';
 import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
 import { endUserActivity } from '../services/presence.js';
 import { disconnectUser } from '../services/realtime.js';
+import { purgeDeletedPhones } from '../services/profile.js';
 
 const router = Router();
 
@@ -66,6 +67,15 @@ router.post('/users/:id/status', async (req, res) => {
     disconnectUser(id);
   }
   res.json(account(await db('users').where({ id }).first()));
+});
+
+// Runs the 180-day phone clean-up now, or as if it were `asOf` (to test it without waiting).
+router.post('/jobs/purge-deleted-phones', async (req, res) => {
+  const { asOf } = parse(
+    z.object({ asOf: z.iso.datetime({ offset: true, message: 'asOf must be an ISO date-time' }).optional() }),
+    req.body ?? {},
+  );
+  res.json({ purged: await purgeDeletedPhones(asOf ? new Date(asOf) : new Date()) });
 });
 
 const settingsSchema = z

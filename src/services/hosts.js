@@ -185,12 +185,39 @@ function visibleHosts(viewerId) {
     });
 }
 
+// Full years from `since` to `now`.
+function yearsBetween(since, now) {
+  const s = new Date(since);
+  let years = now.getUTCFullYear() - s.getUTCFullYear();
+  if (now.getUTCMonth() < s.getUTCMonth() || (now.getUTCMonth() === s.getUTCMonth() && now.getUTCDate() < s.getUTCDate())) years -= 1;
+  return Math.max(0, years);
+}
+
+// The age each host typed in their approved application, plus the full years since they applied,
+// so it does not stay stuck. Hosts without an approved application are left out.
+async function hostAges(ids, now = new Date()) {
+  if (!ids.length) return new Map();
+  const rows = await db('host_verifications')
+    .where({ status: 'approved' })
+    .whereIn('user_id', ids)
+    .orderBy('id', 'desc')
+    .select('user_id', 'age', 'submitted_at');
+  const ages = new Map();
+  for (const v of rows) {
+    if (!ages.has(v.user_id)) ages.set(v.user_id, v.age + yearsBetween(v.submitted_at, now));
+  }
+  return ages;
+}
+
 async function hostItems(viewerId, rows) {
   const ids = rows.map((u) => u.id);
-  const favorites = ids.length
-    ? new Set(await db('host_favorites').where({ user_id: viewerId }).whereIn('host_id', ids).pluck('host_id'))
-    : new Set();
-  return rows.map((u) => hostItem(u, { isFavorite: favorites.has(u.id) }));
+  const [favorites, ages] = await Promise.all([
+    ids.length
+      ? db('host_favorites').where({ user_id: viewerId }).whereIn('host_id', ids).pluck('host_id').then((x) => new Set(x))
+      : new Set(),
+    hostAges(ids),
+  ]);
+  return rows.map((u) => hostItem(u, { isFavorite: favorites.has(u.id), age: ages.get(u.id) }));
 }
 
 // Treats LIKE wildcards in a search as plain text.
@@ -230,8 +257,9 @@ export async function getHost(viewer, idParam) {
   const u = await db('users').where({ id, host_verification: 'approved', status: 'active' }).first();
   // Blocked either way looks the same as missing, like the host list.
   if (!u || (await isBlockedEitherWay(db, viewer.id, id))) throw notFound('Host not found');
-  const [favorite, calls] = await Promise.all([
+  const [favorite, ages, calls] = await Promise.all([
     db('host_favorites').where({ user_id: viewer.id, host_id: id }).first('host_id'),
+    hostAges([id]),
     // Calls that were answered, as caller or callee (random matches included).
     db('calls')
       .where((w) => w.where('caller_id', id).orWhere('callee_id', id))
@@ -239,7 +267,7 @@ export async function getHost(viewer, idParam) {
       .count({ n: '*' })
       .first(),
   ]);
-  return { ...hostItem(u, { isFavorite: !!favorite }), totalCalls: Number(calls?.n ?? 0) };
+  return { ...hostItem(u, { isFavorite: !!favorite, age: ages.get(id) }), totalCalls: Number(calls?.n ?? 0) };
 }
 
 // ---------- Favorites ----------
@@ -281,5 +309,5 @@ export async function listFavorites(user, query) {
   }
   const rows = await q.orderBy([{ column: 'f.created_at', order: 'desc' }, { column: 'u.id', order: 'desc' }]).limit(limit + 1);
   const page = finishPage(rows, limit, (u) => ({ at: new Date(u.fav_at).getTime(), id: u.id }));
-  return { items: page.items.map((u) => hostItem(u, { isFavorite: true })), nextCursor: page.nextCursor };
+  return { items: await hostItems(user.id, page.items), nextCursor: page.nextCursor };
 }

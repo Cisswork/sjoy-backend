@@ -70,7 +70,7 @@ export function adminSpec(h) {
         avatarUrl: str(''),
         countryIso: str('IN'),
         dialCode: str('91'),
-        phone: str('9876543210', { description: 'For a deleted account, the number it had' }),
+        phone: strOrNull('9876543210', { description: 'For a deleted account, the number it had; null once it was removed, 180 days after the deletion' }),
         status: oneOfStr(['active', 'suspended', 'blocked', 'deleted'], 'active', { description: 'deleted = the owner deleted the account in the app (cannot be changed)' }),
         deletedAt: timeOrNull(null, { description: 'When the owner deleted the account' }),
         isVip: bool(false),
@@ -381,7 +381,7 @@ export function adminSpec(h) {
       allOf: [
         S('AdminOrder'),
         obj({
-          user: obj({ id: id('usr', 12), displayName: str('Asha'), avatarUrl: str(''), dialCode: str('91'), phone: str('9876543210') }),
+          user: obj({ id: id('usr', 12), displayName: str('Asha'), avatarUrl: str(''), dialCode: str('91'), phone: strOrNull('9876543210', { description: 'Same rule as AdminUser.phone' }) }),
         }),
       ],
     },

@@ -260,6 +260,7 @@ async function main() {
   check('non-host detail -> 404', (await api('GET', `/hosts/${C.id}`, { token: A.token })).status === 404);
   check('bad limit -> 400', (await api('GET', '/hosts?limit=500', { token: A.token })).status === 400);
   check('host item: gender, countryIso, isFavorite', 'gender' in listed && listed.countryIso === 'IN' && listed.isFavorite === false, listed);
+  check('host item: age from the host application', listed.age === 24, listed);
   await api('PATCH', '/me', { token: H.token, body: { gender: 'female' } });
   const byGender = await api('GET', '/hosts?gender=female&limit=50', { token: A.token });
   check('gender filter keeps her', byGender.body.items.some((h) => h.id === H.id) && byGender.body.items.every((h) => h.gender === 'female'), byGender.body);
@@ -273,7 +274,7 @@ async function main() {
   check('search over 32 characters -> 400', code(await api('GET', `/hosts?q=${'a'.repeat(33)}`, { token: A.token })) === 'VALIDATION');
   check('search + availability together', (await api('GET', '/hosts?q=maya&availability=offline&limit=50', { token: A.token })).body.items.every((h) => h.availability === 'offline'));
   const detail = await api('GET', `/hosts/${H.id}`, { token: A.token });
-  check('host detail: totalCalls 0, isFavorite false', detail.body.totalCalls === 0 && detail.body.isFavorite === false && detail.body.gender === 'female', detail.body);
+  check('host detail: totalCalls 0, isFavorite false, age', detail.body.totalCalls === 0 && detail.body.isFavorite === false && detail.body.gender === 'female' && detail.body.age === 24, detail.body);
   check('own host profile works (preview)', (await api('GET', `/hosts/${H.id}`, { token: H.token })).status === 200);
 
   // Favorites
@@ -293,7 +294,7 @@ async function main() {
     const p1 = await api('GET', '/hosts/favorites?limit=1', { token: A.token });
     check('favorites: newest first, paged', p1.body.items[0]?.id === otherHost.id && !!p1.body.nextCursor, p1.body);
     const p2 = await api('GET', `/hosts/favorites?limit=1&cursor=${p1.body.nextCursor}`, { token: A.token });
-    check('favorites: second page', p2.body.items[0]?.id === H.id && p2.body.items[0].isFavorite === true, p2.body);
+    check('favorites: second page (with age)', p2.body.items[0]?.id === H.id && p2.body.items[0].isFavorite === true && p2.body.items[0].age === 24, p2.body);
     const un = await api('DELETE', `/hosts/${otherHost.id}/favorite`, { token: A.token });
     check('remove favorite', un.body.ok === true && un.body.isFavorite === false, un.body);
     check('remove again is fine', (await api('DELETE', `/hosts/${otherHost.id}/favorite`, { token: A.token })).status === 200);

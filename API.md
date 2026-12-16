@@ -296,6 +296,7 @@ is written to the audit log.
 | POST | [`/v1/dev/payouts/{id}/paid`](#post-v1devpayoutsidpaid--mark-payout-paid) | Mark payout paid |
 | POST | [`/v1/dev/payouts/{id}/reject`](#post-v1devpayoutsidreject--reject-payout-credits-earnings-back) | Reject payout (credits earnings back) |
 | POST | [`/v1/dev/users/{id}/status`](#post-v1devusersidstatus--suspend--block--reactivate-a-user) | Suspend / block / reactivate a user |
+| POST | [`/v1/dev/jobs/purge-deleted-phones`](#post-v1devjobspurge-deleted-phones--run-the-deleted-phone-clean-up) | Run the deleted-phone clean-up |
 | PATCH | [`/v1/dev/config`](#patch-v1devconfig--change-rates-and-settings) | Change rates and settings |
 
 ## Error codes
@@ -619,7 +620,7 @@ Send only the fields to change. A display name is needed before calls, match, ro
 
 ### DELETE /v1/me — Delete my account
 
-Permanent. Works for suspended and blocked accounts too (app-store rule). Ask the user to confirm first and warn that coins and unpaid earnings are lost. At once: every session is logged out, the profile (name, bio, photo, gender) is cleared, calls, the room and a match search end, and the host leaves the host list. Money, call and report records are kept as the law requires. An active account frees its phone number, so it can sign up again as a new account; a suspended or blocked account keeps its number taken (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.
+Permanent. Works for suspended and blocked accounts too (app-store rule). Ask the user to confirm first and warn that coins and unpaid earnings are lost. At once: every session is logged out, the profile (name, bio, photo, gender) is cleared, calls, the room and a match search end, and the host leaves the host list. Money, call and report records are kept as the law requires; the phone number is kept with the deleted account for 180 days, then removed. An active account frees its phone number at once, so it can sign up again as a new account; a suspended or blocked account keeps its number blocked, also after the 180 days (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.
 
 **Auth:** Bearer token. Works for suspended and blocked accounts too.
 
@@ -1000,6 +1001,7 @@ Online first, then busy, then offline. Hides yourself and anyone blocked either 
       "bio": "Let us talk music",
       "avatarUrl": "",
       "gender": "female",
+      "age": 24,
       "countryIso": "IN",
       "availability": "online",
       "isVip": false,
@@ -1037,6 +1039,7 @@ Newest saved first. Hosts hidden right now (blocked, suspended, no longer a host
       "bio": "Let us talk music",
       "avatarUrl": "",
       "gender": "female",
+      "age": 24,
       "countryIso": "IN",
       "availability": "online",
       "isVip": false,
@@ -1071,6 +1074,7 @@ The host list item plus totalCalls. Your own host profile works too (preview).
   "bio": "Let us talk music",
   "avatarUrl": "",
   "gender": "female",
+  "age": 24,
   "countryIso": "IN",
   "availability": "online",
   "isVip": false,
@@ -5527,6 +5531,34 @@ Suspend or block also ends their calls, room and match search, and disconnects t
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
 
+### POST /v1/dev/jobs/purge-deleted-phones — Run the deleted-phone clean-up
+
+The hourly job that removes the phone number of accounts deleted more than 180 days ago. asOf runs it as if it were that time, to test it without waiting.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `asOf` | string | no | e.g. `2027-07-01T00:00:00Z` |
+
+```json
+{
+  "asOf": "2027-07-01T00:00:00Z"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "purged": 1
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
 ### PATCH /v1/dev/config — Change rates and settings
 
 Send at least one field.
@@ -5664,6 +5696,7 @@ Call rates are the same for every host: show voiceCoinsPerMinute / videoCoinsPer
 | `bio` | string | yes | e.g. `Let us talk music` |
 | `avatarUrl` | string | yes |  |
 | `gender` | "female" \| "male" \| "other" \| null | yes | Optional; null when the host did not give it |
+| `age` | integer \| null | yes | The age the host gave in their host application, plus the full years since they applied; null when not known; e.g. `24` |
 | `countryIso` | string | yes | Country of the phone number the host signed up with; e.g. `IN` |
 | `availability` | "online" \| "busy" \| "offline" | yes |  |
 | `isVip` | boolean | yes | e.g. `false` |
@@ -5679,6 +5712,7 @@ Call rates are the same for every host: show voiceCoinsPerMinute / videoCoinsPer
 | `bio` | string | yes | e.g. `Let us talk music` |
 | `avatarUrl` | string | yes |  |
 | `gender` | "female" \| "male" \| "other" \| null | yes | Optional; null when the host did not give it |
+| `age` | integer \| null | yes | The age the host gave in their host application, plus the full years since they applied; null when not known; e.g. `24` |
 | `countryIso` | string | yes | Country of the phone number the host signed up with; e.g. `IN` |
 | `availability` | "online" \| "busy" \| "offline" | yes |  |
 | `isVip` | boolean | yes | e.g. `false` |
@@ -6026,7 +6060,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `avatarUrl` | string | yes |  |
 | `countryIso` | string | yes | e.g. `IN` |
 | `dialCode` | string | yes | e.g. `91` |
-| `phone` | string | yes | For a deleted account, the number it had; e.g. `9876543210` |
+| `phone` | string \| null | yes | For a deleted account, the number it had; null once it was removed, 180 days after the deletion; e.g. `9876543210` |
 | `status` | "active" \| "suspended" \| "blocked" \| "deleted" | yes | deleted = the owner deleted the account in the app (cannot be changed) |
 | `deletedAt` | string \| null | yes | When the owner deleted the account |
 | `isVip` | boolean | yes | e.g. `false` |
@@ -6046,7 +6080,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `avatarUrl` | string | yes |  |
 | `countryIso` | string | yes | e.g. `IN` |
 | `dialCode` | string | yes | e.g. `91` |
-| `phone` | string | yes | For a deleted account, the number it had; e.g. `9876543210` |
+| `phone` | string \| null | yes | For a deleted account, the number it had; null once it was removed, 180 days after the deletion; e.g. `9876543210` |
 | `status` | "active" \| "suspended" \| "blocked" \| "deleted" | yes | deleted = the owner deleted the account in the app (cannot be changed) |
 | `deletedAt` | string \| null | yes | When the owner deleted the account |
 | `isVip` | boolean | yes | e.g. `false` |
@@ -6319,7 +6353,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `avatarUrl` | string | yes |  |
 | `countryIso` | string | yes | e.g. `IN` |
 | `dialCode` | string | yes | e.g. `91` |
-| `phone` | string | yes | For a deleted account, the number it had; e.g. `9876543210` |
+| `phone` | string \| null | yes | For a deleted account, the number it had; null once it was removed, 180 days after the deletion; e.g. `9876543210` |
 | `status` | "active" \| "suspended" \| "blocked" \| "deleted" | yes | deleted = the owner deleted the account in the app (cannot be changed) |
 | `deletedAt` | string \| null | yes | When the owner deleted the account |
 | `isVip` | boolean | yes | e.g. `false` |
@@ -6487,7 +6521,7 @@ DaySummary figures added up over the period
 | `user.displayName` | string | yes | e.g. `Asha` |
 | `user.avatarUrl` | string | yes |  |
 | `user.dialCode` | string | yes | e.g. `91` |
-| `user.phone` | string | yes | e.g. `9876543210` |
+| `user.phone` | string \| null | yes | Same rule as AdminUser.phone; e.g. `9876543210` |
 
 ### AdminSettings
 

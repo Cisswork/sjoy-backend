@@ -2,7 +2,7 @@ import { db } from '../../db/knex.js';
 import { validation } from '../../lib/errors.js';
 import { parseId, toId, PREFIX } from '../../lib/ids.js';
 import { mediaUrl } from '../../lib/files.js';
-import { adminOrder } from './serializers.js';
+import { adminOrder, adminPhone } from './serializers.js';
 import { applyUserSearch, userIdParam } from './users.js';
 import { offsetPage, pageResult } from './paging.js';
 
@@ -32,7 +32,7 @@ export async function listPayments(query) {
     .clone()
     .select(db.raw('COUNT(*) AS total'), db.raw("COALESCE(SUM(CASE WHEN o.status = 'paid' THEN o.amount_inr ELSE 0 END), 0) AS paid"));
   const rows = await q
-    .select('o.*', 'u.display_name', 'u.avatar_url', 'u.dial_code', 'u.phone')
+    .select('o.*', 'u.display_name', 'u.avatar_url', 'u.dial_code', 'u.phone', 'u.deleted_phone', 'u.status as user_status')
     .orderBy('o.id', 'desc')
     .limit(limit)
     .offset(offset);
@@ -43,7 +43,7 @@ export async function listPayments(query) {
       displayName: r.display_name,
       avatarUrl: mediaUrl(r.avatar_url),
       dialCode: r.dial_code,
-      phone: r.phone,
+      phone: adminPhone({ status: r.user_status, phone: r.phone, deleted_phone: r.deleted_phone }),
     },
   }));
   return { ...pageResult(items, { page, limit, total: totals.total }), paidAmountInr: Number(totals.paid ?? 0) };

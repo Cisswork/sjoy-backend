@@ -197,7 +197,7 @@ async function main() {
   check('reject again -> 409', code(await MOD.post(`/hosts/${H.id}/reject`, { reason: 'again' })) === 'INVALID_STATE');
   await api('POST', '/host/verification', {
     token: H.token,
-    form: fileForm({ age: 24, fullName: 'Smoke Host Real' }, { identity: [PNG, 'id2.png', 'image/png'], ageProof: [PNG, 'p2.png', 'image/png'] }),
+    form: fileForm({ age: 25, fullName: 'Smoke Host Real' }, { identity: [PNG, 'id2.png', 'image/png'], ageProof: [PNG, 'p2.png', 'image/png'] }),
   });
   const appr = await SA.post(`/hosts/${H.id}/approve`);
   check('approve', appr.status === 200 && appr.body.application.status === 'approved' && appr.body.history.length === 1, appr.body);
@@ -205,6 +205,19 @@ async function main() {
   sH.socket.close();
   check('approve again -> 409', code(await SA.post(`/hosts/${H.id}/approve`)) === 'INVALID_STATE');
   check('approved list has host', (await SA.get('/hosts?verification=approved&limit=100')).body.items?.some((h) => h.id === H.id));
+
+  // The age on the host card: from the approved application (not the rejected one), plus the
+  // full years since they applied.
+  const ageOnCard = async () => (await api('GET', `/hosts/${H.id}`, { token: U.token })).body.age;
+  check('host card: age from the approved application', (await ageOnCard()) === 25);
+  const approvedRow = await db('host_verifications').where({ user_id: numId(H.id), status: 'approved' }).first('id', 'submitted_at');
+  const overTwoYears = new Date();
+  overTwoYears.setUTCFullYear(overTwoYears.getUTCFullYear() - 2);
+  overTwoYears.setUTCDate(overTwoYears.getUTCDate() - 1);
+  await db('host_verifications').where({ id: approvedRow.id }).update({ submitted_at: overTwoYears });
+  const agedUp = await ageOnCard();
+  await db('host_verifications').where({ id: approvedRow.id }).update({ submitted_at: approvedRow.submitted_at });
+  check('host card: age goes up with the years since applying', agedUp === 27, agedUp);
 
   section('More test data');
   await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } });
@@ -747,6 +760,33 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   check('no coins for a deleted account -> 409', code(await FIN.post(`/users/${Z.id}/coins`, { direction: 'credit', coins: 5, reason: 'test' })) === 'INVALID_STATE');
   check('no VIP for a deleted account -> 409', code(await FIN.post(`/users/${Z.id}/vip`, { action: 'activate', reason: 'test' })) === 'INVALID_STATE');
   check('dashboard does not count deleted accounts', (await SA.get('/dashboard')).body.totals.users === usersBefore - 1);
+
+  // 180 days after the deletion the number is removed. A suspended account's number stays blocked.
+  const Y = await appLogin('Smoke Banned Leaver');
+  await api('POST', `/dev/users/${Y.id}/status`, { dev: true, body: { status: 'suspended' } });
+  check('a suspended account deletes', (await api('DELETE', '/me', { token: Y.token })).body?.ok === true);
+  const purge = (days) =>
+    api('POST', '/dev/jobs/purge-deleted-phones', { dev: true, body: { asOf: new Date(Date.now() + days * 86_400_000).toISOString() } });
+  const adminPhone = async (u) => (await SA.get(`/users/${u.id}`)).body.user?.phone;
+  const early = await purge(179);
+  check('before 180 days the numbers stay', early.status === 200 && (await adminPhone(Z)) === Z.phone && (await adminPhone(Y)) === Y.phone, early.body);
+  const late = await purge(181);
+  check('after 180 days the job removes them', late.status === 200 && late.body.purged >= 2, late.body);
+  check('admin sees the number removed', (await adminPhone(Z)) === null && (await adminPhone(Y)) === null);
+  check('search by the old number no longer finds it', !(await SA.get(`/users?q=${Z.phone}`)).body.items?.some((x) => x.id === Z.id));
+  const [zRow, yRow] = await Promise.all([Z, Y].map((u) => db('users').where({ id: numId(u.id) }).first('phone', 'deleted_phone', 'reserved_phone_hash', 'updated_at')));
+  check('db: the active one keeps no number and no fingerprint', zRow.phone === `x${numId(Z.id)}` && zRow.deleted_phone === null && zRow.reserved_phone_hash === null, zRow);
+  check('db: the suspended one keeps only a fingerprint', yRow.phone === `x${numId(Y.id)}` && yRow.deleted_phone === null && /^[0-9a-f]{64}$/.test(yRow.reserved_phone_hash ?? ''), yRow);
+  check('db: changed at the real time, not the test date', new Date(yRow.updated_at).getTime() <= Date.now() + 5000, yRow.updated_at);
+  const yPhone = { countryIso: 'IN', dialCode: '91', phone: Y.phone };
+  await api('POST', '/auth/otp/send', { body: yPhone });
+  check('its number still cannot sign up -> ACCOUNT_DELETED', code(await api('POST', '/auth/otp/verify', { body: { ...yPhone, code: OTP } })) === 'ACCOUNT_DELETED');
+  const zPhone = { countryIso: 'IN', dialCode: '91', phone: Z.phone };
+  await api('POST', '/auth/otp/send', { body: zPhone });
+  const zBack = await api('POST', '/auth/otp/verify', { body: { ...zPhone, code: OTP } });
+  check('the active one\'s number signs up as a new account', zBack.status === 200 && zBack.body.isNewUser === true && zBack.body.account.id !== Z.id, zBack.body);
+  check('running it again changes nothing', (await purge(181)).body?.purged === 0);
+  check('bad asOf -> 400', code(await api('POST', '/dev/jobs/purge-deleted-phones', { dev: true, body: { asOf: 'soon' } })) === 'VALIDATION');
 }
 
 try {

@@ -5,6 +5,7 @@ import { ringTimeoutTick, billingTick } from '../services/calls.js';
 import { sweepDisconnected } from '../services/presence.js';
 import { cleanupTick } from '../services/auth.js';
 import { adminCleanupTick } from '../services/admin/auth.js';
+import { purgeDeletedPhones } from '../services/profile.js';
 
 const TICK_MS = 2000;
 const SWEEP_MS = 15_000;
@@ -36,6 +37,7 @@ export function startJobs() {
     every(CLEANUP_MS, 'cleanup', async () => {
       await cleanupTick();
       await adminCleanupTick();
+      await purgeDeletedPhones();
     }),
   ];
   return () => timers.forEach(clearInterval);

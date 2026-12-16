@@ -34,11 +34,12 @@ Everything else in the PDF (OTP login, KYC hosts, calls and per-minute billing, 
 
 ### 2.1 Host list and host profile
 
-**`HostItem` has three new fields.** The host list, the host profile and favorites all use the same shape.
+**`HostItem` has four new fields.** The host list, the host profile and favorites all use the same shape.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `gender` | `male` / `female` / `other` / `null` | `null` when the host did not give one |
+| `age` | int / `null` | The age the host typed in their host application, plus the full years since they applied, so it does not stay stuck. `null` when not known. |
 | `countryIso` | string, e.g. `IN` | Country of the phone number the host signed up with |
 | `isFavorite` | boolean | The viewer saved this host (heart icon) |
 
@@ -49,7 +50,7 @@ Everything else in the PDF (OTP login, KYC hosts, calls and per-minute billing, 
 | `gender` | Only hosts of this gender. Hosts who gave no gender are left out. |
 | `q` | Search: any part of the display name, not case-sensitive, at most 32 characters |
 
-**`GET /hosts/{id}`** returns the new `HostProfile`: the `HostItem` plus **`totalCalls`**, the number of answered calls of this host (random matches included). A host can open their own profile as a preview.
+**`GET /hosts/{id}`** returns the new `HostProfile`: the `HostItem` plus **`totalCalls`**, the number of answered calls of this host (random matches included). Show it on the profile; a new host shows 0. A host can open their own profile as a preview.
 
 **Call rates are the same for every host.** Show `voiceCoinsPerMinute` and `videoCoinsPerMinute` from `GET /config`. There is no rate per host.
 
@@ -105,6 +106,7 @@ What happens on the server:
 | Profile | Name becomes "Deleted user". Bio, photo and gender are cleared. VIP ends. |
 | Activity | Calls, the room (as host or listener) and a match search end like a hang-up. The host leaves the host list and every favorites list. |
 | Phone number | **Active account:** the number is freed and can sign up again as a brand-new account. **Suspended or blocked account:** the number stays taken, and logging in with it gives `ACCOUNT_DELETED`. This stops banned users from deleting and coming back. |
+| After 180 days | The phone number is removed from the deleted account. A suspended or blocked number stays blocked: only a keyed fingerprint of it is kept, not the number. |
 | Records kept | Coin ledger, payments, payouts, call and report history, and KYC records stay, as the law requires. Other users see the person as "Deleted user" in old chats and cannot message them. |
 
 **New error `ACCOUNT_DELETED` (403):** returned by `POST /auth/otp/verify` for a number reserved by a deleted suspended/blocked account. The socket handshake also returns it. Show "This account was deleted" and a link to the support email.
@@ -142,7 +144,7 @@ The four link and email keys are `null` until the admin fills them in. Hide the 
 | Settings → App links and support (new card) | Terms, Privacy and Guidelines links (must be `https://`) and the support email | Super admin |
 | Live | **Make paid / Make free** button on each live room. It asks for confirmation and shows the fee. If no standard entry fee is set in Settings, it explains that first. | Super admin, Moderator |
 | User page | **VIP** card (Active / Expired / Never). **Activate** (number of days, default from Settings) or **Deactivate**, with a required reason. The user gets a push notification. | Super admin, Finance |
-| Users list | New filter **"Deleted by the owner"**. A deleted user's page shows when they deleted the account and their original phone number. Status, coin and VIP controls are hidden. | Anyone who can view users |
+| Users list | New filter **"Deleted by the owner"**. A deleted user's page shows when they deleted the account and their original phone number; 180 days later it shows "Number removed". Status, coin and VIP controls are hidden. | Anyone who can view users |
 | Audit log | New entries: VIP changes (with reason and before/after dates) and room free/paid changes | Super admin, as before |
 | Dashboard | User and host totals no longer count deleted accounts | No change |
 | All tables | On phones, wide tables now scroll inside their card; the page itself no longer scrolls sideways | No change |
@@ -166,18 +168,17 @@ The app should hide these parts of the design for now.
 
 ---
 
-## 5. Decisions needed from the client
+## 5. Client decisions (16 Dec 2026)
 
-1. **Age on the host card.** The PDF does not ask for it. If wanted, should it be the age from the verified KYC ID, or an age the host types in? Not shown for now.
-2. **Total calls on the host profile.** The API sends `totalCalls`. Should the app show it? A new host shows 0.
-3. **Room listener limit.** The default is **no limit**, which means VIP priority seats do nothing until the admin sets a limit in Settings. Please choose a limit and the number of VIP seats, for example 50 and 5.
-4. **VIP benefits text.** Once a limit is set, add a line such as "Priority seats in full voice rooms" to *VIP benefits* in Settings. The app shows that text on the VIP screen.
-5. **Legal pages.** Please provide the Terms, Privacy Policy and Community Guidelines pages, and a support email address. Both stores require a privacy policy link before review.
-6. **Account deletion policy.** Please confirm, ideally with a legal advisor:
-   - **Phone number of a deleted account.** It is kept with the deleted account. The IT Rules 2021 ask platforms to keep registration details for 180 days after an account is closed. A clean-up job to remove it after the chosen period can be added later.
-   - **KYC records.** Kept.
-   - **Leftover coins and unpaid earnings.** Lost on deletion.
-   - **Suspended or blocked numbers.** They stay blocked after deletion.
+| Question | Decision | What was done |
+|---|---|---|
+| Age on the host card | The age the host enters themselves | `HostItem.age` comes from the age in their host application (18–80), plus the full years since they applied. The app shows it on the card and the profile. |
+| Total calls on the host profile | Show it | `totalCalls` is already in `GET /hosts/{id}`. The app shows it. |
+| Room listener limit | The admin sets it | No default limit. The admin sets the limit and VIP seats under *Prices & settings → Rooms*. VIP priority seats work once a limit is set. |
+| Legal pages and support email | The client provides them | The admin fills them in under *Prices & settings → App links and support*. The app hides each link until it is set. |
+| Account deletion policy | 180 days, as proposed | An hourly job removes the phone number of accounts deleted more than 180 days ago. Banned (suspended or blocked) numbers stay blocked through a keyed fingerprint. KYC records are kept. Leftover coins and unpaid earnings are lost on deletion. |
+
+Still to do on the admin side: once a room limit is set, add a line such as "Priority seats in full voice rooms" to *VIP benefits* in Settings. The app shows that text on the VIP screen.
 
 ---
 
@@ -188,29 +189,35 @@ All checks ran on a local test database, not the live one.
 | Check | Result |
 |---|---|
 | App API test script (`scripts/smoke-test.js`) | 241 / 241 passed |
-| Admin API test script (`scripts/admin-smoke-test.js`) | 304 / 304 passed |
+| Admin API test script (`scripts/admin-smoke-test.js`) | 318 / 318 passed |
 | Admin panel browser tests (5 suites) | 167 / 167 passed |
-| API docs vs routes (`npm run docs`) | Match, 119 endpoints (73 for the app) |
-| Database migration | Ran forward, rolled back and ran forward again |
+| API docs vs routes (`npm run docs`) | Match, 120 endpoints (74 in `API-app.md`, dev test routes included) |
+| Database migrations (2 new) | Each ran forward, rolled back and ran forward again |
 
 The new tests cover:
 
 - favorites, search, the gender filter and live host status;
 - room seats with VIP priority, and blocked users and rooms;
 - account deletion: tokens and sockets stop working, the profile is cleared, the number is freed or kept, and a pending payout stops the deletion;
+- the 180-day clean-up: nothing is removed before 180 days; after them the number is gone, a banned number still cannot sign up, and running it again changes nothing;
+- host age: taken from the approved application (not a rejected one) and going up with the years;
 - admin VIP and free/paid controls, with their permissions and audit entries.
 
 ---
 
 ## 7. Deploy
 
-**Backend** (no new packages, no new `.env` keys):
+First commit and push both repos. `git pull` on the server only brings what has been pushed.
+
+**Backend:** no new packages and no new `.env` keys.
 
 ```bash
 git pull
-npm run db:migrate        # must run before the restart: adds host_favorites, users.deleted_at / deleted_phone, the 'deleted' status
-pm2 restart <backend-app> --update-env
+npm run db:migrate        # must run before the restart: 2 migrations (favorites, account deletion, phone fingerprint)
+pm2 restart sjoy-backend --update-env
 ```
+
+`DATA_ENCRYPTION_KEY` (already set) must never change. It now also keeps banned numbers blocked after 180 days.
 
 **Admin panel:**
 
@@ -218,11 +225,11 @@ pm2 restart <backend-app> --update-env
 git pull
 rm -rf .next
 npm run build
-pm2 restart <panel-app>
+pm2 restart <panel-app>   # the name shown by: pm2 list
 ```
 
 **After deploy:**
 
 1. In the panel's Settings, fill in the legal links and the support email.
-2. Set the room limit and VIP seats (see §5.3), and update the VIP benefits text (§5.4).
+2. When ready, set the room limit and VIP seats, and add the VIP benefits line (see §5).
 3. Send the new `API-app.md` and this file to the Flutter team.

@@ -134,6 +134,7 @@ const schemas = {
       bio: str('Let us talk music'),
       avatarUrl: str(''),
       gender: genderOrNull('Optional; null when the host did not give it'),
+      age: intOrNull(24, { description: 'The age the host gave in their host application, plus the full years since they applied; null when not known' }),
       countryIso: str('IN', { description: 'Country of the phone number the host signed up with' }),
       availability: oneOfStr(['online', 'busy', 'offline']),
       isVip: bool(false),
@@ -532,8 +533,9 @@ const paths = {
       description:
         'Permanent. Works for suspended and blocked accounts too (app-store rule). Ask the user to confirm first and warn that coins and unpaid earnings are lost. ' +
         'At once: every session is logged out, the profile (name, bio, photo, gender) is cleared, calls, the room and a match search end, and the host leaves the host list. ' +
-        'Money, call and report records are kept as the law requires. An active account frees its phone number, so it can sign up again as a new account; ' +
-        'a suspended or blocked account keeps its number taken (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.',
+        'Money, call and report records are kept as the law requires; the phone number is kept with the deleted account for 180 days, then removed. ' +
+        'An active account frees its phone number at once, so it can sign up again as a new account; ' +
+        'a suspended or blocked account keeps its number blocked, also after the 180 days (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.',
       auth: 'any',
       response: S('Ok'),
       errors: ['PAYOUT_PENDING'],
@@ -1048,6 +1050,19 @@ const paths = {
       body: obj({ status: oneOfStr(['active', 'suspended', 'blocked'], 'suspended') }),
       response: S('Account'),
       errors: ['VALIDATION', 'NOT_FOUND'],
+    }),
+  },
+  '/dev/jobs/purge-deleted-phones': {
+    post: op({
+      tag: T.dev,
+      summary: 'Run the deleted-phone clean-up',
+      description:
+        'The hourly job that removes the phone number of accounts deleted more than 180 days ago. ' +
+        'asOf runs it as if it were that time, to test it without waiting.',
+      auth: 'dev',
+      body: obj({ asOf: str('2027-07-01T00:00:00Z', { format: 'date-time' }) }, { optional: ['asOf'] }),
+      response: obj({ purged: int(1, { description: 'Accounts cleaned up in this run' }) }),
+      errors: ['VALIDATION'],
     }),
   },
   '/dev/config': {

@@ -43,13 +43,15 @@ export function peer(u, { withAvailability = false } = {}) {
 }
 
 // A host in the host list. isFavorite is for the person asking.
-export function hostItem(u, { isFavorite = false } = {}) {
+// age comes from the host's application (see hostAges in hosts.js).
+export function hostItem(u, { isFavorite = false, age = null } = {}) {
   return {
     id: toId('usr', u.id),
     displayName: u.display_name,
     bio: u.bio,
     avatarUrl: mediaUrl(u.avatar_url),
     gender: u.gender ?? null,
+    age: age ?? null,
     countryIso: u.country_iso,
     availability: u.availability,
     isVip: isVipActive(u),

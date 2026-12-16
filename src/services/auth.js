@@ -6,6 +6,7 @@ import { env } from '../config/env.js';
 import { AppError, validation, unauthorized, tooManyRequests, accountDeleted } from '../lib/errors.js';
 import { z, parse, digitString } from '../lib/validate.js';
 import { addSeconds } from '../lib/time.js';
+import { phoneFingerprint } from '../lib/secretBox.js';
 import { account } from './serializers.js';
 import { sendOtpSms } from './sms.js';
 
@@ -112,6 +113,9 @@ export async function verifyOtp(body) {
   // true only when this login created the account (sign-up).
   let isNewUser = false;
   if (!user) {
+    // A suspended or blocked account that was deleted keeps its number blocked, also after the
+    // number itself was removed (purgeDeletedPhones keeps only this fingerprint).
+    if (await db('users').where({ reserved_phone_hash: phoneFingerprint(dialCode, phone) }).first('id')) throw accountDeleted();
     try {
       await db('users').insert({ country_iso: countryIso, dial_code: dialCode, phone, created_at: now, updated_at: now });
       isNewUser = true;

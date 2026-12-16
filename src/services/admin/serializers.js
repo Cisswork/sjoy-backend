@@ -4,6 +4,14 @@ import { toId, PREFIX } from '../../lib/ids.js';
 import { mediaUrl } from '../../lib/files.js';
 import { iso, isVipActive } from '../serializers.js';
 
+// A deleted account frees its number, so the panel shows the number it had (deleted_phone).
+// 180 days after the deletion the number is removed (purgeDeletedPhones): then null.
+export function adminPhone(u) {
+  if (u.status !== 'deleted') return u.phone;
+  if (u.deleted_phone) return u.deleted_phone;
+  return String(u.phone ?? '').startsWith('x') ? null : u.phone;
+}
+
 export function adminUser(u) {
   return {
     id: toId(PREFIX.user, u.id),
@@ -11,8 +19,7 @@ export function adminUser(u) {
     avatarUrl: mediaUrl(u.avatar_url),
     countryIso: u.country_iso,
     dialCode: u.dial_code,
-    // A deleted account frees its number; the panel still shows the number it had.
-    phone: u.status === 'deleted' ? (u.deleted_phone ?? u.phone) : u.phone,
+    phone: adminPhone(u),
     status: u.status,
     deletedAt: iso(u.deleted_at),
     isVip: isVipActive(u),
