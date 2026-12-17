@@ -10,7 +10,7 @@ import { z, parse } from '../lib/validate.js';
 import { parseId } from '../lib/ids.js';
 import { account } from '../services/serializers.js';
 import { reviewHost } from '../services/hosts.js';
-import { markOrderPaid, markOrderFailed } from '../services/payments.js';
+import { markOrderPaid, markOrderFailed, expirePendingOrders } from '../services/payments.js';
 import { setRoomPaid } from '../services/rooms.js';
 import { settlePayout } from '../services/earnings.js';
 import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
@@ -69,14 +69,14 @@ router.post('/users/:id/status', async (req, res) => {
   res.json(account(await db('users').where({ id }).first()));
 });
 
-// Runs the 180-day phone clean-up now, or as if it were `asOf` (to test it without waiting).
-router.post('/jobs/purge-deleted-phones', async (req, res) => {
-  const { asOf } = parse(
-    z.object({ asOf: z.iso.datetime({ offset: true, message: 'asOf must be an ISO date-time' }).optional() }),
-    req.body ?? {},
-  );
-  res.json({ purged: await purgeDeletedPhones(asOf ? new Date(asOf) : new Date()) });
-});
+// The hourly jobs, run now or as if it were `asOf` (to test them without waiting).
+const asOfSchema = z.object({ asOf: z.iso.datetime({ offset: true, message: 'asOf must be an ISO date-time' }).optional() });
+const asOfDate = (body) => {
+  const { asOf } = parse(asOfSchema, body ?? {});
+  return asOf ? new Date(asOf) : new Date();
+};
+router.post('/jobs/purge-deleted-phones', async (req, res) => res.json({ purged: await purgeDeletedPhones(asOfDate(req.body)) }));
+router.post('/jobs/expire-pending-orders', async (req, res) => res.json({ expired: await expirePendingOrders(asOfDate(req.body)) }));
 
 const settingsSchema = z
   .object({

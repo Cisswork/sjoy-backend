@@ -1,7 +1,7 @@
 // Coin purchases and VIP. The app never credits coins: an order is created "pending" and
 // only markOrderPaid (payment webhook, or the dev route for now) adds coins or VIP days.
 import { db } from '../db/knex.js';
-import { validation, notFound } from '../lib/errors.js';
+import { validation, notFound, invalidState } from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId, toId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
@@ -9,16 +9,21 @@ import { pageParams, finishPage, cursorId } from '../lib/pagination.js';
 import { getSettings } from './settings.js';
 import { lockUser } from './wallet.js';
 import { iso, isVipActive } from './serializers.js';
+import { pushToUser } from './push.js';
 
 export function serializeOrder(o) {
   return {
     id: toId('ord', o.id),
     purpose: o.purpose,
+    packageId: toId('pkg', o.package_id),
     amountInr: o.amount_inr,
     coins: o.coins,
+    vipDays: o.vip_days ?? null,
     status: o.status,
     provider: o.provider,
     providerPayload: {},
+    createdAt: iso(o.created_at),
+    paidAt: iso(o.paid_at),
   };
 }
 
@@ -101,12 +106,13 @@ export async function getOrder(user, idParam) {
   return serializeOrder(o);
 }
 
-// Idempotent: a second "paid" for the same order changes nothing.
+// Idempotent: a second "paid" for the same order changes nothing. A failed order (cancelled,
+// expired) can still turn paid: money that really arrived late is never lost.
 export async function markOrderPaid(orderId, { providerPaymentId = null } = {}) {
-  await withTx(async (trx) => {
+  const paid = await withTx(async (trx) => {
     const o = await trx('payment_orders').where({ id: orderId }).forUpdate().first();
     if (!o) throw notFound('Order not found');
-    if (o.status === 'paid') return;
+    if (o.status === 'paid') return null;
     const now = new Date();
     const u = await lockUser(trx, o.user_id);
     if (o.purpose === 'coins') {
@@ -122,10 +128,32 @@ export async function markOrderPaid(orderId, { providerPaymentId = null } = {}) 
       .where({ id: o.id })
       .update({ status: 'paid', paid_at: now, provider_payment_id: providerPaymentId, updated_at: now });
     await trx('wallet_ledger').where({ idempotency_key: `order:${o.id}` }).update({ status: 'success', updated_at: now });
+    return o;
   });
+  if (paid) await pushPaid(paid);
   return serializeOrder(await db('payment_orders').where({ id: orderId }).first());
 }
 
+// The payment may be confirmed while the app is closed, so tell the user.
+async function pushPaid(o) {
+  const orderId = toId('ord', o.id);
+  if (o.purpose === 'coins') {
+    pushToUser(o.user_id, {
+      title: 'Coins added',
+      body: `${o.coins} coins were added to your wallet.`,
+      data: { type: 'wallet.credit', coins: String(o.coins), orderId },
+    });
+    return;
+  }
+  const [s, u] = await Promise.all([getSettings(), db('users').where({ id: o.user_id }).first('vip_expires_at')]);
+  pushToUser(o.user_id, {
+    title: `${s.vipName} activated`,
+    body: `Your ${s.vipName} membership is active.`,
+    data: { type: 'vip', vipExpiresAt: iso(u?.vip_expires_at), orderId },
+  });
+}
+
+// Only a pending order fails; paid and failed orders stay as they are.
 export async function markOrderFailed(orderId) {
   await withTx(async (trx) => {
     const o = await trx('payment_orders').where({ id: orderId }).forUpdate().first();
@@ -138,17 +166,62 @@ export async function markOrderFailed(orderId) {
   return serializeOrder(await db('payment_orders').where({ id: orderId }).first());
 }
 
+// The user closed the payment screen. If the payment still goes through, markOrderPaid adds the
+// coins anyway.
+export async function cancelOrder(user, idParam) {
+  const id = parseId('ord', idParam);
+  const o = id ? await db('payment_orders').where({ id, user_id: user.id }).first() : null;
+  if (!o) throw notFound('Order not found');
+  if (o.status === 'paid') throw invalidState('This order is already paid');
+  return markOrderFailed(o.id);
+}
+
+// An order nobody paid for fails after this long, so it stops showing as pending.
+export const PENDING_ORDER_HOURS = 24;
+const EXPIRE_BATCH = 500;
+
+// Run by the hourly job. Returns how many orders it failed.
+export async function expirePendingOrders(now = new Date()) {
+  const cutoff = new Date(now.getTime() - PENDING_ORDER_HOURS * 3_600_000);
+  let expired = 0;
+  for (;;) {
+    const ids = await db('payment_orders')
+      .where({ status: 'pending' })
+      .where('created_at', '<=', cutoff)
+      .orderBy('id')
+      .limit(EXPIRE_BATCH)
+      .pluck('id');
+    for (const id of ids) await markOrderFailed(id);
+    expired += ids.length;
+    if (ids.length < EXPIRE_BATCH) return expired;
+  }
+}
+
 // ---------- Wallet ----------
 
-const serializeLedger = (r) => ({
-  id: toId('led', r.id),
-  type: r.type,
-  direction: r.direction,
-  coins: r.coins,
-  title: r.title,
-  status: r.status,
-  createdAt: iso(r.created_at),
-});
+// Purchase and VIP rows link to their order (to poll it again, e.g. after the app restarted) and
+// carry the rupees paid, because a VIP row moves 0 coins.
+const serializeLedger = (r, amounts) => {
+  const order = r.ref_type === 'order';
+  return {
+    id: toId('led', r.id),
+    type: r.type,
+    direction: r.direction,
+    coins: r.coins,
+    title: r.title,
+    status: r.status,
+    orderId: order ? toId('ord', r.ref_id) : null,
+    amountInr: order ? (amounts.get(Number(r.ref_id)) ?? null) : null,
+    createdAt: iso(r.created_at),
+  };
+};
+
+async function orderAmounts(rows) {
+  const ids = rows.filter((r) => r.ref_type === 'order').map((r) => r.ref_id);
+  if (!ids.length) return new Map();
+  const orders = await db('payment_orders').whereIn('id', ids).select('id', 'amount_inr');
+  return new Map(orders.map((o) => [Number(o.id), o.amount_inr]));
+}
 
 export async function walletLedger(user, query) {
   const { limit, cursor } = pageParams(query, { defaultLimit: 20, maxLimit: 50 });
@@ -157,7 +230,8 @@ export async function walletLedger(user, query) {
   if (before) q.where('id', '<', before);
   const rows = await q.orderBy('id', 'desc').limit(limit + 1);
   const page = finishPage(rows, limit, (r) => ({ id: r.id }));
-  return { items: page.items.map(serializeLedger), nextCursor: page.nextCursor };
+  const amounts = await orderAmounts(page.items);
+  return { items: page.items.map((r) => serializeLedger(r, amounts)), nextCursor: page.nextCursor };
 }
 
 export async function wallet(user, query) {

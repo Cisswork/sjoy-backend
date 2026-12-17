@@ -283,11 +283,17 @@ const schemas = {
   Order: obj({
     id: id('ord', 15),
     purpose: oneOfStr(['coins', 'vip']),
+    packageId: { ...id('pkg', 2), type: ['string', 'null'], description: 'The coin package; null for VIP orders' },
     amountInr: int(99),
     coins: intOrNull(250, { description: 'null for VIP orders' }),
-    status: oneOfStr(['pending', 'paid', 'failed']),
+    vipDays: intOrNull(null, { description: 'Days of VIP this order adds; null for coin orders' }),
+    status: oneOfStr(['pending', 'paid', 'failed'], 'pending', {
+      description: 'failed also covers an order the user cancelled or nobody paid for within 24 hours. A payment confirmed later still turns it paid.',
+    }),
     provider: str('pending', { description: 'Payment provider not chosen yet' }),
     providerPayload: { type: 'object', example: {}, description: 'Will carry the payment SDK data' },
+    createdAt: time(),
+    paidAt: timeOrNull(null, { description: 'When the payment was confirmed; null until then' }),
   }),
   LedgerItem: obj({
     id: id('led', 30),
@@ -296,6 +302,8 @@ const schemas = {
     coins: int(8, { description: 'One row per call that grows each billed minute' }),
     title: str('Voice call'),
     status: oneOfStr(['pending', 'success', 'failed'], 'success'),
+    orderId: { ...id('ord', 15), type: ['string', 'null'], description: 'purchase and vip rows: the order, to poll it again (e.g. after the app restarted); null for other rows' },
+    amountInr: intOrNull(null, { description: 'purchase and vip rows: rupees paid (a vip row moves 0 coins); null for other rows' }),
     createdAt: time(),
   }),
   VipStatus: obj({
@@ -955,7 +963,8 @@ const paths = {
       summary: 'Create a payment order',
       description:
         'Creates a pending order (it also shows as a pending wallet row). Coins or VIP days are added only when the payment is confirmed ' +
-        '(payment webhook; on the dev server: POST /dev/payments/orders/{id}/mark-paid). purpose vip works like POST /vip/orders.',
+        '(payment webhook; on the dev server: POST /dev/payments/orders/{id}/mark-paid); then the user also gets a push (type wallet.credit or vip). ' +
+        'An order nobody pays for fails after 24 hours. purpose vip works like POST /vip/orders.',
       body: obj({ purpose: oneOfStr(['coins', 'vip']), packageId: id('pkg', 2, { description: 'Required when purpose is coins' }) }, { optional: ['packageId'] }),
       response: S('Order'),
       errors: ['VALIDATION'],
@@ -964,6 +973,19 @@ const paths = {
   },
   '/payments/orders/{id}': {
     get: op({ tag: T.wallet, summary: 'Order status', description: 'Poll after payment until status is paid or failed.', path: [pathId('ord', 'Order')], response: S('Order'), errors: ['NOT_FOUND'] }),
+  },
+  '/payments/orders/{id}/cancel': {
+    post: op({
+      tag: T.wallet,
+      summary: 'Cancel an unpaid order',
+      description:
+        'Call it when the user closes the payment screen without paying: the order and its wallet row turn failed. ' +
+        'Cancelling a failed order again is fine. If the payment still goes through, the coins are added anyway.',
+      path: [pathId('ord', 'Order')],
+      response: S('Order'),
+      errors: ['NOT_FOUND', 'INVALID_STATE'],
+      limit: '60 per hour',
+    }),
   },
   '/wallet': {
     get: op({ tag: T.wallet, summary: 'Coin balance and first ledger page', query: paging(), response: page(S('LedgerItem'), { coinBalance: int(250) }), errors: ['VALIDATION'] }),
@@ -1050,6 +1072,17 @@ const paths = {
       body: obj({ status: oneOfStr(['active', 'suspended', 'blocked'], 'suspended') }),
       response: S('Account'),
       errors: ['VALIDATION', 'NOT_FOUND'],
+    }),
+  },
+  '/dev/jobs/expire-pending-orders': {
+    post: op({
+      tag: T.dev,
+      summary: 'Run the unpaid-order clean-up',
+      description: 'The hourly job that fails orders still pending after 24 hours. asOf runs it as if it were that time.',
+      auth: 'dev',
+      body: obj({ asOf: str('2027-01-02T00:00:00Z', { format: 'date-time' }) }, { optional: ['asOf'] }),
+      response: obj({ expired: int(1, { description: 'Orders failed in this run' }) }),
+      errors: ['VALIDATION'],
     }),
   },
   '/dev/jobs/purge-deleted-phones': {

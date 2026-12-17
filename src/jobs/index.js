@@ -6,6 +6,7 @@ import { sweepDisconnected } from '../services/presence.js';
 import { cleanupTick } from '../services/auth.js';
 import { adminCleanupTick } from '../services/admin/auth.js';
 import { purgeDeletedPhones } from '../services/profile.js';
+import { expirePendingOrders } from '../services/payments.js';
 
 const TICK_MS = 2000;
 const SWEEP_MS = 15_000;
@@ -38,6 +39,7 @@ export function startJobs() {
       await cleanupTick();
       await adminCleanupTick();
       await purgeDeletedPhones();
+      await expirePendingOrders();
     }),
   ];
   return () => timers.forEach(clearInterval);

@@ -166,6 +166,7 @@ is written to the audit log.
 | GET | [`/v1/coin-packages`](#get-v1coin-packages--coin-packages) | Coin packages |
 | POST | [`/v1/payments/orders`](#post-v1paymentsorders--create-a-payment-order) | Create a payment order |
 | GET | [`/v1/payments/orders/{id}`](#get-v1paymentsordersid--order-status) | Order status |
+| POST | [`/v1/payments/orders/{id}/cancel`](#post-v1paymentsordersidcancel--cancel-an-unpaid-order) | Cancel an unpaid order |
 | GET | [`/v1/wallet`](#get-v1wallet--coin-balance-and-first-ledger-page) | Coin balance and first ledger page |
 | GET | [`/v1/wallet/ledger`](#get-v1walletledger--wallet-history-more-pages) | Wallet history (more pages) |
 | GET | [`/v1/vip`](#get-v1vip--vip-plan-and-my-vip-status) | VIP plan and my VIP status |
@@ -296,6 +297,7 @@ is written to the audit log.
 | POST | [`/v1/dev/payouts/{id}/paid`](#post-v1devpayoutsidpaid--mark-payout-paid) | Mark payout paid |
 | POST | [`/v1/dev/payouts/{id}/reject`](#post-v1devpayoutsidreject--reject-payout-credits-earnings-back) | Reject payout (credits earnings back) |
 | POST | [`/v1/dev/users/{id}/status`](#post-v1devusersidstatus--suspend--block--reactivate-a-user) | Suspend / block / reactivate a user |
+| POST | [`/v1/dev/jobs/expire-pending-orders`](#post-v1devjobsexpire-pending-orders--run-the-unpaid-order-clean-up) | Run the unpaid-order clean-up |
 | POST | [`/v1/dev/jobs/purge-deleted-phones`](#post-v1devjobspurge-deleted-phones--run-the-deleted-phone-clean-up) | Run the deleted-phone clean-up |
 | PATCH | [`/v1/dev/config`](#patch-v1devconfig--change-rates-and-settings) | Change rates and settings |
 
@@ -2281,7 +2283,7 @@ Everyone gets `room.ended`. Entry fees are not refunded.
 
 ### POST /v1/payments/orders — Create a payment order
 
-Creates a pending order (it also shows as a pending wallet row). Coins or VIP days are added only when the payment is confirmed (payment webhook; on the dev server: POST /dev/payments/orders/{id}/mark-paid). purpose vip works like POST /vip/orders.
+Creates a pending order (it also shows as a pending wallet row). Coins or VIP days are added only when the payment is confirmed (payment webhook; on the dev server: POST /dev/payments/orders/{id}/mark-paid); then the user also gets a push (type wallet.credit or vip). An order nobody pays for fails after 24 hours. purpose vip works like POST /vip/orders.
 
 **Auth:** Bearer token, active account.
 
@@ -2307,11 +2309,15 @@ Creates a pending order (it also shows as a pending wallet row). Coins or VIP da
 {
   "id": "ord_15",
   "purpose": "coins",
+  "packageId": "pkg_2",
   "amountInr": 99,
   "coins": 250,
+  "vipDays": null,
   "status": "pending",
   "provider": "pending",
-  "providerPayload": {}
+  "providerPayload": {},
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "paidAt": null
 }
 ```
 
@@ -2335,15 +2341,53 @@ Poll after payment until status is paid or failed.
 {
   "id": "ord_15",
   "purpose": "coins",
+  "packageId": "pkg_2",
   "amountInr": 99,
   "coins": 250,
+  "vipDays": null,
   "status": "pending",
   "provider": "pending",
-  "providerPayload": {}
+  "providerPayload": {},
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "paidAt": null
 }
 ```
 
 **Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### POST /v1/payments/orders/{id}/cancel — Cancel an unpaid order
+
+Call it when the user closes the payment screen without paying: the order and its wallet row turn failed. Cancelling a failed order again is fine. If the payment still goes through, the coins are added anyway.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per hour.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Order id; e.g. `ord_1` |
+
+**Response 200** — [Order](#order)
+
+```json
+{
+  "id": "ord_15",
+  "purpose": "coins",
+  "packageId": "pkg_2",
+  "amountInr": 99,
+  "coins": 250,
+  "vipDays": null,
+  "status": "pending",
+  "provider": "pending",
+  "providerPayload": {},
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "paidAt": null
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
 
 ### GET /v1/wallet — Coin balance and first ledger page
 
@@ -2369,6 +2413,8 @@ Poll after payment until status is paid or failed.
       "coins": 8,
       "title": "Voice call",
       "status": "success",
+      "orderId": "ord_15",
+      "amountInr": null,
       "createdAt": "2026-12-11T06:30:00.000Z"
     }
   ],
@@ -2403,6 +2449,8 @@ Newest first.
       "coins": 8,
       "title": "Voice call",
       "status": "success",
+      "orderId": "ord_15",
+      "amountInr": null,
       "createdAt": "2026-12-11T06:30:00.000Z"
     }
   ],
@@ -2447,11 +2495,15 @@ Renewing adds days on top of the current expiry.
 {
   "id": "ord_15",
   "purpose": "coins",
+  "packageId": "pkg_2",
   "amountInr": 99,
   "coins": 250,
+  "vipDays": null,
   "status": "pending",
   "provider": "pending",
-  "providerPayload": {}
+  "providerPayload": {},
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "paidAt": null
 }
 ```
 
@@ -5335,11 +5387,15 @@ What the payment webhook will do. Safe to repeat.
 {
   "id": "ord_15",
   "purpose": "coins",
+  "packageId": "pkg_2",
   "amountInr": 99,
   "coins": 250,
+  "vipDays": null,
   "status": "pending",
   "provider": "pending",
-  "providerPayload": {}
+  "providerPayload": {},
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "paidAt": null
 }
 ```
 
@@ -5361,11 +5417,15 @@ What the payment webhook will do. Safe to repeat.
 {
   "id": "ord_15",
   "purpose": "coins",
+  "packageId": "pkg_2",
   "amountInr": 99,
   "coins": 250,
+  "vipDays": null,
   "status": "pending",
   "provider": "pending",
-  "providerPayload": {}
+  "providerPayload": {},
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "paidAt": null
 }
 ```
 
@@ -5530,6 +5590,34 @@ Suspend or block also ends their calls, room and match search, and disconnects t
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/dev/jobs/expire-pending-orders — Run the unpaid-order clean-up
+
+The hourly job that fails orders still pending after 24 hours. asOf runs it as if it were that time.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `asOf` | string | no | e.g. `2027-01-02T00:00:00Z` |
+
+```json
+{
+  "asOf": "2027-01-02T00:00:00Z"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "expired": 1
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
 
 ### POST /v1/dev/jobs/purge-deleted-phones — Run the deleted-phone clean-up
 
@@ -5937,11 +6025,15 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `ord_15` |
 | `purpose` | "coins" \| "vip" | yes |  |
+| `packageId` | string \| null | yes | The coin package; null for VIP orders; e.g. `pkg_2` |
 | `amountInr` | integer | yes | e.g. `99` |
 | `coins` | integer \| null | yes | null for VIP orders; e.g. `250` |
-| `status` | "pending" \| "paid" \| "failed" | yes |  |
+| `vipDays` | integer \| null | yes | Days of VIP this order adds; null for coin orders |
+| `status` | "pending" \| "paid" \| "failed" | yes | failed also covers an order the user cancelled or nobody paid for within 24 hours. A payment confirmed later still turns it paid. |
 | `provider` | string | yes | Payment provider not chosen yet; e.g. `pending` |
 | `providerPayload` | object | yes | Will carry the payment SDK data |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `paidAt` | string \| null | yes | When the payment was confirmed; null until then |
 
 ### LedgerItem
 
@@ -5953,6 +6045,8 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `coins` | integer | yes | One row per call that grows each billed minute; e.g. `8` |
 | `title` | string | yes | e.g. `Voice call` |
 | `status` | "pending" \| "success" \| "failed" | yes |  |
+| `orderId` | string \| null | yes | purchase and vip rows: the order, to poll it again (e.g. after the app restarted); null for other rows; e.g. `ord_15` |
+| `amountInr` | integer \| null | yes | purchase and vip rows: rupees paid (a vip row moves 0 coins); null for other rows |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 
 ### VipStatus

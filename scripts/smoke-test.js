@@ -315,14 +315,44 @@ async function main() {
   };
   const order = await api('POST', '/payments/orders', { token: A.token, body: { purpose: 'coins', packageId: pkg.id } });
   check('order pending', order.body.status === 'pending' && order.body.provider === 'pending', order.body);
+  check('order: package, created time, not paid yet', order.body.packageId === pkg.id && order.body.vipDays === null && !!Date.parse(order.body.createdAt) && order.body.paidAt === null, order.body);
   const w0 = await api('GET', '/wallet', { token: A.token });
   check('pending purchase in wallet, balance unchanged', w0.body.coinBalance === 0 && w0.body.items[0]?.status === 'pending', w0.body);
+  check('wallet row links its order and the rupees', w0.body.items[0]?.orderId === order.body.id && w0.body.items[0].amountInr === pkg.priceInr, w0.body.items[0]);
   await api('POST', `/dev/payments/orders/${order.body.id}/mark-paid`, { dev: true });
   await api('POST', `/dev/payments/orders/${order.body.id}/mark-paid`, { dev: true }); // idempotent
-  check('order paid', (await api('GET', `/payments/orders/${order.body.id}`, { token: A.token })).body.status === 'paid');
+  const paidOrder = (await api('GET', `/payments/orders/${order.body.id}`, { token: A.token })).body;
+  check('order paid, with paid time', paidOrder.status === 'paid' && !!Date.parse(paidOrder.paidAt), paidOrder);
   const w1 = await api('GET', '/wallet', { token: A.token });
   check('coins credited once', w1.body.coinBalance === pkg.coins && w1.body.items[0]?.status === 'success', w1.body);
   check('other user cannot read order', (await api('GET', `/payments/orders/${order.body.id}`, { token: C.token })).status === 404);
+  check('/me shows the same balance', (await api('GET', '/me', { token: A.token })).body.coinBalance === w1.body.coinBalance);
+
+  // Cancel and expiry, on their own account so other balances stay as they are.
+  const W = await readyUser('Wally');
+  const wOrder = () => api('POST', '/payments/orders', { token: W.token, body: { purpose: 'coins', packageId: pkg.id } });
+  const wRow = async (orderId) => (await api('GET', '/wallet?limit=50', { token: W.token })).body.items.find((i) => i.orderId === orderId);
+  const o2 = await wOrder();
+  const c1 = await api('POST', `/payments/orders/${o2.body.id}/cancel`, { token: W.token });
+  check('cancel an unpaid order -> failed', c1.status === 200 && c1.body.status === 'failed' && c1.body.paidAt === null, c1.body);
+  check('its wallet row turns failed', (await wRow(o2.body.id))?.status === 'failed');
+  check('cancel again is fine', (await api('POST', `/payments/orders/${o2.body.id}/cancel`, { token: W.token })).body?.status === 'failed');
+  check('cancel a paid order -> 409', code(await api('POST', `/payments/orders/${order.body.id}/cancel`, { token: A.token })) === 'INVALID_STATE');
+  check("cancel someone else's order -> 404", code(await api('POST', `/payments/orders/${o2.body.id}/cancel`, { token: C.token })) === 'NOT_FOUND');
+  check('cancel a bad id -> 404', code(await api('POST', '/payments/orders/ord_x/cancel', { token: W.token })) === 'NOT_FOUND');
+  await api('POST', `/dev/payments/orders/${o2.body.id}/mark-paid`, { dev: true });
+  const late = (await api('GET', `/payments/orders/${o2.body.id}`, { token: W.token })).body;
+  const wBal = (await api('GET', '/wallet', { token: W.token })).body.coinBalance;
+  check('payment confirmed after cancel still adds the coins', late.status === 'paid' && wBal === pkg.coins && (await wRow(o2.body.id))?.status === 'success', { late, wBal });
+  const expire = (hours) => api('POST', '/dev/jobs/expire-pending-orders', { dev: true, body: { asOf: new Date(Date.now() + hours * 3_600_000).toISOString() } });
+  const o3 = await wOrder();
+  await expire(23);
+  check('unpaid order still pending before 24 hours', (await api('GET', `/payments/orders/${o3.body.id}`, { token: W.token })).body.status === 'pending');
+  const e25 = await expire(25);
+  check('unpaid order fails after 24 hours', e25.body.expired >= 1 && (await api('GET', `/payments/orders/${o3.body.id}`, { token: W.token })).body.status === 'failed', e25.body);
+  check('its wallet row failed too, balance unchanged', (await wRow(o3.body.id))?.status === 'failed' && (await api('GET', '/wallet', { token: W.token })).body.coinBalance === pkg.coins);
+  check('the expiry job again changes nothing', (await expire(25)).body.expired === 0);
+  check('expiry: bad asOf -> 400', code(await api('POST', '/dev/jobs/expire-pending-orders', { dev: true, body: { asOf: 'later' } })) === 'VALIDATION');
 
   section('Sockets');
   const sA = connect(A.token);
@@ -564,7 +594,9 @@ async function main() {
   const days = (new Date(vip2.body.expiresAt) - new Date(vip1.body.expiresAt)) / 86_400_000;
   check('renewal adds days on top', Math.round(days) === cfg.body.vipValidityDays, { days });
   const wv = await api('GET', '/wallet', { token: A.token });
-  check('vip ledger row has 0 coins', wv.body.items.find((i) => i.type === 'vip')?.coins === 0);
+  const vipRow = wv.body.items.find((i) => i.orderId === vo.body.id);
+  check('vip ledger row: 0 coins, rupees paid, its order', vipRow?.type === 'vip' && vipRow.coins === 0 && vipRow.amountInr === cfg.body.vipPriceInr, vipRow);
+  check('vip order: days, no package', vo.body.vipDays === cfg.body.vipValidityDays && vo.body.packageId === null, vo.body);
   check('isVip on /me', (await api('GET', '/me', { token: A.token })).body.isVip === true);
 
   section('Earnings and payouts');
