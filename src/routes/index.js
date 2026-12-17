@@ -8,6 +8,7 @@ import userRoutes from './user.js';
 import devRoutes from './dev.js';
 import mediaRoutes from './media.js';
 import adminRoutes from './admin.js';
+import webhookRoutes from './webhooks.js';
 
 export function apiRouter() {
   const r = Router();
@@ -21,6 +22,7 @@ export function apiRouter() {
   r.use('/me', meRoutes);
   r.use('/host', hostRoutes);
   r.use('/admin', adminRoutes);
+  r.use('/webhooks', webhookRoutes);
   if (env.devRoutesKey) r.use('/dev', devRoutes);
   r.use(userRoutes);
   return r;

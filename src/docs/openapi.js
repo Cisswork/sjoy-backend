@@ -37,6 +37,7 @@ export const ERRORS = {
   OFFER_EXPIRED: [409, 'Match offer expired, was used, or the host left'],
   TOO_MANY_REQUESTS: [429, 'Rate limit hit, or 5 wrong OTP attempts'],
   INTERNAL: [500, 'Server error'],
+  PAYMENT_PROVIDER_ERROR: [502, 'Razorpay could not be reached to start the payment; the order failed, nothing was charged. Try again'],
   SMS_NOT_CONFIGURED: [503, 'Production only: SMS provider not set up yet'],
 };
 
@@ -290,11 +291,29 @@ const schemas = {
     status: oneOfStr(['pending', 'paid', 'failed'], 'pending', {
       description: 'failed also covers an order the user cancelled or nobody paid for within 24 hours. A payment confirmed later still turns it paid.',
     }),
-    provider: str('pending', { description: 'Payment provider not chosen yet' }),
-    providerPayload: { type: 'object', example: {}, description: 'Will carry the payment SDK data' },
+    provider: oneOfStr(['razorpay', 'pending'], 'razorpay', {
+      description: 'razorpay: pay with Razorpay Checkout. pending: this server has no Razorpay keys (dev: use mark-paid)',
+    }),
+    providerPayload: {
+      anyOf: [S('RazorpayCheckout'), { type: 'object', maxProperties: 0 }],
+      description: 'Open Razorpay Checkout with this while status is pending. {} once the order is paid or failed, or when provider is pending',
+    },
     createdAt: time(),
     paidAt: timeOrNull(null, { description: 'When the payment was confirmed; null until then' }),
   }),
+  RazorpayCheckout: obj(
+    {
+      razorpayKeyId: str('rzp_test_AbCdEf123456', { description: 'Checkout `key`. Test or live key, chosen by the server' }),
+      razorpayOrderId: str('order_NRx1y2z3', { description: 'Checkout `order_id`' }),
+      amountPaise: int(9900, { description: 'Checkout `amount` (rupees x 100)' }),
+      currency: str('INR'),
+      name: str('SJoy', { description: 'Checkout `name`' }),
+      description: str('250 coins', { description: 'Checkout `description`' }),
+      prefill: obj({ contact: str('+919876543210'), email: str('', { description: 'Empty: SJoy has no email' }) }),
+      notes: obj({ sjoyOrderId: id('ord', 42), purpose: oneOfStr(['coins', 'vip']), userId: id('usr', 12) }),
+    },
+    { description: 'Pass these to razorpay_flutter `open()`. The key secret never leaves the server.' },
+  ),
   LedgerItem: obj({
     id: id('led', 30),
     type: oneOfStr(['purchase', 'call_charge', 'room_entry', 'gift', 'vip', 'refund', 'correction'], 'call_charge'),
@@ -466,6 +485,7 @@ const T = {
   match: 'Random match',
   rooms: 'Voice rooms and gifts',
   wallet: 'Coins, wallet and VIP',
+  webhooks: 'Webhooks (server to server)',
   reports: 'Reports',
   media: 'Media',
   adminAuth: 'Admin: login',
@@ -1005,24 +1025,53 @@ const paths = {
       tag: T.wallet,
       summary: 'Create a payment order',
       description:
-        'Creates a pending order (it also shows as a pending wallet row). Coins or VIP days are added only when the payment is confirmed ' +
-        '(payment webhook; on the dev server: POST /dev/payments/orders/{id}/mark-paid); then the user also gets a push (type wallet.credit or vip). ' +
+        'Creates a pending order (it also shows as a pending wallet row) and its Razorpay order. The price always comes from the server. ' +
+        'Open Razorpay Checkout with `providerPayload`. On Checkout success send its result to `POST /payments/orders/{id}/confirm`, ' +
+        'then poll `GET /payments/orders/{id}` until paid. Coins or VIP days are added only when Razorpay confirms the payment ' +
+        '(webhook, confirm or the server\'s own check every 5 minutes), never because the app says so; then the user also gets a push ' +
+        '(type wallet.credit or vip). Without Razorpay keys (dev) provider is pending: use POST /dev/payments/orders/{id}/mark-paid. ' +
         'An order nobody pays for fails after 24 hours. purpose vip works like POST /vip/orders.',
       body: obj({ purpose: oneOfStr(['coins', 'vip']), packageId: id('pkg', 2, { description: 'Required when purpose is coins' }) }, { optional: ['packageId'] }),
       response: S('Order'),
-      errors: ['VALIDATION'],
+      errors: ['VALIDATION', 'PAYMENT_PROVIDER_ERROR'],
       limit: '20 per hour (with VIP orders)',
     }),
   },
   '/payments/orders/{id}': {
-    get: op({ tag: T.wallet, summary: 'Order status', description: 'Poll after payment until status is paid or failed.', path: [pathId('ord', 'Order')], response: S('Order'), errors: ['NOT_FOUND'] }),
+    get: op({
+      tag: T.wallet,
+      summary: 'Order status',
+      description: 'Poll after payment (every 2-3 s, up to about a minute) until status is paid. While pending, providerPayload can reopen Checkout.',
+      path: [pathId('ord', 'Order')],
+      response: S('Order'),
+      errors: ['NOT_FOUND'],
+    }),
+  },
+  '/payments/orders/{id}/confirm': {
+    post: op({
+      tag: T.wallet,
+      summary: 'Send the Razorpay Checkout result',
+      description:
+        'Call it from the Checkout success callback with the three values Razorpay returned. The server checks the signature and asks Razorpay ' +
+        'whether the payment was captured; if so the order is paid in this response. If not yet (rare), it stays pending and the webhook ' +
+        'finishes it: keep polling. Already paid: returns the order, so repeating it is safe.',
+      path: [pathId('ord', 'Order')],
+      body: obj({
+        razorpay_order_id: str('order_NRx1y2z3', { description: 'PaymentSuccessResponse.orderId' }),
+        razorpay_payment_id: str('pay_NRa1b2c3', { description: 'PaymentSuccessResponse.paymentId' }),
+        razorpay_signature: str('9f8e7d...', { description: 'PaymentSuccessResponse.signature' }),
+      }),
+      response: S('Order'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      limit: '60 per hour',
+    }),
   },
   '/payments/orders/{id}/cancel': {
     post: op({
       tag: T.wallet,
       summary: 'Cancel an unpaid order',
       description:
-        'Call it when the user closes the payment screen without paying: the order and its wallet row turn failed. ' +
+        'Call it when the user closes Razorpay Checkout without paying (onError / dismissed): the order and its wallet row turn failed. ' +
         'Cancelling a failed order again is fine. If the payment still goes through, the coins are added anyway.',
       path: [pathId('ord', 'Order')],
       response: S('Order'),
@@ -1040,7 +1089,14 @@ const paths = {
     get: op({ tag: T.wallet, summary: 'VIP plan and my VIP status', response: S('VipStatus') }),
   },
   '/vip/orders': {
-    post: op({ tag: T.wallet, summary: 'Buy / renew VIP', description: 'Renewing adds days on top of the current expiry.', response: S('Order'), limit: '20 per hour (with coin orders)' }),
+    post: op({
+      tag: T.wallet,
+      summary: 'Buy / renew VIP',
+      description: 'Same as POST /payments/orders with purpose vip: same Order and Razorpay payload. Renewing adds days on top of the current expiry.',
+      response: S('Order'),
+      errors: ['PAYMENT_PROVIDER_ERROR'],
+      limit: '20 per hour (with coin orders)',
+    }),
   },
 
   // Reports
@@ -1090,8 +1146,22 @@ const paths = {
   '/dev/hosts/{id}/reject': {
     post: op({ tag: T.dev, summary: 'Reject host application', auth: 'dev', path: [pathId('usr', 'User')], body: obj({ reason: str('Document unclear') }, { optional: ['reason'] }), response: S('Verification'), errors: ['NOT_FOUND', 'INVALID_STATE'] }),
   },
+  '/webhooks/razorpay': {
+    post: op({
+      tag: T.webhooks,
+      summary: 'Razorpay webhook',
+      description:
+        'For Razorpay only, not the apps. Add it in the Razorpay dashboard with the events payment.captured, payment.authorized and order.paid. ' +
+        'Checked with the X-Razorpay-Signature header and RAZORPAY_WEBHOOK_SECRET. A captured payment of the right amount pays the order ' +
+        '(an authorized one is captured first). Repeats are safe. Other events are ignored. 503 when the server has no webhook secret.',
+      auth: 'none',
+      body: obj({ event: str('payment.captured'), payload: { type: 'object', description: 'Razorpay event payload' } }),
+      response: S('Ok'),
+      errors: ['VALIDATION', 'PAYMENT_PROVIDER_ERROR'],
+    }),
+  },
   '/dev/payments/orders/{id}/mark-paid': {
-    post: op({ tag: T.dev, summary: 'Mark order paid (adds coins / VIP)', description: 'What the payment webhook will do. Safe to repeat.', auth: 'dev', path: [pathId('ord', 'Order')], response: S('Order'), errors: ['NOT_FOUND'] }),
+    post: op({ tag: T.dev, summary: 'Mark order paid (adds coins / VIP)', description: 'What the Razorpay webhook does, without paying. Works for Razorpay orders too. Safe to repeat.', auth: 'dev', path: [pathId('ord', 'Order')], response: S('Order'), errors: ['NOT_FOUND'] }),
   },
   '/dev/payments/orders/{id}/mark-failed': {
     post: op({ tag: T.dev, summary: 'Mark order failed', auth: 'dev', path: [pathId('ord', 'Order')], response: S('Order'), errors: ['NOT_FOUND'] }),
@@ -1131,6 +1201,17 @@ const paths = {
       ),
       response: obj({ firebase: bool(true), devices: int(1), sent: int(1), failed: int(0), removed: int(0) }),
       errors: ['VALIDATION', 'NOT_FOUND'],
+    }),
+  },
+  '/dev/jobs/sync-razorpay-orders': {
+    post: op({
+      tag: T.dev,
+      summary: 'Run the Razorpay check',
+      description: 'The job (every 5 minutes) that asks Razorpay about unpaid orders from the last 30 minutes. asOf runs it as if it were that time.',
+      auth: 'dev',
+      body: obj({ asOf: str('2027-01-02T00:00:00Z', { format: 'date-time' }) }, { optional: ['asOf'] }),
+      response: obj({ paid: int(1, { description: 'Orders paid in this run' }) }),
+      errors: ['VALIDATION'],
     }),
   },
   '/dev/jobs/close-empty-rooms': {
@@ -1295,7 +1376,8 @@ is written to the audit log.
 const notReady =
   '**Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; ' +
   'the `Rtc` schema says how to join and renew the token.\n\n' +
-  '**Not ready yet:** SMS provider, payment provider.';
+  '**Payments:** Razorpay. `POST /payments/orders` returns what Razorpay Checkout needs (`providerPayload`).\n\n' +
+  '**Not ready yet:** SMS provider.';
 
 export const APP_OVERVIEW = [appIntro, notReady].join('\n\n');
 const overview = [appIntro, adminNote, notReady].join('\n\n');

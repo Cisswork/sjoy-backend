@@ -29,7 +29,7 @@ import {
   listGifts,
   sendGift,
 } from '../services/rooms.js';
-import { listPackages, createOrder, getOrder, cancelOrder, wallet, walletLedger, vipStatus, createVipOrder } from '../services/payments.js';
+import { listPackages, createOrder, getOrder, cancelOrder, confirmOrder, wallet, walletLedger, vipStatus, createVipOrder } from '../services/payments.js';
 import { createReport } from '../services/reports.js';
 
 const router = Router();
@@ -49,6 +49,7 @@ const limit = {
   gift: perUser(60, MINUTE),
   order: perUser(20, HOUR),
   cancelOrder: perUser(60, HOUR),
+  confirmOrder: perUser(60, HOUR),
   report: perUser(20, HOUR),
 };
 
@@ -115,6 +116,9 @@ router.get('/coin-packages', async (req, res) => res.json(await listPackages()))
 router.post('/payments/orders', limit.order, async (req, res) => res.json(await createOrder(req.user, req.body)));
 router.get('/payments/orders/:id', async (req, res) => res.json(await getOrder(req.user, req.params.id)));
 router.post('/payments/orders/:id/cancel', limit.cancelOrder, async (req, res) => res.json(await cancelOrder(req.user, req.params.id)));
+router.post('/payments/orders/:id/confirm', limit.confirmOrder, async (req, res) =>
+  res.json(await confirmOrder(req.user, req.params.id, req.body)),
+);
 router.get('/wallet', async (req, res) => res.json(await wallet(req.user, req.query)));
 router.get('/wallet/ledger', async (req, res) => res.json(await walletLedger(req.user, req.query)));
 router.get('/vip', async (req, res) => res.json(await vipStatus(req.user)));

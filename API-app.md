@@ -64,7 +64,9 @@ create channels `calls` (high importance, ringtone), `messages` and `general` in
 
 **Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; the `Rtc` schema says how to join and renew the token.
 
-**Not ready yet:** SMS provider, payment provider.
+**Payments:** Razorpay. `POST /payments/orders` returns what Razorpay Checkout needs (`providerPayload`).
+
+**Not ready yet:** SMS provider.
 
 ## Endpoints
 
@@ -182,11 +184,18 @@ create channels `calls` (high importance, ringtone), `messages` and `general` in
 | GET | [`/v1/coin-packages`](#get-v1coin-packages--coin-packages) | Coin packages |
 | POST | [`/v1/payments/orders`](#post-v1paymentsorders--create-a-payment-order) | Create a payment order |
 | GET | [`/v1/payments/orders/{id}`](#get-v1paymentsordersid--order-status) | Order status |
+| POST | [`/v1/payments/orders/{id}/confirm`](#post-v1paymentsordersidconfirm--send-the-razorpay-checkout-result) | Send the Razorpay Checkout result |
 | POST | [`/v1/payments/orders/{id}/cancel`](#post-v1paymentsordersidcancel--cancel-an-unpaid-order) | Cancel an unpaid order |
 | GET | [`/v1/wallet`](#get-v1wallet--coin-balance-and-first-ledger-page) | Coin balance and first ledger page |
 | GET | [`/v1/wallet/ledger`](#get-v1walletledger--wallet-history-more-pages) | Wallet history (more pages) |
 | GET | [`/v1/vip`](#get-v1vip--vip-plan-and-my-vip-status) | VIP plan and my VIP status |
 | POST | [`/v1/vip/orders`](#post-v1viporders--buy--renew-vip) | Buy / renew VIP |
+
+**Webhooks (server to server)**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | [`/v1/webhooks/razorpay`](#post-v1webhooksrazorpay--razorpay-webhook) | Razorpay webhook |
 
 **Reports**
 
@@ -213,6 +222,7 @@ create channels `calls` (high importance, ringtone), `messages` and `general` in
 | POST | [`/v1/dev/payouts/{id}/reject`](#post-v1devpayoutsidreject--reject-payout-credits-earnings-back) | Reject payout (credits earnings back) |
 | POST | [`/v1/dev/users/{id}/status`](#post-v1devusersidstatus--suspend--block--reactivate-a-user) | Suspend / block / reactivate a user |
 | POST | [`/v1/dev/push/test`](#post-v1devpushtest--send-a-test-push) | Send a test push |
+| POST | [`/v1/dev/jobs/sync-razorpay-orders`](#post-v1devjobssync-razorpay-orders--run-the-razorpay-check) | Run the Razorpay check |
 | POST | [`/v1/dev/jobs/close-empty-rooms`](#post-v1devjobsclose-empty-rooms--run-the-empty-room-clean-up) | Run the empty-room clean-up |
 | POST | [`/v1/dev/jobs/expire-pending-orders`](#post-v1devjobsexpire-pending-orders--run-the-unpaid-order-clean-up) | Run the unpaid-order clean-up |
 | POST | [`/v1/dev/jobs/purge-deleted-phones`](#post-v1devjobspurge-deleted-phones--run-the-deleted-phone-clean-up) | Run the deleted-phone clean-up |
@@ -248,6 +258,7 @@ create channels `calls` (high importance, ringtone), `messages` and `general` in
 | `OFFER_EXPIRED` | 409 | Match offer expired, was used, or the host left |
 | `TOO_MANY_REQUESTS` | 429 | Rate limit hit, or 5 wrong OTP attempts |
 | `INTERNAL` | 500 | Server error |
+| `PAYMENT_PROVIDER_ERROR` | 502 | Razorpay could not be reached to start the payment; the order failed, nothing was charged. Try again |
 | `SMS_NOT_CONFIGURED` | 503 | Production only: SMS provider not set up yet |
 
 ## Public
@@ -2272,7 +2283,7 @@ Everyone gets `room.ended`. Entry fees are not refunded.
 
 ### POST /v1/payments/orders — Create a payment order
 
-Creates a pending order (it also shows as a pending wallet row). Coins or VIP days are added only when the payment is confirmed (payment webhook; on the dev server: POST /dev/payments/orders/{id}/mark-paid); then the user also gets a push (type wallet.credit or vip). An order nobody pays for fails after 24 hours. purpose vip works like POST /vip/orders.
+Creates a pending order (it also shows as a pending wallet row) and its Razorpay order. The price always comes from the server. Open Razorpay Checkout with `providerPayload`. On Checkout success send its result to `POST /payments/orders/{id}/confirm`, then poll `GET /payments/orders/{id}` until paid. Coins or VIP days are added only when Razorpay confirms the payment (webhook, confirm or the server's own check every 5 minutes), never because the app says so; then the user also gets a push (type wallet.credit or vip). Without Razorpay keys (dev) provider is pending: use POST /dev/payments/orders/{id}/mark-paid. An order nobody pays for fails after 24 hours. purpose vip works like POST /vip/orders.
 
 **Auth:** Bearer token, active account.
 
@@ -2303,18 +2314,34 @@ Creates a pending order (it also shows as a pending wallet row). Coins or VIP da
   "coins": 250,
   "vipDays": null,
   "status": "pending",
-  "provider": "pending",
-  "providerPayload": {},
+  "provider": "razorpay",
+  "providerPayload": {
+    "razorpayKeyId": "rzp_test_AbCdEf123456",
+    "razorpayOrderId": "order_NRx1y2z3",
+    "amountPaise": 9900,
+    "currency": "INR",
+    "name": "SJoy",
+    "description": "250 coins",
+    "prefill": {
+      "contact": "+919876543210",
+      "email": ""
+    },
+    "notes": {
+      "sjoyOrderId": "ord_42",
+      "purpose": "coins",
+      "userId": "usr_12"
+    }
+  },
   "createdAt": "2026-12-11T06:30:00.000Z",
   "paidAt": null
 }
 ```
 
-**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `TOO_MANY_REQUESTS` (429)
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `TOO_MANY_REQUESTS` (429), `PAYMENT_PROVIDER_ERROR` (502)
 
 ### GET /v1/payments/orders/{id} — Order status
 
-Poll after payment until status is paid or failed.
+Poll after payment (every 2-3 s, up to about a minute) until status is paid. While pending, providerPayload can reopen Checkout.
 
 **Auth:** Bearer token, active account.
 
@@ -2335,8 +2362,24 @@ Poll after payment until status is paid or failed.
   "coins": 250,
   "vipDays": null,
   "status": "pending",
-  "provider": "pending",
-  "providerPayload": {},
+  "provider": "razorpay",
+  "providerPayload": {
+    "razorpayKeyId": "rzp_test_AbCdEf123456",
+    "razorpayOrderId": "order_NRx1y2z3",
+    "amountPaise": 9900,
+    "currency": "INR",
+    "name": "SJoy",
+    "description": "250 coins",
+    "prefill": {
+      "contact": "+919876543210",
+      "email": ""
+    },
+    "notes": {
+      "sjoyOrderId": "ord_42",
+      "purpose": "coins",
+      "userId": "usr_12"
+    }
+  },
   "createdAt": "2026-12-11T06:30:00.000Z",
   "paidAt": null
 }
@@ -2344,9 +2387,75 @@ Poll after payment until status is paid or failed.
 
 **Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
 
+### POST /v1/payments/orders/{id}/confirm — Send the Razorpay Checkout result
+
+Call it from the Checkout success callback with the three values Razorpay returned. The server checks the signature and asks Razorpay whether the payment was captured; if so the order is paid in this response. If not yet (rare), it stays pending and the webhook finishes it: keep polling. Already paid: returns the order, so repeating it is safe.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per hour.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Order id; e.g. `ord_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `razorpay_order_id` | string | yes | PaymentSuccessResponse.orderId; e.g. `order_NRx1y2z3` |
+| `razorpay_payment_id` | string | yes | PaymentSuccessResponse.paymentId; e.g. `pay_NRa1b2c3` |
+| `razorpay_signature` | string | yes | PaymentSuccessResponse.signature; e.g. `9f8e7d...` |
+
+```json
+{
+  "razorpay_order_id": "order_NRx1y2z3",
+  "razorpay_payment_id": "pay_NRa1b2c3",
+  "razorpay_signature": "9f8e7d..."
+}
+```
+
+**Response 200** — [Order](#order)
+
+```json
+{
+  "id": "ord_15",
+  "purpose": "coins",
+  "packageId": "pkg_2",
+  "amountInr": 99,
+  "coins": 250,
+  "vipDays": null,
+  "status": "pending",
+  "provider": "razorpay",
+  "providerPayload": {
+    "razorpayKeyId": "rzp_test_AbCdEf123456",
+    "razorpayOrderId": "order_NRx1y2z3",
+    "amountPaise": 9900,
+    "currency": "INR",
+    "name": "SJoy",
+    "description": "250 coins",
+    "prefill": {
+      "contact": "+919876543210",
+      "email": ""
+    },
+    "notes": {
+      "sjoyOrderId": "ord_42",
+      "purpose": "coins",
+      "userId": "usr_12"
+    }
+  },
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "paidAt": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
 ### POST /v1/payments/orders/{id}/cancel — Cancel an unpaid order
 
-Call it when the user closes the payment screen without paying: the order and its wallet row turn failed. Cancelling a failed order again is fine. If the payment still goes through, the coins are added anyway.
+Call it when the user closes Razorpay Checkout without paying (onError / dismissed): the order and its wallet row turn failed. Cancelling a failed order again is fine. If the payment still goes through, the coins are added anyway.
 
 **Auth:** Bearer token, active account.
 
@@ -2369,8 +2478,24 @@ Call it when the user closes the payment screen without paying: the order and it
   "coins": 250,
   "vipDays": null,
   "status": "pending",
-  "provider": "pending",
-  "providerPayload": {},
+  "provider": "razorpay",
+  "providerPayload": {
+    "razorpayKeyId": "rzp_test_AbCdEf123456",
+    "razorpayOrderId": "order_NRx1y2z3",
+    "amountPaise": 9900,
+    "currency": "INR",
+    "name": "SJoy",
+    "description": "250 coins",
+    "prefill": {
+      "contact": "+919876543210",
+      "email": ""
+    },
+    "notes": {
+      "sjoyOrderId": "ord_42",
+      "purpose": "coins",
+      "userId": "usr_12"
+    }
+  },
   "createdAt": "2026-12-11T06:30:00.000Z",
   "paidAt": null
 }
@@ -2472,7 +2597,7 @@ Newest first.
 
 ### POST /v1/vip/orders — Buy / renew VIP
 
-Renewing adds days on top of the current expiry.
+Same as POST /payments/orders with purpose vip: same Order and Razorpay payload. Renewing adds days on top of the current expiry.
 
 **Auth:** Bearer token, active account.
 
@@ -2489,14 +2614,62 @@ Renewing adds days on top of the current expiry.
   "coins": 250,
   "vipDays": null,
   "status": "pending",
-  "provider": "pending",
-  "providerPayload": {},
+  "provider": "razorpay",
+  "providerPayload": {
+    "razorpayKeyId": "rzp_test_AbCdEf123456",
+    "razorpayOrderId": "order_NRx1y2z3",
+    "amountPaise": 9900,
+    "currency": "INR",
+    "name": "SJoy",
+    "description": "250 coins",
+    "prefill": {
+      "contact": "+919876543210",
+      "email": ""
+    },
+    "notes": {
+      "sjoyOrderId": "ord_42",
+      "purpose": "coins",
+      "userId": "usr_12"
+    }
+  },
   "createdAt": "2026-12-11T06:30:00.000Z",
   "paidAt": null
 }
 ```
 
-**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `TOO_MANY_REQUESTS` (429)
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `TOO_MANY_REQUESTS` (429), `PAYMENT_PROVIDER_ERROR` (502)
+
+## Webhooks (server to server)
+
+### POST /v1/webhooks/razorpay — Razorpay webhook
+
+For Razorpay only, not the apps. Add it in the Razorpay dashboard with the events payment.captured, payment.authorized and order.paid. Checked with the X-Razorpay-Signature header and RAZORPAY_WEBHOOK_SECRET. A captured payment of the right amount pays the order (an authorized one is captured first). Repeats are safe. Other events are ignored. 503 when the server has no webhook secret.
+
+**Auth:** Public.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `event` | string | yes | e.g. `payment.captured` |
+| `payload` | object | yes | Razorpay event payload |
+
+```json
+{
+  "event": "payment.captured",
+  "payload": {}
+}
+```
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `VALIDATION` (400), `PAYMENT_PROVIDER_ERROR` (502)
 
 ## Reports
 
@@ -2634,7 +2807,7 @@ Use the voiceUrl from a message as it is. Supports Range requests.
 
 ### POST /v1/dev/payments/orders/{id}/mark-paid — Mark order paid (adds coins / VIP)
 
-What the payment webhook will do. Safe to repeat.
+What the Razorpay webhook does, without paying. Works for Razorpay orders too. Safe to repeat.
 
 **Auth:** Development server only. Header `x-dev-key`.
 
@@ -2655,8 +2828,24 @@ What the payment webhook will do. Safe to repeat.
   "coins": 250,
   "vipDays": null,
   "status": "pending",
-  "provider": "pending",
-  "providerPayload": {},
+  "provider": "razorpay",
+  "providerPayload": {
+    "razorpayKeyId": "rzp_test_AbCdEf123456",
+    "razorpayOrderId": "order_NRx1y2z3",
+    "amountPaise": 9900,
+    "currency": "INR",
+    "name": "SJoy",
+    "description": "250 coins",
+    "prefill": {
+      "contact": "+919876543210",
+      "email": ""
+    },
+    "notes": {
+      "sjoyOrderId": "ord_42",
+      "purpose": "coins",
+      "userId": "usr_12"
+    }
+  },
   "createdAt": "2026-12-11T06:30:00.000Z",
   "paidAt": null
 }
@@ -2685,8 +2874,24 @@ What the payment webhook will do. Safe to repeat.
   "coins": 250,
   "vipDays": null,
   "status": "pending",
-  "provider": "pending",
-  "providerPayload": {},
+  "provider": "razorpay",
+  "providerPayload": {
+    "razorpayKeyId": "rzp_test_AbCdEf123456",
+    "razorpayOrderId": "order_NRx1y2z3",
+    "amountPaise": 9900,
+    "currency": "INR",
+    "name": "SJoy",
+    "description": "250 coins",
+    "prefill": {
+      "contact": "+919876543210",
+      "email": ""
+    },
+    "notes": {
+      "sjoyOrderId": "ord_42",
+      "purpose": "coins",
+      "userId": "usr_12"
+    }
+  },
   "createdAt": "2026-12-11T06:30:00.000Z",
   "paidAt": null
 }
@@ -2890,6 +3095,34 @@ Sends a test notification (data.type test) to every logged-in device of the user
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
 
+### POST /v1/dev/jobs/sync-razorpay-orders — Run the Razorpay check
+
+The job (every 5 minutes) that asks Razorpay about unpaid orders from the last 30 minutes. asOf runs it as if it were that time.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `asOf` | string | no | e.g. `2027-01-02T00:00:00Z` |
+
+```json
+{
+  "asOf": "2027-01-02T00:00:00Z"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "paid": 1
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
 ### POST /v1/dev/jobs/close-empty-rooms — Run the empty-room clean-up
 
 The job (every minute) that ends live rooms with no listener for 30 minutes. asOf runs it as if it were that time.
@@ -3045,7 +3278,7 @@ Send at least one field.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `error` | object | yes |  |
-| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "SMS_NOT_CONFIGURED" | yes |  |
+| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "PAYMENT_PROVIDER_ERROR" \| "SMS_NOT_CONFIGURED" | yes |  |
 | `error.message` | string | yes | e.g. `phone is required` |
 
 ### Ok
@@ -3357,10 +3590,30 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `coins` | integer \| null | yes | null for VIP orders; e.g. `250` |
 | `vipDays` | integer \| null | yes | Days of VIP this order adds; null for coin orders |
 | `status` | "pending" \| "paid" \| "failed" | yes | failed also covers an order the user cancelled or nobody paid for within 24 hours. A payment confirmed later still turns it paid. |
-| `provider` | string | yes | Payment provider not chosen yet; e.g. `pending` |
-| `providerPayload` | object | yes | Will carry the payment SDK data |
+| `provider` | "razorpay" \| "pending" | yes | razorpay: pay with Razorpay Checkout. pending: this server has no Razorpay keys (dev: use mark-paid) |
+| `providerPayload` | [RazorpayCheckout](#razorpaycheckout) \| object | yes | Open Razorpay Checkout with this while status is pending. {} once the order is paid or failed, or when provider is pending |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `paidAt` | string \| null | yes | When the payment was confirmed; null until then |
+
+### RazorpayCheckout
+
+Pass these to razorpay_flutter `open()`. The key secret never leaves the server.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `razorpayKeyId` | string | yes | Checkout `key`. Test or live key, chosen by the server; e.g. `rzp_test_AbCdEf123456` |
+| `razorpayOrderId` | string | yes | Checkout `order_id`; e.g. `order_NRx1y2z3` |
+| `amountPaise` | integer | yes | Checkout `amount` (rupees x 100); e.g. `9900` |
+| `currency` | string | yes | e.g. `INR` |
+| `name` | string | yes | Checkout `name`; e.g. `SJoy` |
+| `description` | string | yes | Checkout `description`; e.g. `250 coins` |
+| `prefill` | object | yes |  |
+| `prefill.contact` | string | yes | e.g. `+919876543210` |
+| `prefill.email` | string | yes | Empty: SJoy has no email |
+| `notes` | object | yes |  |
+| `notes.sjoyOrderId` | string | yes | e.g. `ord_42` |
+| `notes.purpose` | "coins" \| "vip" | yes |  |
+| `notes.userId` | string | yes | e.g. `usr_12` |
 
 ### LedgerItem
 

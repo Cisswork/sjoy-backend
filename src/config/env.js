@@ -58,6 +58,27 @@ for (const [name, v] of [['AGORA_APP_ID', agoraAppId], ['AGORA_APP_CERTIFICATE',
   if (v && !/^[0-9a-f]{32}$/i.test(v)) throw new Error(`${name} must be the 32-character value from the Agora console`);
 }
 
+// Razorpay (coins and VIP). Key id + key secret, or neither: without them orders stay provider
+// "pending" and only the dev mark-paid route pays them. The webhook secret is set in the Razorpay
+// dashboard when the webhook is added. RAZORPAY_API_BASE is only for tests (a local mock).
+const razorpayKeyId = str('RAZORPAY_KEY_ID').trim();
+const razorpayKeySecret = str('RAZORPAY_KEY_SECRET').trim();
+if (Boolean(razorpayKeyId) !== Boolean(razorpayKeySecret)) {
+  throw new Error('Set both RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET, or neither');
+}
+if (razorpayKeyId && !/^rzp_(test|live)_[A-Za-z0-9]+$/.test(razorpayKeyId)) {
+  throw new Error('RAZORPAY_KEY_ID must be the key id from the Razorpay dashboard (rzp_test_... or rzp_live_...)');
+}
+const razorpay = razorpayKeyId
+  ? Object.freeze({
+      keyId: razorpayKeyId,
+      keySecret: razorpayKeySecret,
+      webhookSecret: str('RAZORPAY_WEBHOOK_SECRET').trim() || null,
+      testMode: razorpayKeyId.startsWith('rzp_test_'),
+      apiBase: (!isProd && str('RAZORPAY_API_BASE').trim()) || 'https://api.razorpay.com',
+    })
+  : null;
+
 export const env = Object.freeze({
   nodeEnv,
   isProd,
@@ -94,6 +115,7 @@ export const env = Object.freeze({
   reportingUtcOffsetMinutes: int('REPORTING_UTC_OFFSET_MINUTES', 330),
   // Firebase service-account JSON for push. A relative path starts at the project folder.
   firebaseServiceAccountPath: str('FIREBASE_SERVICE_ACCOUNT_PATH') ? path.resolve(rootDir, str('FIREBASE_SERVICE_ACCOUNT_PATH')) : null,
+  razorpay,
   agora: agoraAppId ? Object.freeze({ appId: agoraAppId, appCertificate: agoraAppCertificate }) : null,
   rootDir,
   uploadsDir: path.join(rootDir, 'uploads'),

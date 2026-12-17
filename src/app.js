@@ -16,7 +16,15 @@ export function createApp() {
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   app.use(cors({ origin: env.corsOrigins.length ? env.corsOrigins : !env.isProd }));
   app.use(morgan(env.isProd ? 'combined' : 'dev'));
-  app.use(express.json({ limit: '100kb' }));
+  // Webhooks are checked against the exact bytes that arrived, so keep them.
+  app.use(
+    express.json({
+      limit: '100kb',
+      verify: (req, res, buf) => {
+        if (req.originalUrl.startsWith('/v1/webhooks/')) req.rawBody = buf;
+      },
+    }),
+  );
 
   // Avatars and voice notes. KYC documents live in storage/private and are never served.
   app.use('/uploads', express.static(env.uploadsDir, { index: false, dotfiles: 'deny', maxAge: '7d' }));

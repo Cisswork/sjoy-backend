@@ -1,7 +1,9 @@
 // Coin purchases and VIP. The app never credits coins: an order is created "pending" and
-// only markOrderPaid (payment webhook, or the dev route for now) adds coins or VIP days.
+// only markOrderPaid adds coins or VIP days. It runs when Razorpay confirms a captured payment of
+// the right amount (webhook, the app's confirm call, or the sync job), or from the dev route.
 import { db } from '../db/knex.js';
-import { validation, notFound, invalidState } from '../lib/errors.js';
+import { env } from '../config/env.js';
+import { validation, notFound, invalidState, paymentProviderError } from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId, toId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
@@ -10,8 +12,14 @@ import { getSettings } from './settings.js';
 import { lockUser } from './wallet.js';
 import { iso, isVipActive } from './serializers.js';
 import { pushToUser } from './push.js';
+import { createRazorpayOrder, fetchOrderPayments, fetchPayment, capturePayment, checkoutSignatureOk } from './razorpay.js';
 
-export function serializeOrder(o) {
+// Shown at the top of Razorpay Checkout.
+const CHECKOUT_NAME = 'SJoy';
+
+// providerPayload: what the app passes to Razorpay Checkout while the order can still be paid;
+// {} otherwise (paid, failed, or no Razorpay keys on this server).
+export function serializeOrder(o, providerPayload = {}) {
   return {
     id: toId('ord', o.id),
     purpose: o.purpose,
@@ -21,7 +29,7 @@ export function serializeOrder(o) {
     vipDays: o.vip_days ?? null,
     status: o.status,
     provider: o.provider,
-    providerPayload: {},
+    providerPayload,
     createdAt: iso(o.created_at),
     paidAt: iso(o.paid_at),
   };
@@ -64,7 +72,50 @@ async function insertOrder(userId, { purpose, packageId = null, amountInr, coins
     });
     return orderId;
   });
-  return serializeOrder(await db('payment_orders').where({ id }).first());
+  return startCheckout(id);
+}
+
+const describeOrder = (o, settings) => (o.purpose === 'coins' ? `${o.coins} coins` : `${settings.vipName} ${o.vip_days} days`);
+const orderNotes = (o) => ({ sjoyOrderId: toId('ord', o.id), purpose: o.purpose, userId: toId('usr', o.user_id) });
+
+// Creates the Razorpay order for a new order. If Razorpay cannot be reached the order fails at
+// once (nothing was paid) and the app gets PAYMENT_PROVIDER_ERROR.
+async function startCheckout(id) {
+  if (env.razorpay) {
+    const o = await db('payment_orders').where({ id }).first();
+    try {
+      const rz = await createRazorpayOrder({
+        amountPaise: o.amount_inr * 100,
+        receipt: toId('ord', o.id),
+        notes: { ...orderNotes(o), description: describeOrder(o, await getSettings()) },
+      });
+      await db('payment_orders').where({ id }).update({ provider: 'razorpay', provider_order_id: rz.id, updated_at: new Date() });
+    } catch (err) {
+      console.error(`[payments] Razorpay order for ord_${id} failed: ${err.message}`);
+      await markOrderFailed(id);
+      throw paymentProviderError();
+    }
+  }
+  return orderView(await db('payment_orders').where({ id }).first());
+}
+
+async function checkoutPayload(o) {
+  const [u, settings] = await Promise.all([db('users').where({ id: o.user_id }).first('dial_code', 'phone'), getSettings()]);
+  return {
+    razorpayKeyId: env.razorpay.keyId,
+    razorpayOrderId: o.provider_order_id,
+    amountPaise: o.amount_inr * 100,
+    currency: 'INR',
+    name: CHECKOUT_NAME,
+    description: describeOrder(o, settings),
+    prefill: { contact: u?.phone ? `+${u.dial_code}${u.phone}` : '', email: '' },
+    notes: orderNotes(o),
+  };
+}
+
+async function orderView(o) {
+  const payable = o.status === 'pending' && o.provider === 'razorpay' && o.provider_order_id && env.razorpay;
+  return serializeOrder(o, payable ? await checkoutPayload(o) : {});
 }
 
 const orderSchema = z.object({
@@ -99,11 +150,111 @@ export async function createVipOrder(user) {
   });
 }
 
-export async function getOrder(user, idParam) {
+async function ownOrder(user, idParam) {
   const id = parseId('ord', idParam);
   const o = id ? await db('payment_orders').where({ id, user_id: user.id }).first() : null;
   if (!o) throw notFound('Order not found');
-  return serializeOrder(o);
+  return o;
+}
+
+export async function getOrder(user, idParam) {
+  return orderView(await ownOrder(user, idParam));
+}
+
+// ---------- Razorpay ----------
+
+// Pays the order when this Razorpay payment belongs to it, has the right amount and is captured.
+// An authorized payment is captured first, so it also works when the Razorpay account does not
+// capture on its own. Returns true when the order is paid.
+async function settlePayment(o, p) {
+  const amountPaise = o.amount_inr * 100;
+  if (!p?.id || p.order_id !== o.provider_order_id || p.currency !== 'INR' || Number(p.amount) !== amountPaise) {
+    if (p?.id) console.warn(`[payments] ord_${o.id}: payment ${p.id} does not match (${p.order_id}, ${p.amount} ${p.currency})`);
+    return false;
+  }
+  let status = p.status;
+  if (status === 'authorized') {
+    try {
+      status = (await capturePayment(p.id, amountPaise)).status;
+    } catch (err) {
+      // Razorpay may have captured it on its own in the meantime.
+      status = (await fetchPayment(p.id).catch(() => ({}))).status;
+      if (status !== 'captured') console.warn(`[payments] capture ${p.id} for ord_${o.id}: ${err.message}`);
+    }
+  }
+  if (status !== 'captured') return false;
+  await markOrderPaid(o.id, { providerPaymentId: p.id });
+  return true;
+}
+
+// Asks Razorpay whether any payment of this order went through.
+async function syncOrder(o) {
+  for (const p of await fetchOrderPayments(o.provider_order_id)) {
+    if (['captured', 'authorized'].includes(p.status) && (await settlePayment(o, p))) return true;
+  }
+  return false;
+}
+
+const confirmSchema = z.object({
+  razorpay_order_id: z.string('razorpay_order_id is required').min(1, 'razorpay_order_id is required'),
+  razorpay_payment_id: z.string('razorpay_payment_id is required').min(1, 'razorpay_payment_id is required'),
+  razorpay_signature: z.string('razorpay_signature is required').min(1, 'razorpay_signature is required'),
+});
+
+// The app sends what Checkout returned on success. The signature proves it came from Razorpay;
+// the order turns paid only once Razorpay itself says the payment was captured. If Razorpay cannot
+// be asked right now, the order stays pending and the webhook or the sync job finishes it.
+export async function confirmOrder(user, idParam, body) {
+  const o = await ownOrder(user, idParam);
+  const { razorpay_order_id: rzOrderId, razorpay_payment_id: paymentId, razorpay_signature: signature } = parse(confirmSchema, body);
+  if (o.status === 'paid') return orderView(o);
+  if (o.provider !== 'razorpay' || !env.razorpay) throw invalidState('This order is not paid through Razorpay');
+  if (rzOrderId !== o.provider_order_id) throw validation('razorpay_order_id does not belong to this order');
+  if (!checkoutSignatureOk(rzOrderId, paymentId, signature)) throw validation('The payment signature is not valid');
+  try {
+    await settlePayment(o, await fetchPayment(paymentId));
+  } catch (err) {
+    console.error(`[payments] confirm ord_${o.id}: ${err.message}`);
+  }
+  return orderView(await db('payment_orders').where({ id: o.id }).first());
+}
+
+const PAID_EVENTS = new Set(['payment.captured', 'payment.authorized', 'order.paid']);
+
+// POST /webhooks/razorpay, after the signature check. Razorpay retries until it gets a 2xx, so an
+// event that is not ours or needs nothing (payment.failed: the user can still retry in the same
+// Checkout) just answers ok.
+export async function handleRazorpayEvent(event) {
+  const payment = event?.payload?.payment?.entity;
+  if (!PAID_EVENTS.has(event?.event) || !payment?.order_id) return { ok: true };
+  const o = await db('payment_orders').where({ provider: 'razorpay', provider_order_id: payment.order_id }).first();
+  if (o && o.status !== 'paid') await settlePayment(o, payment);
+  return { ok: true };
+}
+
+const SYNC_WINDOW_MINUTES = 30;
+const SYNC_BATCH = 100;
+
+// Safety net for a missed or late webhook, every 5 minutes: asks Razorpay about orders from the
+// last 30 minutes that are not paid. Cancelled ones too, because a user may close Checkout after
+// paying. Returns how many turned paid.
+export async function syncRazorpayOrders(now = new Date()) {
+  if (!env.razorpay) return 0;
+  const rows = await db('payment_orders')
+    .where({ provider: 'razorpay' })
+    .whereIn('status', ['pending', 'failed'])
+    .whereBetween('created_at', [new Date(now.getTime() - SYNC_WINDOW_MINUTES * 60_000), new Date(now.getTime() - 60_000)])
+    .orderBy('id')
+    .limit(SYNC_BATCH);
+  let paid = 0;
+  for (const o of rows) {
+    try {
+      if (await syncOrder(o)) paid += 1;
+    } catch (err) {
+      console.error(`[payments] sync ord_${o.id}: ${err.message}`);
+    }
+  }
+  return paid;
 }
 
 // Idempotent: a second "paid" for the same order changes nothing. A failed order (cancelled,
@@ -169,9 +320,7 @@ export async function markOrderFailed(orderId) {
 // The user closed the payment screen. If the payment still goes through, markOrderPaid adds the
 // coins anyway.
 export async function cancelOrder(user, idParam) {
-  const id = parseId('ord', idParam);
-  const o = id ? await db('payment_orders').where({ id, user_id: user.id }).first() : null;
-  if (!o) throw notFound('Order not found');
+  const o = await ownOrder(user, idParam);
   if (o.status === 'paid') throw invalidState('This order is already paid');
   return markOrderFailed(o.id);
 }
@@ -180,20 +329,33 @@ export async function cancelOrder(user, idParam) {
 export const PENDING_ORDER_HOURS = 24;
 const EXPIRE_BATCH = 500;
 
-// Run by the hourly job. Returns how many orders it failed.
+// Run by the hourly job. Returns how many orders it failed. A Razorpay order is checked with
+// Razorpay once more first; if Razorpay cannot be asked, it waits for the next run.
 export async function expirePendingOrders(now = new Date()) {
   const cutoff = new Date(now.getTime() - PENDING_ORDER_HOURS * 3_600_000);
   let expired = 0;
+  let lastId = 0;
   for (;;) {
-    const ids = await db('payment_orders')
+    const rows = await db('payment_orders')
       .where({ status: 'pending' })
       .where('created_at', '<=', cutoff)
+      .where('id', '>', lastId)
       .orderBy('id')
-      .limit(EXPIRE_BATCH)
-      .pluck('id');
-    for (const id of ids) await markOrderFailed(id);
-    expired += ids.length;
-    if (ids.length < EXPIRE_BATCH) return expired;
+      .limit(EXPIRE_BATCH);
+    for (const o of rows) {
+      lastId = o.id;
+      if (o.provider === 'razorpay' && env.razorpay) {
+        try {
+          if (await syncOrder(o)) continue;
+        } catch (err) {
+          console.error(`[payments] expiry check ord_${o.id}: ${err.message}`);
+          continue;
+        }
+      }
+      await markOrderFailed(o.id);
+      expired += 1;
+    }
+    if (rows.length < EXPIRE_BATCH) return expired;
   }
 }
 

@@ -10,7 +10,7 @@ import { z, parse } from '../lib/validate.js';
 import { parseId } from '../lib/ids.js';
 import { account } from '../services/serializers.js';
 import { reviewHost } from '../services/hosts.js';
-import { markOrderPaid, markOrderFailed, expirePendingOrders } from '../services/payments.js';
+import { markOrderPaid, markOrderFailed, expirePendingOrders, syncRazorpayOrders } from '../services/payments.js';
 import { setRoomPaid, closeEmptyRooms } from '../services/rooms.js';
 import { settlePayout } from '../services/earnings.js';
 import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
@@ -93,6 +93,7 @@ const asOfDate = (body) => {
 };
 router.post('/jobs/purge-deleted-phones', async (req, res) => res.json({ purged: await purgeDeletedPhones(asOfDate(req.body)) }));
 router.post('/jobs/expire-pending-orders', async (req, res) => res.json({ expired: await expirePendingOrders(asOfDate(req.body)) }));
+router.post('/jobs/sync-razorpay-orders', async (req, res) => res.json({ paid: await syncRazorpayOrders(asOfDate(req.body)) }));
 router.post('/jobs/close-empty-rooms', async (req, res) => res.json({ closed: await closeEmptyRooms(asOfDate(req.body)) }));
 
 const settingsSchema = z

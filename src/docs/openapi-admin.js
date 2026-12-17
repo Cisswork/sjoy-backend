@@ -777,7 +777,7 @@ export function adminSpec(h) {
         tag: T.adminPayments,
         summary: 'Coin and VIP orders',
         description:
-          'Newest first. `q` finds an ord_ id, or the buyer by name, phone or usr_ id. ' +
+          'Newest first. `q` finds an ord_ id, a Razorpay order_ or pay_ id, or the buyer by name, phone or usr_ id. ' +
           'paidAmountInr adds up the paid orders that match the filters (all pages).',
         roles: roles('payments.view'),
         query: [

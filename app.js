@@ -33,6 +33,12 @@ server.listen(env.port, () => {
   if (env.disconnectGraceSeconds <= 0) {
     console.warn('DISCONNECT_GRACE_SECONDS=0: calls and rooms are not ended when an app goes offline (hosts can stay busy)');
   }
+  if (env.razorpay) {
+    console.log(`[payments] Razorpay ready (${env.razorpay.testMode ? 'TEST' : 'LIVE'} mode)`);
+    if (!env.razorpay.webhookSecret) console.warn('[payments] RAZORPAY_WEBHOOK_SECRET not set: /v1/webhooks/razorpay answers 503 (the 5-minute sync still pays orders)');
+  } else {
+    console.warn('RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET not set: orders stay provider "pending" (dev mark-paid only)');
+  }
   if (!env.agora) console.warn('AGORA_APP_ID / AGORA_APP_CERTIFICATE not set: call and room tokens are empty (provider "pending")');
   const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.publicBaseUrl);
   if ((env.otpDevCode || env.devRoutesKey) && !local) {
