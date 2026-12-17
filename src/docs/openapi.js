@@ -589,10 +589,40 @@ const paths = {
     put: op({
       tag: T.me,
       summary: 'Save push (FCM) token',
-      description: 'Call after login and whenever Firebase gives a new token. Removed on logout.',
+      description:
+        'Call after login, on every app start, and whenever Firebase gives a new token (onTokenRefresh). One token per login: a new one replaces ' +
+        'the old one. If another account used this token before (same phone), it moves to you. Works for suspended accounts too. ' +
+        'Logout removes it, and only logged-in devices get push.',
+      auth: 'any',
       body: obj({ token: str('fcm-token-from-firebase', { minLength: 1, maxLength: 512 }), platform: oneOfStr(['android', 'ios']) }),
       response: S('Ok'),
       errors: ['VALIDATION'],
+      limit: '60 per hour (with delete)',
+    }),
+    delete: op({
+      tag: T.me,
+      summary: 'Stop push to this device',
+      description: 'Removes the token of this login, e.g. when the user turns notifications off. No need to call it before logout: logout does it.',
+      auth: 'any',
+      response: S('Ok'),
+      limit: '60 per hour (with save)',
+    }),
+  },
+  '/me/activity': {
+    get: op({
+      tag: T.me,
+      summary: 'Open call and room',
+      description:
+        'What is still open for you: your ringing or active call, and the live room you host or listen in. Call it on app start, ' +
+        'when the app comes back from the background and after the socket reconnects. If something is open that the app is not ' +
+        'showing (it crashed or was closed), take the user back to it, or end it: `POST /calls/{id}/end`, `POST /rooms/{id}/end` ' +
+        '(roomRole host) or `POST /rooms/{id}/leave` (roomRole listener). Until then a host shows busy and gets no calls.',
+      auth: 'any',
+      response: obj({
+        call: { ...orNull(S('Call')), description: 'null when no call is ringing or active' },
+        room: { ...orNull(S('Room')), description: 'null when you are in no live room' },
+        roomRole: { type: ['string', 'null'], enum: ['host', 'listener', null], example: 'host', description: 'null when room is null' },
+      }),
     }),
   },
 
@@ -822,7 +852,18 @@ const paths = {
     post: op({ tag: T.calls, summary: 'Cancel (caller, while ringing)', path: [pathId('call', 'Call')], response: S('Call'), example: callEx.cancelled, errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
   },
   '/calls/{id}/end': {
-    post: op({ tag: T.calls, summary: 'Hang up (either side, active call)', description: 'Both sides get `call.ended`.', path: [pathId('call', 'Call')], response: S('Call'), example: callEx.ended, errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
+    post: op({
+      tag: T.calls,
+      summary: 'Hang up / cut (either side, any state)',
+      description:
+        'Use it for every cut button. Active: the call ends (endReason hangup) and both sides get `call.ended`. ' +
+        'Ringing: the caller cancels (both get `call.ended`) or the host rejects (the caller gets `call.rejected`). ' +
+        'Already over: returns the call as it is, so calling it twice is safe.',
+      path: [pathId('call', 'Call')],
+      response: S('Call'),
+      example: callEx.ended,
+      errors: ['NOT_FOUND', 'FORBIDDEN'],
+    }),
   },
   '/calls/{id}/rtc': {
     post: op({ tag: T.calls, summary: 'Voice/video connection details', description: 'Agora details for you in this call (see the Rtc schema). Only for an active call. Ask again to renew the token before it expires.', path: [pathId('call', 'Call')], response: S('Rtc'), errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
@@ -892,7 +933,9 @@ const paths = {
     post: op({
       tag: T.rooms,
       summary: 'Start a room (host)',
-      description: 'One live room per host; the host shows busy until it ends. Only the host speaks.',
+      description:
+        'One live room per host; the host shows busy until it ends. Only the host speaks. ' +
+        'A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty".',
       auth: 'host',
       body: obj({ name: str('Night talk', { minLength: 1, maxLength: 32 }) }),
       response: S('Room'),
@@ -1074,6 +1117,33 @@ const paths = {
       errors: ['VALIDATION', 'NOT_FOUND'],
     }),
   },
+  '/dev/push/test': {
+    post: op({
+      tag: T.dev,
+      summary: 'Send a test push',
+      description:
+        'Sends a test notification (data.type test) to every logged-in device of the user. firebase false means the server has no Firebase key; ' +
+        'devices 0 means the app never called PUT /me/device for a live login. removed = dead tokens deleted.',
+      auth: 'dev',
+      body: obj(
+        { userId: id('usr', 12), title: str('SJoy test', { maxLength: 100 }), body: str('Push notifications work.', { maxLength: 300 }) },
+        { optional: ['title', 'body'] },
+      ),
+      response: obj({ firebase: bool(true), devices: int(1), sent: int(1), failed: int(0), removed: int(0) }),
+      errors: ['VALIDATION', 'NOT_FOUND'],
+    }),
+  },
+  '/dev/jobs/close-empty-rooms': {
+    post: op({
+      tag: T.dev,
+      summary: 'Run the empty-room clean-up',
+      description: 'The job (every minute) that ends live rooms with no listener for 30 minutes. asOf runs it as if it were that time.',
+      auth: 'dev',
+      body: obj({ asOf: str('2027-01-02T00:00:00Z', { format: 'date-time' }) }, { optional: ['asOf'] }),
+      response: obj({ closed: int(1, { description: 'Rooms ended in this run' }) }),
+      errors: ['VALIDATION'],
+    }),
+  },
   '/dev/jobs/expire-pending-orders': {
     post: op({
       tag: T.dev,
@@ -1145,6 +1215,20 @@ Object.assign(paths, admin.paths);
 
 // ---------- Document ----------
 
+// Push notifications (FCM). The app routes a tap by data.type; every data value is a string.
+export const PUSH_TYPES = [
+  ['chat.message', 'conversationId', 'New message', 'messages'],
+  ['call.incoming', 'callId, callType', 'A user is calling (host). Dropped if it cannot arrive while the call still rings', 'calls'],
+  ['host.approved / host.rejected', '', 'Host application result', 'general'],
+  ['payout.paid / payout.rejected', 'payoutId', 'Payout request settled (host)', 'general'],
+  ['wallet.credit', 'coins, orderId (purchases only)', 'Coins added: purchase confirmed, refund or admin credit', 'general'],
+  ['vip', 'vipExpiresAt, orderId (purchases only)', 'VIP activated (bought or by admin) or ended by admin', 'general'],
+  ['account.status', 'status', 'Account suspended, blocked or active again', 'general'],
+  ['account.warning', '', 'Warning from SJoy after a report', 'general'],
+  ['report.reviewed', '', 'A report you sent was reviewed', 'general'],
+  ['test', '', 'Test push from POST /dev/push/test', 'general'],
+];
+
 export const SOCKET_EVENTS = [
   ['chat.message', '{ conversationId, message: Message }', 'New message in one of your chats (also your own)'],
   ['call.incoming', 'Call', 'Host: someone is calling you'],
@@ -1155,7 +1239,7 @@ export const SOCKET_EVENTS = [
   ['match.accepted', '{ call: Call, rtc: Rtc }', 'Host: a random-match user accepted you; the call is already active'],
   ['room.listener_joined', '{ roomId, listener: Peer, listenerCount }', 'Room members'],
   ['room.listener_left', '{ roomId, userId, listenerCount, removed }', 'Room members; removed = true when the host removed them'],
-  ['room.ended', '{ roomId, reason? }', 'Room members; reason is "admin" when SJoy ended the room'],
+  ['room.ended', '{ roomId, reason? }', 'Room members; reason is "admin" when SJoy ended the room, "empty" when nobody listened for 30 minutes'],
   ['room.updated', '{ roomId, isPaid, entryFee }', 'Room members: an admin made the room free or paid (only people who join later pay)'],
   ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
   ['account.warning', '{ message }', 'You: a warning from SJoy after a report (show it to the user)'],
@@ -1186,10 +1270,19 @@ branch on \`code\`.
 
 **Socket.IO** (same host, no /v1): \`io('https://sjoybackend.cyberimpulses.com', { auth: { token: accessToken } })\`.
 Keep it connected during calls and rooms: if an app's socket stays away 60 s, its call ends and it leaves its room.
+On app start, on resume and after the socket reconnects, call \`GET /me/activity\` to find a call or room the app lost track of.
 
 | Event | Payload | Who / when |
 | --- | --- | --- |
 ${SOCKET_EVENTS.map(([e, p, w]) => `| \`${e}\` | \`${p}\` | ${w} |`).join('\n')}
+
+**Push notifications** (Firebase Cloud Messaging): save the token with \`PUT /me/device\` after login and on every token refresh.
+Each push has a title and body, plus \`data.type\` (below) to route a tap. On Android it uses the channel in the last column;
+create channels \`calls\` (high importance, ringtone), \`messages\` and \`general\` in the app. Only logged-in devices get push.
+
+| data.type | Other data | When | Android channel |
+| --- | --- | --- | --- |
+${PUSH_TYPES.map(([t, d, w, c]) => `| \`${t}\` | ${d ? `\`${d}\`` : '-'} | ${w} | \`${c}\` |`).join('\n')}
 `.trim();
 
 const adminNote = `
@@ -1202,7 +1295,7 @@ is written to the audit log.
 const notReady =
   '**Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; ' +
   'the `Rtc` schema says how to join and renew the token.\n\n' +
-  '**Not ready yet:** SMS provider, payment provider, push (logged only until Firebase is set).';
+  '**Not ready yet:** SMS provider, payment provider.';
 
 export const APP_OVERVIEW = [appIntro, notReady].join('\n\n');
 const overview = [appIntro, adminNote, notReady].join('\n\n');

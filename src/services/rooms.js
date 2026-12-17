@@ -3,6 +3,7 @@
 // With a listener limit (roomListenerLimit), the last roomVipSeats seats are only for VIP members.
 // Rooms of a host blocked either way are hidden and cannot be joined.
 import { db } from '../db/knex.js';
+import { env } from '../config/env.js';
 import { validation, forbidden, notFound, alreadyInCall, roomEnded, invalidState, roomFull, userBlocked } from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId, toId } from '../lib/ids.js';
@@ -390,6 +391,48 @@ export async function currentVoiceRoomIds(userId) {
   return [...new Set([...hosted, ...listening])];
 }
 
+// The live room this account hosts, or else the one it listens in, or null.
+export async function currentRoom(userId) {
+  const hosted = await db('rooms').where({ host_id: userId, status: 'live' }).orderBy('id', 'desc').first('id');
+  if (hosted) return { room: await roomObject(hosted.id), role: 'host' };
+  const seat = await db('room_participants as p')
+    .join('rooms as r', 'r.id', 'p.room_id')
+    .where({ 'p.user_id': userId, 'r.status': 'live' })
+    .whereNull('p.left_at')
+    .orderBy('p.id', 'desc')
+    .first('p.room_id');
+  return seat ? { room: await roomObject(seat.room_id), role: 'listener' } : null;
+}
+
+// A listener inside now, or one who left after `since`.
+const listenerSince = (since) =>
+  function () {
+    this.select(1)
+      .from('room_participants as p')
+      .whereRaw('p.room_id = rooms.id')
+      .andWhere((w) => w.whereNull('p.left_at').orWhere('p.left_at', '>', since));
+  };
+
+// A live room with no listener for ROOM_EMPTY_MINUTES ends by itself (room.ended, reason "empty"),
+// so a host whose app left the room screen without ending it does not stay busy for ever.
+// Empty since the last listener left, or since it started when nobody joined. 0 turns this off.
+export async function closeEmptyRooms(now = new Date()) {
+  if (env.roomEmptyMinutes <= 0) return 0;
+  const since = new Date(now.getTime() - env.roomEmptyMinutes * 60_000);
+  const ids = await db('rooms')
+    .where({ status: 'live' })
+    .where('created_at', '<=', since)
+    .whereNotExists(listenerSince(since))
+    .pluck('id');
+  let closed = 0;
+  for (const id of ids) {
+    // Someone may have joined since the query: check again under the room lock (join takes it too).
+    const stillEmpty = async (trx) => !(await trx('rooms').where({ id }).whereExists(listenerSince(since)).first('id'));
+    if (await forceEndRoom(id, { reason: 'empty', onlyIf: stillEmpty })) closed += 1;
+  }
+  return closed;
+}
+
 // Socket gone for too long: leave rooms as listener, end rooms as host.
 export async function dropUserFromRooms(userId) {
   const left = await withTx((trx) => leaveRoomsOf(trx, userId));
@@ -398,12 +441,14 @@ export async function dropUserFromRooms(userId) {
   for (const roomId of live) await forceEndRoom(roomId);
 }
 
-// Ends a live room from the server side (host gone, or an admin). No refund of entry fees.
-// inTx(trx, room) runs in the same transaction (admin audit). Returns false when it was not live.
-export async function forceEndRoom(roomId, { inTx, reason = null } = {}) {
+// Ends a live room from the server side (host gone, empty, or an admin). No refund of entry fees.
+// onlyIf(trx, room) can still say no once the room is locked; inTx(trx, room) runs in the same
+// transaction (admin audit). Returns false when nothing ended.
+export async function forceEndRoom(roomId, { inTx, onlyIf, reason = null } = {}) {
   const changed = await withTx(async (trx) => {
     const room = await lockRoom(trx, roomId);
     if (!room || room.status !== 'live') return false;
+    if (onlyIf && !(await onlyIf(trx, room))) return false;
     await closeRoom(trx, room);
     if (inTx) await inTx(trx, room);
     return true;

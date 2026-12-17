@@ -11,12 +11,13 @@ import { parseId } from '../lib/ids.js';
 import { account } from '../services/serializers.js';
 import { reviewHost } from '../services/hosts.js';
 import { markOrderPaid, markOrderFailed, expirePendingOrders } from '../services/payments.js';
-import { setRoomPaid } from '../services/rooms.js';
+import { setRoomPaid, closeEmptyRooms } from '../services/rooms.js';
 import { settlePayout } from '../services/earnings.js';
 import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
 import { endUserActivity } from '../services/presence.js';
 import { disconnectUser } from '../services/realtime.js';
 import { purgeDeletedPhones } from '../services/profile.js';
+import { pushToUser } from '../services/push.js';
 
 const router = Router();
 
@@ -69,6 +70,21 @@ router.post('/users/:id/status', async (req, res) => {
   res.json(account(await db('users').where({ id }).first()));
 });
 
+// Sends a test notification to every logged-in device of a user and says what happened.
+router.post('/push/test', async (req, res) => {
+  const { userId, title, body } = parse(
+    z.object({
+      userId: z.string('userId is required'),
+      title: z.string().trim().min(1).max(100).optional(),
+      body: z.string().trim().min(1).max(300).optional(),
+    }),
+    req.body ?? {},
+  );
+  const id = idOf('usr', userId);
+  if (!(await db('users').where({ id }).first('id'))) throw notFound('User not found');
+  res.json(await pushToUser(id, { title: title ?? 'SJoy test', body: body ?? 'Push notifications work.', data: { type: 'test' } }));
+});
+
 // The hourly jobs, run now or as if it were `asOf` (to test them without waiting).
 const asOfSchema = z.object({ asOf: z.iso.datetime({ offset: true, message: 'asOf must be an ISO date-time' }).optional() });
 const asOfDate = (body) => {
@@ -77,6 +93,7 @@ const asOfDate = (body) => {
 };
 router.post('/jobs/purge-deleted-phones', async (req, res) => res.json({ purged: await purgeDeletedPhones(asOfDate(req.body)) }));
 router.post('/jobs/expire-pending-orders', async (req, res) => res.json({ expired: await expirePendingOrders(asOfDate(req.body)) }));
+router.post('/jobs/close-empty-rooms', async (req, res) => res.json({ closed: await closeEmptyRooms(asOfDate(req.body)) }));
 
 const settingsSchema = z
   .object({

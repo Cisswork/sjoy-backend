@@ -4,6 +4,7 @@ import { db } from './src/db/knex.js';
 import { createApp } from './src/app.js';
 import { initSockets } from './src/sockets/index.js';
 import { startJobs } from './src/jobs/index.js';
+import { initPush } from './src/services/push.js';
 
 async function checkDatabase() {
   try {
@@ -19,6 +20,7 @@ async function checkDatabase() {
 }
 
 await checkDatabase();
+await initPush();
 
 const server = createServer(createApp());
 const io = initSockets(server);
@@ -28,6 +30,9 @@ server.listen(env.port, () => {
   console.log(`API ready on http://localhost:${env.port}/v1 (${env.nodeEnv})`);
   if (env.otpDevCode) console.log(`[dev] OTP code for every number: ${env.otpDevCode}`);
   if (env.devRoutesKey) console.log('[dev] /v1/dev routes enabled (header x-dev-key)');
+  if (env.disconnectGraceSeconds <= 0) {
+    console.warn('DISCONNECT_GRACE_SECONDS=0: calls and rooms are not ended when an app goes offline (hosts can stay busy)');
+  }
   if (!env.agora) console.warn('AGORA_APP_ID / AGORA_APP_CERTIFICATE not set: call and room tokens are empty (provider "pending")');
   const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(env.publicBaseUrl);
   if ((env.otpDevCode || env.devRoutesKey) && !local) {

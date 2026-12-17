@@ -78,6 +78,14 @@ export async function setDevice(user, sessionId, body) {
     .insert({ user_id: user.id, session_id: sessionId, token, platform, updated_at: now })
     .onConflict('token')
     .merge({ user_id: user.id, session_id: sessionId, platform, updated_at: now });
+  // One token per login: when Firebase gives this device a new token, the old one goes.
+  await db('devices').where({ session_id: sessionId }).whereNot({ token }).del();
+  return { ok: true };
+}
+
+// Stops push to this login's device (e.g. notifications turned off in the app). Logout does it too.
+export async function removeDevice(user, sessionId) {
+  await db('devices').where({ user_id: user.id, session_id: sessionId }).del();
   return { ok: true };
 }
 

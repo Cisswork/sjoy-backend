@@ -2,8 +2,10 @@ import fs from 'node:fs/promises';
 import { db } from '../db/knex.js';
 import { env } from '../config/env.js';
 
-// FCM push. Without FIREBASE_SERVICE_ACCOUNT_PATH the push is only logged (dev).
+// FCM push through firebase-admin. Without FIREBASE_SERVICE_ACCOUNT_PATH the push is only logged
+// (dev). The service-account JSON is a secret: keep it in storage/ (gitignored), never in git.
 let messagingPromise = null;
+let projectId = null;
 
 function getMessaging() {
   if (!messagingPromise) {
@@ -13,9 +15,11 @@ function getMessaging() {
         const { initializeApp, cert } = await import('firebase-admin/app');
         const { getMessaging: fcm } = await import('firebase-admin/messaging');
         const sa = JSON.parse(await fs.readFile(env.firebaseServiceAccountPath, 'utf8'));
-        return fcm(initializeApp({ credential: cert(sa) }));
+        const messaging = fcm(initializeApp({ credential: cert(sa) }));
+        projectId = sa.project_id ?? null;
+        return messaging;
       } catch (err) {
-        console.error('[push] Firebase init failed:', err.message);
+        console.error(`[push] Firebase init failed (${env.firebaseServiceAccountPath}): ${err.message}`);
         return null;
       }
     })();
@@ -23,35 +27,96 @@ function getMessaging() {
   return messagingPromise;
 }
 
-const DEAD_TOKEN_CODES = new Set([
-  'messaging/registration-token-not-registered',
-  'messaging/invalid-registration-token',
-  'messaging/invalid-argument',
-]);
+// Called once at startup, so a missing or broken key shows in the logs right away.
+export async function initPush() {
+  if (!env.firebaseServiceAccountPath) {
+    console.warn('FIREBASE_SERVICE_ACCOUNT_PATH not set: push notifications are only logged');
+    return false;
+  }
+  const ok = !!(await getMessaging());
+  if (ok) console.log(`[push] Firebase ready (project ${projectId})`);
+  return ok;
+}
+
+// Tokens FCM will never deliver to again (app uninstalled, token replaced or malformed).
+// A malformed token comes back as invalid-argument with this message; other invalid-argument
+// errors mean a bad message, and must not wipe every token.
+function isDeadToken(error) {
+  if (!error) return false;
+  if (error.code === 'messaging/registration-token-not-registered' || error.code === 'messaging/invalid-registration-token') return true;
+  return error.code === 'messaging/invalid-argument' && /registration token/i.test(error.message ?? '');
+}
+
+// Android notification channels the app creates (see the push notes for the app team).
+const CHANNELS = { 'call.incoming': 'calls', 'chat.message': 'messages' };
+const channelFor = (type) => CHANNELS[type] ?? 'general';
+
+// Devices whose login is still valid. A device of a logged-out or expired session gets nothing
+// (the hourly cleanup removes it).
+function liveTokens(userId, now = new Date()) {
+  return db('devices as d')
+    .join('sessions as s', 's.id', 'd.session_id')
+    .where('d.user_id', userId)
+    .whereNull('s.revoked_at')
+    .where('s.expires_at', '>', now)
+    .pluck('d.token');
+}
 
 // Never throws: a failed push must not fail the request that caused it.
-export async function pushToUser(userId, { title, body, data = {} }) {
+// ttlSeconds: drop the push if it cannot be delivered in time (an incoming call is useless later).
+// Returns what happened, for the dev test route; callers can ignore it.
+export async function pushToUser(userId, { title, body, data = {}, ttlSeconds = null }) {
+  const result = { firebase: false, devices: 0, sent: 0, failed: 0, removed: 0 };
   try {
-    const tokens = (await db('devices').where({ user_id: userId }).select('token')).map((r) => r.token);
-    if (!tokens.length) return;
     const messaging = await getMessaging();
+    result.firebase = !!messaging;
+    const tokens = await liveTokens(userId);
+    result.devices = tokens.length;
+    if (!tokens.length) return result;
     if (!messaging) {
       if (!env.isProd) console.log(`[push:dev] user ${userId}: ${title} - ${body}`);
-      return;
+      return result;
     }
     const strData = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)]));
     const res = await messaging.sendEachForMulticast({
       tokens,
       notification: { title, body },
       data: strData,
-      android: { priority: 'high' },
-      apns: { headers: { 'apns-priority': '10' } },
+      android: {
+        priority: 'high',
+        ...(ttlSeconds ? { ttl: ttlSeconds * 1000 } : {}),
+        notification: { channelId: channelFor(data.type), sound: 'default' },
+      },
+      apns: {
+        headers: {
+          'apns-priority': '10',
+          ...(ttlSeconds ? { 'apns-expiration': String(Math.floor(Date.now() / 1000) + ttlSeconds) } : {}),
+        },
+        payload: { aps: { sound: 'default' } },
+      },
     });
-    const dead = res.responses
-      .map((r, i) => (!r.success && DEAD_TOKEN_CODES.has(r.error?.code) ? tokens[i] : null))
-      .filter(Boolean);
-    if (dead.length) await db('devices').whereIn('token', dead).del();
+    result.sent = res.successCount;
+    result.failed = res.failureCount;
+    const dead = res.responses.map((r, i) => (!r.success && isDeadToken(r.error) ? tokens[i] : null)).filter(Boolean);
+    if (dead.length) {
+      await db('devices').whereIn('token', dead).del();
+      result.removed = dead.length;
+    }
+    for (const r of res.responses) {
+      if (!r.success && !isDeadToken(r.error)) console.error(`[push] user ${userId}: ${r.error?.code} ${r.error?.message}`);
+    }
   } catch (err) {
     console.error('[push] send failed:', err.message);
   }
+  return result;
+}
+
+// Hourly: devices whose session was logged out, expired or already cleaned up.
+export async function cleanupDevices(now = new Date()) {
+  const deadSessions = db('sessions').select('id').where((w) => w.whereNotNull('revoked_at').orWhere('expires_at', '<=', now));
+  const [a, b] = await Promise.all([
+    db('devices').whereNull('session_id').del(),
+    db('devices').whereIn('session_id', deadSessions).del(),
+  ]);
+  return a + b;
 }

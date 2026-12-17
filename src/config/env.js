@@ -90,8 +90,10 @@ export const env = Object.freeze({
   ringTimeoutSeconds: int('RING_TIMEOUT_SECONDS', 30),
   matchOfferSeconds: int('MATCH_OFFER_SECONDS', 20),
   disconnectGraceSeconds: int('DISCONNECT_GRACE_SECONDS', 60),
+  roomEmptyMinutes: int('ROOM_EMPTY_MINUTES', 30),
   reportingUtcOffsetMinutes: int('REPORTING_UTC_OFFSET_MINUTES', 330),
-  firebaseServiceAccountPath: str('FIREBASE_SERVICE_ACCOUNT_PATH') || null,
+  // Firebase service-account JSON for push. A relative path starts at the project folder.
+  firebaseServiceAccountPath: str('FIREBASE_SERVICE_ACCOUNT_PATH') ? path.resolve(rootDir, str('FIREBASE_SERVICE_ACCOUNT_PATH')) : null,
   agora: agoraAppId ? Object.freeze({ appId: agoraAppId, appCertificate: agoraAppCertificate }) : null,
   rootDir,
   uploadsDir: path.join(rootDir, 'uploads'),

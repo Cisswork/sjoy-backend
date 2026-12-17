@@ -25,6 +25,7 @@ branch on `code`.
 
 **Socket.IO** (same host, no /v1): `io('https://sjoybackend.cyberimpulses.com', { auth: { token: accessToken } })`.
 Keep it connected during calls and rooms: if an app's socket stays away 60 s, its call ends and it leaves its room.
+On app start, on resume and after the socket reconnects, call `GET /me/activity` to find a call or room the app lost track of.
 
 | Event | Payload | Who / when |
 | --- | --- | --- |
@@ -37,16 +38,33 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | `match.accepted` | `{ call: Call, rtc: Rtc }` | Host: a random-match user accepted you; the call is already active |
 | `room.listener_joined` | `{ roomId, listener: Peer, listenerCount }` | Room members |
 | `room.listener_left` | `{ roomId, userId, listenerCount, removed }` | Room members; removed = true when the host removed them |
-| `room.ended` | `{ roomId, reason? }` | Room members; reason is "admin" when SJoy ended the room |
+| `room.ended` | `{ roomId, reason? }` | Room members; reason is "admin" when SJoy ended the room, "empty" when nobody listened for 30 minutes |
 | `room.updated` | `{ roomId, isPaid, entryFee }` | Room members: an admin made the room free or paid (only people who join later pay) |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
 | `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
 | `host.verification` | `{ status, rejectReason? }` | You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me |
 | `host.availability` | `{ hostId, availability }` | Everyone (except accounts blocked either way): a host turned online, busy or offline; update the host list |
 
+**Push notifications** (Firebase Cloud Messaging): save the token with `PUT /me/device` after login and on every token refresh.
+Each push has a title and body, plus `data.type` (below) to route a tap. On Android it uses the channel in the last column;
+create channels `calls` (high importance, ringtone), `messages` and `general` in the app. Only logged-in devices get push.
+
+| data.type | Other data | When | Android channel |
+| --- | --- | --- | --- |
+| `chat.message` | `conversationId` | New message | `messages` |
+| `call.incoming` | `callId, callType` | A user is calling (host). Dropped if it cannot arrive while the call still rings | `calls` |
+| `host.approved / host.rejected` | - | Host application result | `general` |
+| `payout.paid / payout.rejected` | `payoutId` | Payout request settled (host) | `general` |
+| `wallet.credit` | `coins, orderId (purchases only)` | Coins added: purchase confirmed, refund or admin credit | `general` |
+| `vip` | `vipExpiresAt, orderId (purchases only)` | VIP activated (bought or by admin) or ended by admin | `general` |
+| `account.status` | `status` | Account suspended, blocked or active again | `general` |
+| `account.warning` | - | Warning from SJoy after a report | `general` |
+| `report.reviewed` | - | A report you sent was reviewed | `general` |
+| `test` | - | Test push from POST /dev/push/test | `general` |
+
 **Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; the `Rtc` schema says how to join and renew the token.
 
-**Not ready yet:** SMS provider, payment provider, push (logged only until Firebase is set).
+**Not ready yet:** SMS provider, payment provider.
 
 ## Endpoints
 
@@ -77,6 +95,8 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | POST | [`/v1/me/avatar`](#post-v1meavatar--upload-profile-photo) | Upload profile photo |
 | POST | [`/v1/me/age-confirmation`](#post-v1meage-confirmation--confirm-18) | Confirm 18+ |
 | PUT | [`/v1/me/device`](#put-v1medevice--save-push-fcm-token) | Save push (FCM) token |
+| DELETE | [`/v1/me/device`](#delete-v1medevice--stop-push-to-this-device) | Stop push to this device |
+| GET | [`/v1/me/activity`](#get-v1meactivity--open-call-and-room) | Open call and room |
 
 **Host: verification, availability, earnings**
 
@@ -125,7 +145,7 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | POST | [`/v1/calls`](#post-v1calls--call-a-host) | Call a host |
 | GET | [`/v1/calls/{id}`](#get-v1callsid--call-details) | Call details |
 | POST | [`/v1/calls/{id}/cancel`](#post-v1callsidcancel--cancel-caller-while-ringing) | Cancel (caller, while ringing) |
-| POST | [`/v1/calls/{id}/end`](#post-v1callsidend--hang-up-either-side-active-call) | Hang up (either side, active call) |
+| POST | [`/v1/calls/{id}/end`](#post-v1callsidend--hang-up--cut-either-side-any-state) | Hang up / cut (either side, any state) |
 | POST | [`/v1/calls/{id}/rtc`](#post-v1callsidrtc--voicevideo-connection-details) | Voice/video connection details |
 | POST | [`/v1/calls/{id}/accept`](#post-v1callsidaccept--accept-host) | Accept (host) |
 | POST | [`/v1/calls/{id}/reject`](#post-v1callsidreject--reject-host) | Reject (host) |
@@ -192,6 +212,8 @@ Keep it connected during calls and rooms: if an app's socket stays away 60 s, it
 | POST | [`/v1/dev/payouts/{id}/paid`](#post-v1devpayoutsidpaid--mark-payout-paid) | Mark payout paid |
 | POST | [`/v1/dev/payouts/{id}/reject`](#post-v1devpayoutsidreject--reject-payout-credits-earnings-back) | Reject payout (credits earnings back) |
 | POST | [`/v1/dev/users/{id}/status`](#post-v1devusersidstatus--suspend--block--reactivate-a-user) | Suspend / block / reactivate a user |
+| POST | [`/v1/dev/push/test`](#post-v1devpushtest--send-a-test-push) | Send a test push |
+| POST | [`/v1/dev/jobs/close-empty-rooms`](#post-v1devjobsclose-empty-rooms--run-the-empty-room-clean-up) | Run the empty-room clean-up |
 | POST | [`/v1/dev/jobs/expire-pending-orders`](#post-v1devjobsexpire-pending-orders--run-the-unpaid-order-clean-up) | Run the unpaid-order clean-up |
 | POST | [`/v1/dev/jobs/purge-deleted-phones`](#post-v1devjobspurge-deleted-phones--run-the-deleted-phone-clean-up) | Run the deleted-phone clean-up |
 | PATCH | [`/v1/dev/config`](#patch-v1devconfig--change-rates-and-settings) | Change rates and settings |
@@ -618,9 +640,11 @@ Needed once before calls, random match, joining rooms, sending gifts and the hos
 
 ### PUT /v1/me/device — Save push (FCM) token
 
-Call after login and whenever Firebase gives a new token. Removed on logout.
+Call after login, on every app start, and whenever Firebase gives a new token (onTokenRefresh). One token per login: a new one replaces the old one. If another account used this token before (same phone), it moves to you. Works for suspended accounts too. Logout removes it, and only logged-in devices get push.
 
-**Auth:** Bearer token, active account.
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Rate limit:** 60 per hour (with delete).
 
 **Body (JSON)**
 
@@ -644,7 +668,78 @@ Call after login and whenever Firebase gives a new token. Removed on logout.
 }
 ```
 
-**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `TOO_MANY_REQUESTS` (429)
+
+### DELETE /v1/me/device — Stop push to this device
+
+Removes the token of this login, e.g. when the user turns notifications off. No need to call it before logout: logout does it.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Rate limit:** 60 per hour (with save).
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/me/activity — Open call and room
+
+What is still open for you: your ringing or active call, and the live room you host or listen in. Call it on app start, when the app comes back from the background and after the socket reconnects. If something is open that the app is not showing (it crashed or was closed), take the user back to it, or end it: `POST /calls/{id}/end`, `POST /rooms/{id}/end` (roomRole host) or `POST /rooms/{id}/leave` (roomRole listener). Until then a host shows busy and gets no calls.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Response 200**
+
+```json
+{
+  "call": {
+    "id": "call_7",
+    "type": "voice",
+    "status": "active",
+    "ratePerMinute": 4,
+    "callerId": "usr_12",
+    "calleeId": "usr_5",
+    "coinsCharged": 8,
+    "peer": {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+      "isVip": false
+    },
+    "durationSeconds": 75,
+    "endReason": null,
+    "startedAt": "2026-12-11T06:30:00.000Z",
+    "endedAt": null,
+    "createdAt": "2026-12-11T06:29:52.000Z",
+    "hostEarnings": 3
+  },
+  "room": {
+    "id": "room_3",
+    "name": "Night talk",
+    "status": "live",
+    "isPaid": false,
+    "entryFee": 0,
+    "listenerCount": 4,
+    "listenerLimit": null,
+    "vipSeats": 0,
+    "host": {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+      "isVip": false
+    }
+  },
+  "roomRole": "host"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
 
 ## Host: verification, availability, earnings
 
@@ -1480,9 +1575,9 @@ Billing: minute 1 is charged when the host accepts, then each minute at its star
 
 **Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
 
-### POST /v1/calls/{id}/end — Hang up (either side, active call)
+### POST /v1/calls/{id}/end — Hang up / cut (either side, any state)
 
-Both sides get `call.ended`.
+Use it for every cut button. Active: the call ends (endReason hangup) and both sides get `call.ended`. Ringing: the caller cancels (both get `call.ended`) or the host rejects (the caller gets `call.rejected`). Already over: returns the call as it is, so calling it twice is safe.
 
 **Auth:** Bearer token, active account.
 
@@ -1517,7 +1612,7 @@ Both sides get `call.ended`.
 }
 ```
 
-**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
 
 ### POST /v1/calls/{id}/rtc — Voice/video connection details
 
@@ -1854,7 +1949,7 @@ Newest first. Rooms of a host blocked either way are hidden.
 
 ### POST /v1/rooms — Start a room (host)
 
-One live room per host; the host shows busy until it ends. Only the host speaks.
+One live room per host; the host shows busy until it ends. Only the host speaks. A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty".
 
 **Auth:** Bearer token, active account with an approved host application.
 
@@ -2758,6 +2853,70 @@ Suspend or block also ends their calls, room and match search, and disconnects t
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/dev/push/test — Send a test push
+
+Sends a test notification (data.type test) to every logged-in device of the user. firebase false means the server has no Firebase key; devices 0 means the app never called PUT /me/device for a live login. removed = dead tokens deleted.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `userId` | string | yes | e.g. `usr_12` |
+| `title` | string | no | 0-100 characters; e.g. `SJoy test` |
+| `body` | string | no | 0-300 characters; e.g. `Push notifications work.` |
+
+```json
+{
+  "userId": "usr_12",
+  "title": "SJoy test",
+  "body": "Push notifications work."
+}
+```
+
+**Response 200**
+
+```json
+{
+  "firebase": true,
+  "devices": 1,
+  "sent": 1,
+  "failed": 0,
+  "removed": 0
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/dev/jobs/close-empty-rooms — Run the empty-room clean-up
+
+The job (every minute) that ends live rooms with no listener for 30 minutes. asOf runs it as if it were that time.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `asOf` | string | no | e.g. `2027-01-02T00:00:00Z` |
+
+```json
+{
+  "asOf": "2027-01-02T00:00:00Z"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "closed": 1
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
 
 ### POST /v1/dev/jobs/expire-pending-orders — Run the unpaid-order clean-up
 

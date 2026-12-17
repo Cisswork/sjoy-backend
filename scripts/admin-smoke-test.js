@@ -787,6 +787,21 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   check('the active one\'s number signs up as a new account', zBack.status === 200 && zBack.body.isNewUser === true && zBack.body.account.id !== Z.id, zBack.body);
   check('running it again changes nothing', (await purge(181)).body?.purged === 0);
   check('bad asOf -> 400', code(await api('POST', '/dev/jobs/purge-deleted-phones', { dev: true, body: { asOf: 'soon' } })) === 'VALIDATION');
+
+  section('Push device cleanup');
+  const { cleanupDevices } = await import('../src/services/push.js');
+  const PD = await appLogin('Smoke Pusher');
+  const pdToken = `tok-clean-${RUN}`;
+  await api('PUT', '/me/device', { token: PD.token, body: { token: pdToken, platform: 'android' } });
+  const pdRow = () => db('devices').where({ token: pdToken }).first('id');
+  await cleanupDevices();
+  check('cleanup keeps a logged-in device', !!(await pdRow()));
+  // The login expired without a logout: the device gets no more push and the cleanup removes it.
+  await db('sessions').where({ user_id: numId(PD.id) }).update({ expires_at: new Date(Date.now() - 1000) });
+  const pdPush = await api('POST', '/dev/push/test', { dev: true, body: { userId: PD.id } });
+  check('no push to a device whose login expired', pdPush.body?.devices === 0, pdPush.body);
+  await cleanupDevices();
+  check('cleanup removes the device of an expired login', !(await pdRow()));
 }
 
 try {

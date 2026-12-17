@@ -167,6 +167,8 @@ export async function startCall(user, body) {
     title: type === 'video' ? 'Incoming video call' : 'Incoming voice call',
     body: `${user.display_name} is calling you`,
     data: { type: 'call.incoming', callId: toId('call', callId), callType: type },
+    // Useless once the call stopped ringing.
+    ttlSeconds: env.ringTimeoutSeconds,
   });
   return callView(callId, user.id);
 }
@@ -235,17 +237,39 @@ export async function rejectCall(user, idParam) {
 
 // ---------- Either side ----------
 
+// Hang up from either side, in any state, so the app's cut button never leaves a call open:
+// active -> ended (hangup); ringing -> the caller cancels, the host rejects;
+// already over -> the call as it is, nothing changes.
 export async function endCall(user, idParam) {
   const id = callIdFrom(idParam);
-  await withTx(async (trx) => {
+  const event = await withTx(async (trx) => {
     const c = await lockCall(trx, id);
     if (!c) throw notFound('Call not found');
     if (c.caller_id !== user.id && c.callee_id !== user.id) throw forbidden('You are not part of this call');
-    if (c.status !== 'active') throw invalidState('Only an active call can be ended');
-    await finishCall(trx, c, 'ended', 'hangup');
+    if (c.status === 'active') {
+      await finishCall(trx, c, 'ended', 'hangup');
+      return ['call.ended', 'both'];
+    }
+    if (c.status !== 'ringing') return null;
+    if (c.caller_id === user.id) {
+      await finishCall(trx, c, 'cancelled', 'cancelled');
+      return ['call.ended', 'both'];
+    }
+    await finishCall(trx, c, 'rejected', 'rejected');
+    return ['call.rejected', 'caller'];
   });
-  await emitCall(id, 'call.ended', 'both');
+  if (event) await emitCall(id, ...event);
   return callView(id, user.id);
+}
+
+// The ringing or active call of this account (there is at most one), or null.
+export async function currentCall(userId) {
+  const c = await db('calls')
+    .whereIn('status', OPEN)
+    .andWhere((b) => b.where('caller_id', userId).orWhere('callee_id', userId))
+    .orderBy('id', 'desc')
+    .first();
+  return c ? (await callViews([c], userId))[0] : null;
 }
 
 async function participantCall(user, idParam) {

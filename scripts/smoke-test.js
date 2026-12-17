@@ -209,6 +209,38 @@ async function main() {
   check('avatar must be an image', code(await api('POST', '/me/avatar', { token: A.token, form: fileForm({}, { file: [PDF, 'a.png', 'image/png'] }) })) === 'VALIDATION');
   check('device token', (await api('PUT', '/me/device', { token: A.token, body: { token: `fcm-${A.id}`, platform: 'android' } })).body?.ok === true);
 
+  section('Push tokens');
+  // The dev push test reports how many logged-in devices a user has (no Firebase key on the test server).
+  const devices = async (u) => (await api('POST', '/dev/push/test', { dev: true, body: { userId: u.id } })).body.devices;
+  const saveToken = (u, t, platform = 'android') => api('PUT', '/me/device', { token: u.token, body: { token: t, platform } });
+  const P1 = await readyUser('Pushy');
+  check('no device before saving a token', (await devices(P1)) === 0);
+  check('save token', (await saveToken(P1, `tok-a-${P1.id}`)).body?.ok === true && (await devices(P1)) === 1);
+  check('saving it again keeps one', (await saveToken(P1, `tok-a-${P1.id}`)).body?.ok === true && (await devices(P1)) === 1);
+  check('a refreshed token replaces the old one', (await saveToken(P1, `tok-b-${P1.id}`)).status === 200 && (await devices(P1)) === 1);
+  const P2 = await login(P1.phone); // same account, second phone
+  await saveToken(P2, `tok-c-${P1.id}`, 'ios');
+  check('two logins, two devices', (await devices(P1)) === 2);
+  check('stop push on one device', (await api('DELETE', '/me/device', { token: P2.token })).body?.ok === true && (await devices(P1)) === 1);
+  await saveToken(P2, `tok-c-${P1.id}`, 'ios');
+  await api('POST', '/auth/logout', { token: P2.token });
+  check('logout removes that device', (await devices(P1)) === 1);
+  const Q = await readyUser('Quinn');
+  await saveToken(Q, `tok-b-${P1.id}`);
+  check('a token used by another account moves to the new one', (await devices(P1)) === 0 && (await devices(Q)) === 1);
+  const Sp = await readyUser('Spen');
+  await api('POST', `/dev/users/${Sp.id}/status`, { dev: true, body: { status: 'suspended' } });
+  check('a suspended account can still save its token', (await saveToken(Sp, `tok-s-${Sp.id}`)).body?.ok === true && (await devices(Sp)) === 1);
+  check('token without platform -> 400', code(await api('PUT', '/me/device', { token: Q.token, body: { token: 'x' } })) === 'VALIDATION');
+  check('bad platform -> 400', code(await saveToken(Q, 'x', 'windows')) === 'VALIDATION');
+  check('token over 512 -> 400', code(await saveToken(Q, 'x'.repeat(513))) === 'VALIDATION');
+  check('device routes need login', (await api('PUT', '/me/device', { body: { token: 'x', platform: 'ios' } })).status === 401);
+  const tp = await api('POST', '/dev/push/test', { dev: true, body: { userId: Q.id, title: 'Hi', body: 'Test' } });
+  check('dev push test reports the result', tp.status === 200 && tp.body.firebase === false && tp.body.devices === 1 && tp.body.sent === 0, tp.body);
+  check('dev push test: unknown user -> 404', code(await api('POST', '/dev/push/test', { dev: true, body: { userId: 'usr_99999999' } })) === 'NOT_FOUND');
+  check('dev push test: no user -> 400', code(await api('POST', '/dev/push/test', { dev: true, body: {} })) === 'VALIDATION');
+  check('dev push test needs the dev key', (await api('POST', '/dev/push/test', { body: { userId: Q.id } })).status === 401);
+
   section('Host verification');
   const docs = (extra = {}) => ({ identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'], ...extra });
   const applyAs = (u, fields, files = docs()) => api('POST', '/host/verification', { token: u.token, form: fileForm(fields, files) });
@@ -414,6 +446,24 @@ async function main() {
   const can = await api('POST', `/calls/${c3.body.id}/cancel`, { token: A.token });
   check('cancel', can.body.status === 'cancelled' && can.body.endReason === 'cancelled', can.body);
   check('cancel again -> 409', (await api('POST', `/calls/${c3.body.id}/cancel`, { token: A.token })).status === 409);
+  const cutH = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } });
+  const hAct = await api('GET', '/me/activity', { token: H.token });
+  check('activity: host sees the ringing call', hAct.body.call?.id === cutH.body.id && hAct.body.call.status === 'ringing' && hAct.body.room === null && hAct.body.roomRole === null, hAct.body);
+  const aAct = await api('GET', '/me/activity', { token: A.token });
+  check('activity: caller sees it too', aAct.body.call?.id === cutH.body.id && aAct.body.call.peer.id === H.id, aAct.body);
+  const hCut = await api('POST', `/calls/${cutH.body.id}/end`, { token: H.token });
+  check('host cuts a ringing call with /end -> rejected', hCut.status === 200 && hCut.body.status === 'rejected' && hCut.body.coinsCharged === 0, hCut.body);
+  check('caller got call.rejected', !!(await sA.waitFor('call.rejected', (p) => p.id === cutH.body.id)));
+  const cutA = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'video' } });
+  const aCut = await api('POST', `/calls/${cutA.body.id}/end`, { token: A.token });
+  check('caller cuts a ringing call with /end -> cancelled', aCut.status === 200 && aCut.body.status === 'cancelled' && aCut.body.endReason === 'cancelled', aCut.body);
+  check('host got call.ended', !!(await sH.waitFor('call.ended', (p) => p.id === cutA.body.id && p.status === 'cancelled')));
+  const endAgain = await api('POST', `/calls/${cutA.body.id}/end`, { token: H.token });
+  check('/end on a call that is over -> 200, unchanged', endAgain.status === 200 && endAgain.body.status === 'cancelled', endAgain.body);
+  check('/end on the ended call from before -> 200, unchanged', (await api('POST', `/calls/${call.body.id}/end`, { token: H.token })).body.status === 'ended');
+  check('/end by someone else -> 403', (await api('POST', `/calls/${cutA.body.id}/end`, { token: C.token })).status === 403);
+  check('activity: nothing open after the cut', (await api('GET', '/me/activity', { token: H.token })).body.call === null);
+  check('host online again after the cuts', (await api('GET', `/hosts/${H.id}`, { token: C.token })).body.availability === 'online');
   const c4 = await api('POST', '/calls', { token: A.token, body: { calleeId: H.id, type: 'voice' } });
   const missed = await waitUntil(async () => {
     const c = await api('GET', `/calls/${c4.body.id}`, { token: A.token });
@@ -510,6 +560,10 @@ async function main() {
   check('host got room.listener_joined', !!(await sH.waitFor('room.listener_joined', (p) => p.roomId === room.body.id)));
   const balBefore = (await api('GET', '/me', { token: A.token })).body.coinBalance;
   await api('POST', `/rooms/${room.body.id}/join`, { token: A.token });
+  const hRoomAct = await api('GET', '/me/activity', { token: H.token });
+  check('activity: host sees their room', hRoomAct.body.room?.id === room.body.id && hRoomAct.body.roomRole === 'host' && hRoomAct.body.call === null, hRoomAct.body);
+  const aRoomAct = await api('GET', '/me/activity', { token: A.token });
+  check('activity: listener sees the room', aRoomAct.body.room?.id === room.body.id && aRoomAct.body.roomRole === 'listener', aRoomAct.body);
   check('join twice does not charge or duplicate', (await api('GET', `/rooms/${room.body.id}`, { token: A.token })).body.listenerCount === 1 && (await api('GET', '/me', { token: A.token })).body.coinBalance === balBefore);
 
   // Seats: limit 2, the last 1 only for VIP members. A (not VIP yet) is inside.
@@ -557,6 +611,30 @@ async function main() {
   check('join ended room -> ROOM_ENDED', code(await api('POST', `/rooms/${room.body.id}/join`, { token: C.token })) === 'ROOM_ENDED');
   check('host online after room', (await api('GET', `/hosts/${H.id}`, { token: A.token })).body.availability === 'online');
   await api('PATCH', '/dev/config', { dev: true, body: { roomEntryFeeCoins: null } });
+
+  section('Empty rooms end by themselves');
+  const inMin = (m) => new Date(Date.now() + m * 60_000).toISOString();
+  const closeEmpty = (m) => api('POST', '/dev/jobs/close-empty-rooms', { dev: true, body: { asOf: inMin(m) } });
+  const roomStatus = async (r) => (await api('GET', `/rooms/${r.body.id}`, { token: H.token })).body.status;
+  const er = await api('POST', '/rooms', { token: H.token, body: { name: 'Quiet room' } });
+  await api('POST', `/rooms/${er.body.id}/join`, { token: A.token });
+  await closeEmpty(40);
+  check('room with a listener inside stays live', (await roomStatus(er)) === 'live');
+  await api('POST', `/rooms/${er.body.id}/leave`, { token: A.token });
+  await closeEmpty(20);
+  check('stays live 20 min after the last listener left', (await roomStatus(er)) === 'live');
+  const erClosed = await closeEmpty(31);
+  check('ends 30 min after the last listener left', erClosed.body.closed >= 1 && (await roomStatus(er)) === 'ended', erClosed.body);
+  check('host got room.ended with reason empty', !!(await sH.waitFor('room.ended', (p) => p.roomId === er.body.id && p.reason === 'empty')));
+  check('host not busy any more', (await api('GET', `/hosts/${H.id}`, { token: A.token })).body.availability === 'online');
+  check('activity: room gone', (await api('GET', '/me/activity', { token: H.token })).body.room === null);
+  const er2 = await api('POST', '/rooms', { token: H.token, body: { name: 'Nobody came' } });
+  await closeEmpty(29);
+  check('room nobody joined: live before 30 min', (await roomStatus(er2)) === 'live');
+  await closeEmpty(31);
+  check('room nobody joined: ends after 30 min', (await roomStatus(er2)) === 'ended');
+  check('the job again changes nothing', (await closeEmpty(31)).body.closed === 0);
+  check('empty rooms: bad asOf -> 400', code(await api('POST', '/dev/jobs/close-empty-rooms', { dev: true, body: { asOf: 'soon' } })) === 'VALIDATION');
 
   section('Random match');
   const m1 = await api('POST', '/match/start', { token: A.token });
