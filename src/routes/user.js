@@ -4,7 +4,8 @@ import { requireActive, requireHost } from '../middleware/auth.js';
 import { uploadSingle, MB } from '../middleware/upload.js';
 import { perUser, MINUTE, HOUR } from '../middleware/rateLimit.js';
 import { listHosts, getHost, addFavorite, removeFavorite, listFavorites } from '../services/hosts.js';
-import { blockUser, unblockUser } from '../services/profile.js';
+import { blockUser, unblockUser, listBlocked } from '../services/profile.js';
+import { listNotifications, markNotificationRead, markAllNotificationsRead } from '../services/notifications.js';
 import { listConversations, openConversation, listMessages, sendText, sendVoice, markRead } from '../services/chat.js';
 import {
   startCall,
@@ -76,7 +77,8 @@ router.post('/conversations/:id/voice-notes', limit.voice, uploadSingle('file', 
 );
 router.post('/conversations/:id/read', async (req, res) => res.json(await markRead(req.user, req.params.id)));
 
-// Block
+// Block. GET /users/blocked lists the people you blocked.
+router.get('/users/blocked', async (req, res) => res.json(await listBlocked(req.user, req.query)));
 router.post('/users/:id/block', limit.block, async (req, res) => res.json(await blockUser(req.user, req.params.id)));
 router.delete('/users/:id/block', limit.block, async (req, res) => res.json(await unblockUser(req.user, req.params.id)));
 
@@ -124,6 +126,11 @@ router.get('/wallet', async (req, res) => res.json(await wallet(req.user, req.qu
 router.get('/wallet/ledger', async (req, res) => res.json(await walletLedger(req.user, req.query)));
 router.get('/vip', async (req, res) => res.json(await vipStatus(req.user)));
 router.post('/vip/orders', limit.order, async (req, res) => res.json(await createVipOrder(req.user)));
+
+// Notification list. read-all comes before :id/read.
+router.get('/notifications', async (req, res) => res.json(await listNotifications(req.user, req.query)));
+router.post('/notifications/read-all', async (req, res) => res.json(await markAllNotificationsRead(req.user)));
+router.post('/notifications/:id/read', async (req, res) => res.json(await markNotificationRead(req.user, req.params.id)));
 
 // Reports
 router.post('/reports', limit.report, async (req, res) => res.json(await createReport(req.user, req.body)));

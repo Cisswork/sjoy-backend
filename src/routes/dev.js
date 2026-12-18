@@ -17,7 +17,7 @@ import { getSettings, updateSettings, publicConfig } from '../services/settings.
 import { endUserActivity } from '../services/presence.js';
 import { disconnectUser } from '../services/realtime.js';
 import { purgeDeletedPhones } from '../services/profile.js';
-import { pushToUser } from '../services/push.js';
+import { notifyUser, cleanupNotifications } from '../services/notifications.js';
 
 const router = Router();
 
@@ -71,6 +71,7 @@ router.post('/users/:id/status', async (req, res) => {
 });
 
 // Sends a test notification to every logged-in device of a user and says what happened.
+// It is also kept in the user's notification list (type "test").
 router.post('/push/test', async (req, res) => {
   const { userId, title, body } = parse(
     z.object({
@@ -82,7 +83,12 @@ router.post('/push/test', async (req, res) => {
   );
   const id = idOf('usr', userId);
   if (!(await db('users').where({ id }).first('id'))) throw notFound('User not found');
-  res.json(await pushToUser(id, { title: title ?? 'SJoy test', body: body ?? 'Push notifications work.', data: { type: 'test' } }));
+  const { notification, push } = await notifyUser(id, {
+    title: title ?? 'SJoy test',
+    body: body ?? 'Push notifications work.',
+    data: { type: 'test' },
+  });
+  res.json({ ...(await push), notificationId: notification?.id ?? null });
 });
 
 // The hourly jobs, run now or as if it were `asOf` (to test them without waiting).
@@ -95,6 +101,7 @@ router.post('/jobs/purge-deleted-phones', async (req, res) => res.json({ purged:
 router.post('/jobs/expire-pending-orders', async (req, res) => res.json({ expired: await expirePendingOrders(asOfDate(req.body)) }));
 router.post('/jobs/sync-razorpay-orders', async (req, res) => res.json({ paid: await syncRazorpayOrders(asOfDate(req.body)) }));
 router.post('/jobs/close-empty-rooms', async (req, res) => res.json({ closed: await closeEmptyRooms(asOfDate(req.body)) }));
+router.post('/jobs/cleanup-notifications', async (req, res) => res.json({ deleted: await cleanupNotifications(asOfDate(req.body)) }));
 
 const settingsSchema = z
   .object({

@@ -10,7 +10,7 @@ import { encryptJson } from '../lib/secretBox.js';
 import { pageParams, finishPage, cursorId } from '../lib/pagination.js';
 import { lockUser } from './wallet.js';
 import { iso } from './serializers.js';
-import { pushToUser } from './push.js';
+import { notifyUser } from './notifications.js';
 
 const EARN_TYPES = ['call_earn', 'room_entry_earn', 'gift_earn'];
 
@@ -177,7 +177,7 @@ export async function settlePayout(payoutId, decision, reason = null, { referenc
     if (inTx) await inTx(trx, p);
     return p;
   });
-  pushToUser(payout.host_id, {
+  await notifyUser(payout.host_id, {
     title: decision === 'paid' ? 'Payout sent' : 'Payout rejected',
     body: decision === 'paid' ? `Your payout of ${payout.coins} coins was paid.` : 'Your payout request was rejected.',
     data: { type: decision === 'paid' ? 'payout.paid' : 'payout.rejected', payoutId: toId('pay', payout.id) },

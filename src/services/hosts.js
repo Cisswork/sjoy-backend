@@ -20,7 +20,7 @@ import { account, hostItem, iso } from './serializers.js';
 import { lockUser } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
 import { isBlockedEitherWay } from './blocks.js';
-import { pushToUser } from './push.js';
+import { notifyUser } from './notifications.js';
 import { emitToUser } from './realtime.js';
 import { GENDERS } from './genders.js';
 
@@ -141,7 +141,7 @@ export async function reviewHost(userId, decision, reason = null, { inTx } = {})
   });
   // The app refreshes GET /host/verification and GET /me on this.
   emitToUser(userId, 'host.verification', decision === 'approved' ? { status: 'approved' } : { status: 'rejected', rejectReason });
-  pushToUser(userId, {
+  await notifyUser(userId, {
     title: decision === 'approved' ? 'You are now a host' : 'Host application update',
     body: decision === 'approved' ? 'Your host application was approved.' : 'Your host application was not approved.',
     data: { type: decision === 'approved' ? 'host.approved' : 'host.rejected' },

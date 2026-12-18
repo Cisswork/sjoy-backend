@@ -7,7 +7,7 @@ import { z, parse } from '../../lib/validate.js';
 import { withTx } from '../../lib/tx.js';
 import { iso } from '../serializers.js';
 import { lockUser } from '../wallet.js';
-import { pushToUser } from '../push.js';
+import { notifyUser } from '../notifications.js';
 import { adminUserDetail } from './serializers.js';
 import { audit } from './audit.js';
 import { userIdParam } from './users.js';
@@ -84,7 +84,7 @@ export async function adjustCoins(ctx, idParam, body) {
   });
 
   if (direction === 'credit') {
-    pushToUser(userId, {
+    await notifyUser(userId, {
       title: kind === 'refund' ? 'Refund received' : 'Coins added',
       body: `${coins} coins were added to your wallet.`,
       data: { type: 'wallet.credit', coins: String(coins) },

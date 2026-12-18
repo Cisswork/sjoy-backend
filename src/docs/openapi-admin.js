@@ -169,12 +169,12 @@ export function adminSpec(h) {
     AdminReport: obj({
       id: id('rpt', 4),
       reporter: userRef,
-      targetType: oneOfStr(['user', 'call', 'room']),
-      targetId: str('usr_5'),
+      targetType: oneOfStr(['user', 'call', 'room', 'app'], 'user', { description: 'app: "Report a problem" from the app Settings (no person to act on: only dismiss)' }),
+      targetId: strOrNull('usr_5', { description: 'null for app' }),
       target: orNull(userRef),
       subject: { ...orNull(userRef), description: 'Who the report is about: the user, the other side of the call, or the room host' },
-      contextType: oneOfStr(['chat', 'call', 'room']),
-      contextId: str('cnv_3'),
+      contextType: oneOfStr(['chat', 'call', 'room', 'settings']),
+      contextId: strOrNull('cnv_3', { description: 'null for settings' }),
       reason: str('Spam or scam'),
       details: str(''),
       status: oneOfStr(['open', 'closed'], 'open', { description: 'closed after an admin review' }),
@@ -238,8 +238,8 @@ export function adminSpec(h) {
       lastStatusChange: orNull(S('StatusChange')),
       context: obj(
         {
-          type: oneOfStr(['chat', 'call', 'room']),
-          id: str('cnv_3'),
+          type: oneOfStr(['chat', 'call', 'room', 'settings']),
+          id: strOrNull('cnv_3', { description: 'null for settings' }),
           messages: {
             ...orNull(arr(S('ChatEvidenceMessage'))),
             description: 'Chat only: the last 50 messages up to the report, oldest first. Null for roles that cannot read chats, or when the reporter is not in that chat.',
@@ -915,7 +915,7 @@ export function adminSpec(h) {
         query: [
           { name: 'status', schema: { type: 'string', enum: ['open', 'closed', 'all'], default: 'open' } },
           { name: 'reason', schema: { type: 'string', enum: [...REPORT_REASONS] } },
-          { name: 'targetType', schema: { type: 'string', enum: ['user', 'call', 'room'] } },
+          { name: 'targetType', description: 'app = problem reports from the app Settings', schema: { type: 'string', enum: ['user', 'call', 'room', 'app'] } },
           { name: 'outcome', schema: { type: 'string', enum: REVIEW_OUTCOMES } },
           { name: 'subject', description: 'Reports about this person', schema: { type: 'string', example: 'usr_5' } },
           { name: 'reporter', description: 'Reports sent by this person', schema: { type: 'string', example: 'usr_9' } },

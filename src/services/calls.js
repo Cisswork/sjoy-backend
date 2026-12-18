@@ -27,6 +27,7 @@ import { isBlockedEitherWay } from './blocks.js';
 import { peer, iso, loadUsers } from './serializers.js';
 import { emitToUser } from './realtime.js';
 import { pushToUser } from './push.js';
+import { notifyUser } from './notifications.js';
 import { rtcCredentials } from './rtc.js';
 
 const OPEN = ['ringing', 'active'];
@@ -108,6 +109,23 @@ async function finishCall(trx, call, status, endReason, now = new Date()) {
 
 const lockCall = (trx, id) => trx('calls').where({ id }).forUpdate().first();
 
+// The host hears about a direct call they did not pick up: it rang out, or the caller hung up
+// while it rang. Kept in the notification list ("call.missed") and pushed. Never throws.
+async function tellMissed(callId) {
+  try {
+    const c = await db('calls').where({ id: callId }).first();
+    if (!c || c.source !== 'direct' || c.started_at || !['missed', 'cancelled'].includes(c.status)) return;
+    const caller = await db('users').where({ id: c.caller_id }).first('display_name');
+    await notifyUser(c.callee_id, {
+      title: c.type === 'video' ? 'Missed video call' : 'Missed voice call',
+      body: `${caller?.display_name || 'Someone'} tried to call you`,
+      data: { type: 'call.missed', callId: toId('call', c.id), callType: c.type, userId: toId('usr', c.caller_id) },
+    });
+  } catch (err) {
+    console.error('[calls] missed-call notice failed:', err.message);
+  }
+}
+
 function callIdFrom(param) {
   const id = parseId('call', param);
   if (!id) throw notFound('Call not found');
@@ -183,6 +201,7 @@ export async function cancelCall(user, idParam) {
     await finishCall(trx, c, 'cancelled', 'cancelled');
   });
   await emitCall(id, 'call.ended', 'both');
+  await tellMissed(id);
   return callView(id, user.id);
 }
 
@@ -211,6 +230,7 @@ export async function acceptCall(user, idParam) {
 
   if (result.outcome === 'missed') {
     await emitCall(id, 'call.ended', 'both');
+    await tellMissed(id);
     throw invalidState('This call is no longer ringing');
   }
   if (result.outcome === 'insufficient') {
@@ -253,12 +273,13 @@ export async function endCall(user, idParam) {
     if (c.status !== 'ringing') return null;
     if (c.caller_id === user.id) {
       await finishCall(trx, c, 'cancelled', 'cancelled');
-      return ['call.ended', 'both'];
+      return ['call.ended', 'both', true];
     }
     await finishCall(trx, c, 'rejected', 'rejected');
     return ['call.rejected', 'caller'];
   });
-  if (event) await emitCall(id, ...event);
+  if (event) await emitCall(id, event[0], event[1]);
+  if (event?.[2]) await tellMissed(id);
   return callView(id, user.id);
 }
 
@@ -337,7 +358,10 @@ export async function ringTimeoutTick() {
       await finishCall(trx, c, 'missed', 'missed');
       return true;
     });
-    if (missed) await emitCall(id, 'call.ended', 'both');
+    if (missed) {
+      await emitCall(id, 'call.ended', 'both');
+      await tellMissed(id);
+    }
   }
 }
 

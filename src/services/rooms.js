@@ -1,12 +1,13 @@
 // Public voice rooms. Only the host speaks; listeners have no mic.
 // Paid rooms use the one global fee (roomEntryFeeCoins). Each join of a paid room charges once.
-// With a listener limit (roomListenerLimit), the last roomVipSeats seats are only for VIP members.
+// With a listener limit (roomListenerLimit), the last roomVipSeats seats are only for VIP members
+// (a non-VIP gets VIP_SEATS_ONLY when only those are free; anyone gets ROOM_FULL when none are).
 // Rooms of a host blocked either way are hidden and cannot be joined.
 // room.ended reason: host_ended (host or the host's account deletion), admin_closed (SJoy),
 // host_left (host app offline for DISCONNECT_GRACE_SECONDS), empty (nobody listened ROOM_EMPTY_MINUTES).
 import { db } from '../db/knex.js';
 import { env } from '../config/env.js';
-import { validation, forbidden, notFound, alreadyInCall, roomEnded, invalidState, roomFull, userBlocked } from '../lib/errors.js';
+import { validation, forbidden, notFound, alreadyInCall, roomEnded, invalidState, roomFull, vipSeatsOnly, userBlocked } from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId, toId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
@@ -268,10 +269,12 @@ export async function joinRoom(user, idParam) {
     if (await isBlockedEitherWay(trx, user.id, room.host_id)) throw userBlocked('You cannot join this room');
 
     // Seats. The room row is locked, so two joins cannot both take the last seat.
-    const isVip = isVipActive(me);
-    const seats = roomSeatLimit(settings, isVip);
-    if (seats !== null && (await listenerCount(trx, roomId)) >= seats) {
-      throw roomFull(isVip || roomVipSeats(settings) === 0 ? 'This room is full' : 'This room is full. Only VIP seats are left.');
+    // ROOM_FULL: every seat is taken (VIP would not help). VIP_SEATS_ONLY: only VIP seats are free.
+    const allSeats = roomSeatLimit(settings, true);
+    if (allSeats !== null) {
+      const taken = await listenerCount(trx, roomId);
+      if (taken >= allSeats) throw roomFull();
+      if (!isVipActive(me) && taken >= roomSeatLimit(settings, false)) throw vipSeatsOnly();
     }
 
     // A listener is in one room at a time.

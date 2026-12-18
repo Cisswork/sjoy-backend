@@ -7,7 +7,8 @@ import { z, parse } from '../lib/validate.js';
 import { parseId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
 import { sniffType, storeFile } from '../lib/files.js';
-import { account } from './serializers.js';
+import { account, peer, iso } from './serializers.js';
+import { pageParams, finishPage } from '../lib/pagination.js';
 import { GENDERS } from './genders.js';
 import { lockUser } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
@@ -111,6 +112,60 @@ export async function unblockUser(user, idParam) {
   return { ok: true };
 }
 
+// GET /users/blocked?cursor=&limit= . The people this account blocked (not who blocked it),
+// newest block first.
+export async function listBlocked(user, query) {
+  const { limit, cursor } = pageParams(query, { defaultLimit: 50, maxLimit: 100 });
+  const q = db('blocks as b')
+    .join('users as u', 'u.id', 'b.blocked_id')
+    .where('b.blocker_id', user.id)
+    .select('u.*', 'b.created_at as blocked_at')
+    .orderBy('b.created_at', 'desc')
+    .orderBy('b.blocked_id', 'desc')
+    .limit(limit + 1);
+  if (cursor) {
+    const t = Number(cursor.t);
+    const id = Number(cursor.id);
+    if (!Number.isSafeInteger(t) || !Number.isSafeInteger(id) || id < 1) throw validation('Invalid cursor');
+    const at = new Date(t);
+    q.where((w) => w.where('b.created_at', '<', at).orWhere((x) => x.where('b.created_at', at).andWhere('b.blocked_id', '<', id)));
+  }
+  const page = finishPage(await q, limit, (u) => ({ t: new Date(u.blocked_at).getTime(), id: u.id }));
+  return {
+    items: page.items.map((u) => ({ ...peer(u), blockedAt: iso(u.blocked_at) })),
+    nextCursor: page.nextCursor,
+  };
+}
+
+// ---------- Settings ----------
+
+const settingsView = (u) => ({ pushEnabled: !!u.push_enabled, messagePreview: !!u.message_preview });
+
+const SETTING_COLUMNS = { pushEnabled: 'push_enabled', messagePreview: 'message_preview' };
+
+const settingsSchema = z.strictObject(
+  {
+    pushEnabled: z.boolean('pushEnabled must be true or false').optional(),
+    messagePreview: z.boolean('messagePreview must be true or false').optional(),
+  },
+  { error: (iss) => (iss.code === 'unrecognized_keys' ? `Unknown setting: ${iss.keys.join(', ')}` : undefined) },
+);
+
+// GET /me/settings
+export async function getUserSettings(user) {
+  return settingsView(await db('users').where({ id: user.id }).first('push_enabled', 'message_preview'));
+}
+
+// PATCH /me/settings: any of the keys; returns all of them.
+export async function updateUserSettings(user, body) {
+  const input = parse(settingsSchema, body);
+  const keys = Object.keys(input);
+  if (!keys.length) throw validation('Send at least one setting');
+  const patch = Object.fromEntries(keys.map((k) => [SETTING_COLUMNS[k], input[k]]));
+  await db('users').where({ id: user.id }).update({ ...patch, updated_at: new Date() });
+  return getUserSettings(user);
+}
+
 // ---------- Account deletion ----------
 
 // DELETE /me. The account stops working at once and its profile is cleared. Kept, because the
@@ -144,6 +199,7 @@ export async function deleteAccount(user) {
     await trx('sessions').where({ user_id: u.id }).whereNull('revoked_at').update({ revoked_at: now });
     await trx('devices').where({ user_id: u.id }).del();
     await trx('host_favorites').where({ user_id: u.id }).orWhere({ host_id: u.id }).del();
+    await trx('notifications').where({ user_id: u.id }).del();
     // A host application still waiting is closed, so it leaves the admin review queue.
     if (u.host_verification === 'pending') {
       await trx('host_verifications')

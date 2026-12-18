@@ -28,6 +28,8 @@ export const alreadyPending = () => new AppError(409, 'ALREADY_PENDING', 'Your h
 export const alreadyApproved = () => new AppError(409, 'ALREADY_APPROVED', 'You are already an approved host');
 export const roomEnded = () => new AppError(409, 'ROOM_ENDED', 'This room has ended');
 export const roomFull = (m = 'This room is full') => new AppError(409, 'ROOM_FULL', m);
+export const vipSeatsOnly = () =>
+  new AppError(409, 'VIP_SEATS_ONLY', 'This room is full. Only VIP seats are left. Become a VIP member to join.');
 export const payoutPending = () =>
   new AppError(409, 'PAYOUT_PENDING', 'You have a payout request in progress. Wait until it is paid or rejected.');
 export const accountDeleted = () => new AppError(403, 'ACCOUNT_DELETED', 'This account was deleted');

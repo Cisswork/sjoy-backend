@@ -193,7 +193,8 @@ The same user joining again while inside gets `"coinsCharged": 0, "coinBalance":
 | `PROFILE_INCOMPLETE` | 403 | |
 | `INSUFFICIENT_COINS` | 402 | Not enough coins for the fee. You are not in the room. |
 | `ROOM_ENDED` | 409 | |
-| `ROOM_FULL` | 409 | No seat left. Message `"This room is full. Only VIP seats are left."` when only VIP seats remain for a non-VIP user. |
+| `ROOM_FULL` | 409 | Every seat is taken, VIP seats too (`"This room is full"`). |
+| `VIP_SEATS_ONLY` | 409 | Only VIP seats are free and the user is not VIP: offer VIP. Added later, see `CHANGES-flutter-gaps.md` §6. |
 | `USER_BLOCKED` | 403 | The host and you blocked each other |
 | `FORBIDDEN` | 403 | **Not in the spec:** the host removed you from this room (`"The host removed you from this room"`), or you are this room's host |
 | `NOT_FOUND` | 404 | |

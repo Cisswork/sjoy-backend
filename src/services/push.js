@@ -62,12 +62,33 @@ function liveTokens(userId, now = new Date()) {
     .pluck('d.token');
 }
 
+// FCM data values must be strings. Empty values (null, undefined) are left out.
+export function stringData(data = {}) {
+  return Object.fromEntries(
+    Object.entries(data)
+      .filter(([, v]) => v !== null && v !== undefined)
+      .map(([k, v]) => [k, String(v)]),
+  );
+}
+
+// Sent even when the account turned push off (GET/PATCH /me/settings): the user must hear that
+// their account was suspended, blocked, reinstated or warned.
+const ALWAYS_PUSHED = new Set(['account.status', 'account.warning']);
+
 // Never throws: a failed push must not fail the request that caused it.
 // ttlSeconds: drop the push if it cannot be delivered in time (an incoming call is useless later).
+// Follows the account's settings: pushEnabled off sends nothing (except ALWAYS_PUSHED), and
+// messagePreview off hides the text of a chat message.
 // Returns what happened, for the dev test route; callers can ignore it.
 export async function pushToUser(userId, { title, body, data = {}, ttlSeconds = null }) {
-  const result = { firebase: false, devices: 0, sent: 0, failed: 0, removed: 0 };
+  const result = { firebase: false, pushEnabled: true, devices: 0, sent: 0, failed: 0, removed: 0 };
   try {
+    const prefs = await db('users').where({ id: userId }).first('push_enabled', 'message_preview');
+    if (prefs && !prefs.push_enabled && !ALWAYS_PUSHED.has(data.type)) {
+      result.pushEnabled = false;
+      return result;
+    }
+    if (prefs && !prefs.message_preview && data.type === 'chat.message') body = 'New message';
     const messaging = await getMessaging();
     result.firebase = !!messaging;
     const tokens = await liveTokens(userId);
@@ -77,7 +98,7 @@ export async function pushToUser(userId, { title, body, data = {}, ttlSeconds = 
       if (!env.isProd) console.log(`[push:dev] user ${userId}: ${title} - ${body}`);
       return result;
     }
-    const strData = Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v)]));
+    const strData = stringData(data);
     const res = await messaging.sendEachForMulticast({
       tokens,
       notification: { title, body },

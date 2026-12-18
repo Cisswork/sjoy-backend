@@ -32,7 +32,8 @@ export const ERRORS = {
   ALREADY_APPROVED: [409, 'Host application: you are already an approved host'],
   INVALID_STATE: [409, 'Not possible in the current state (message says why)'],
   ROOM_ENDED: [409, 'The room has ended'],
-  ROOM_FULL: [409, 'The room has no free seat for you (the last seats may be for VIP members only)'],
+  ROOM_FULL: [409, 'The room has no free seat at all (becoming VIP would not help)'],
+  VIP_SEATS_ONLY: [409, 'Room join: only the seats kept for VIP members are free, and you are not VIP. Offer VIP (GET /vip)'],
   PAYOUT_PENDING: [409, 'Account deletion: a payout request is still waiting; try again once it is paid or rejected'],
   OFFER_EXPIRED: [409, 'Match offer expired, was used, or the host left'],
   TOO_MANY_REQUESTS: [429, 'Rate limit hit, or 5 wrong OTP attempts'],
@@ -120,6 +121,48 @@ const schemas = {
       isVip: bool(false),
     },
     { description: 'Another user as others see them (no phone, no balance).' },
+  ),
+  BlockedUser: obj(
+    {
+      id: id('usr', 702),
+      displayName: str('Ria'),
+      avatarUrl: str('', { description: 'Empty string when no photo' }),
+      isVip: bool(false),
+      blockedAt: time('2026-12-18T10:00:00.000Z'),
+    },
+    { description: 'Someone you blocked (Peer fields plus when you blocked them). "Deleted user" when that account was deleted.' },
+  ),
+  Notification: obj(
+    {
+      id: id('ntf', 41),
+      type: oneOfStr(
+        ['call.missed', 'host.approved', 'host.rejected', 'payout.paid', 'payout.rejected', 'wallet.credit', 'vip', 'account.status', 'account.warning', 'report.reviewed', 'test'],
+        'call.missed',
+        { description: 'Same as the push data.type. Treat an unknown type as "open nothing"' },
+      ),
+      title: str('Missed voice call'),
+      body: str('Asha tried to call you'),
+      createdAt: time('2026-12-18T10:05:00.000Z'),
+      readAt: timeOrNull(null, { description: 'null = unread' }),
+      data: {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+        example: { callId: 'call_7', callType: 'voice', userId: 'usr_12' },
+        description: 'The same ids as the push data, all strings (see the push table). {} when there are none',
+      },
+    },
+    { description: 'One row of the in-app notification list.' },
+  ),
+  UserSettings: obj(
+    {
+      pushEnabled: bool(true, {
+        description:
+          'false: no push to any device of this account (the list still fills). Account suspended/blocked/reactivated and warnings are always pushed. ' +
+          'A host with push off hears no incoming call while the app is closed',
+      }),
+      messagePreview: bool(true, { description: 'false: a chat message push says "New message" instead of the text (title is still the sender name)' }),
+    },
+    { description: 'Account settings, the same on all devices of the account.' },
   ),
   PeerWithAvailability: obj({
     id: id('usr', 5),
@@ -504,6 +547,7 @@ const T = {
   wallet: 'Coins, wallet and VIP',
   webhooks: 'Webhooks (server to server)',
   reports: 'Reports',
+  notifications: 'Notifications',
   media: 'Media',
   adminAuth: 'Admin: login',
   adminDashboard: 'Admin: dashboard',
@@ -643,6 +687,31 @@ const paths = {
       auth: 'any',
       response: S('Ok'),
       limit: '60 per hour (with save)',
+    }),
+  },
+  '/me/settings': {
+    get: op({
+      tag: T.me,
+      summary: 'Push settings',
+      description: 'Load on the Settings screen and after login. Defaults: both true.',
+      auth: 'any',
+      response: S('UserSettings'),
+      example: { pushEnabled: true, messagePreview: true },
+    }),
+    patch: op({
+      tag: T.me,
+      summary: 'Change push settings',
+      description:
+        'Send any of the keys; the answer has all of them. An unknown key is a VALIDATION error that names it. ' +
+        'On an error, put the switch back. Other settings (online status, read receipts, private profile) do not exist: no feature uses them.',
+      body: obj(
+        { pushEnabled: bool(false), messagePreview: bool(true) },
+        { optional: ['pushEnabled', 'messagePreview'] },
+      ),
+      response: S('UserSettings'),
+      example: { pushEnabled: false, messagePreview: true },
+      errors: ['VALIDATION'],
+      limit: '30 per minute',
     }),
   },
   '/me/activity': {
@@ -851,6 +920,17 @@ const paths = {
   },
 
   // Block
+  '/users/blocked': {
+    get: op({
+      tag: T.block,
+      summary: 'People you blocked',
+      description: 'Only people you blocked, not who blocked you; newest block first. Use it for Settings → Blocked users (it survives reinstalls). Unblock with DELETE /users/{id}/block.',
+      query: paging(100, 50),
+      response: page(S('BlockedUser')),
+      example: { items: [{ id: 'usr_702', displayName: 'Ria', avatarUrl: '', isVip: false, blockedAt: '2026-12-18T10:00:00.000Z' }], nextCursor: null },
+      errors: ['VALIDATION'],
+    }),
+  },
   '/users/{id}/block': {
     post: op({
       tag: T.block,
@@ -992,11 +1072,12 @@ const paths = {
         'Paid rooms charge entryFee on every join, after the seat is saved; if the charge fails you are not in the room. No refund when you leave or the room ends. ' +
         'Leave and join again = charged again. Joining again while inside charges nothing (coinsCharged 0). A listener is in one room at a time: joining leaves the other room. ' +
         'Your sockets join the room channel by themselves. Someone removed by the host cannot rejoin (FORBIDDEN), and the host cannot join their own room (FORBIDDEN). ' +
-        'With a listener limit, ROOM_FULL when there is no seat; VIP members can also take the vipSeats kept for them (VIP priority access). ' +
+        'With a listener limit: ROOM_FULL when every seat is taken (VIP would not help); VIP_SEATS_ONLY when only the vipSeats kept for VIP members are free ' +
+        'and you are not VIP (show a "Become VIP" button, GET /vip). VIP members can take those seats (VIP priority access). ' +
         'USER_BLOCKED when the host and you blocked each other.',
       path: [pathId('room', 'Room')],
       response: S('RoomJoined'),
-      errors: ['NOT_FOUND', 'ROOM_ENDED', 'ROOM_FULL', 'FORBIDDEN', 'USER_BLOCKED', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS'],
+      errors: ['NOT_FOUND', 'ROOM_ENDED', 'ROOM_FULL', 'VIP_SEATS_ONLY', 'FORBIDDEN', 'USER_BLOCKED', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS'],
       limit: '30 per minute (with create)',
     }),
   },
@@ -1124,14 +1205,17 @@ const paths = {
   '/reports': {
     post: op({
       tag: T.reports,
-      summary: 'Report a user, call or room',
-      description: 'Admin reviews reports later. A report does not block anyone or end a call.',
+      summary: 'Report a user, call or room, or a problem with the app',
+      description:
+        'Admin reviews reports later. A report does not block anyone or end a call.\n\n' +
+        '**Report a problem (Settings):** `{ "targetType": "app", "targetId": "support", "contextType": "settings", "contextId": "support", "reason": "Other", "details": "..." }`. ' +
+        'details is required there (at least 5 characters). `settings` goes only with `app`.',
       body: obj(
         {
-          targetType: oneOfStr(['user', 'call', 'room']),
-          targetId: id('usr', 5, { description: 'Id of the reported user / call / room' }),
-          contextType: oneOfStr(['chat', 'call', 'room']),
-          contextId: id('cnv', 3, { description: 'Where it happened: conversation / call / room id' }),
+          targetType: oneOfStr(['user', 'call', 'room', 'app']),
+          targetId: id('usr', 5, { description: 'Id of the reported user / call / room; "support" for app' }),
+          contextType: oneOfStr(['chat', 'call', 'room', 'settings']),
+          contextId: id('cnv', 3, { description: 'Where it happened: conversation / call / room id; "support" for settings' }),
           reason: oneOfStr([...REPORT_REASONS], 'Spam or scam'),
           details: str('Kept asking for money', { maxLength: 1000 }),
         },
@@ -1140,6 +1224,46 @@ const paths = {
       response: obj({ id: id('rpt', 4), status: { type: 'string', const: 'open', example: 'open' } }),
       errors: ['VALIDATION', 'NOT_FOUND'],
       limit: '20 per hour',
+    }),
+  },
+
+  // Notifications
+  '/notifications': {
+    get: op({
+      tag: T.notifications,
+      summary: 'Notification list',
+      description:
+        'Newest first, kept 90 days. unreadCount is for the badge (`?limit=1` is enough to read it). Tap: route by type and data, as for a push. ' +
+        'Chat messages and ringing calls are not in this list (the chat list and call history show them). While the app is open, ' +
+        '`notification.new` brings new rows.',
+      query: paging(50, 30),
+      response: page(S('Notification'), { unreadCount: int(3) }),
+      example: {
+        items: [
+          { id: 'ntf_41', type: 'call.missed', title: 'Missed voice call', body: 'Asha tried to call you', createdAt: '2026-12-18T10:05:00.000Z', readAt: null, data: { callId: 'call_7', callType: 'voice', userId: 'usr_12' } },
+          { id: 'ntf_40', type: 'wallet.credit', title: 'Coins added', body: '50 coins were added to your wallet.', createdAt: '2026-12-18T09:00:00.000Z', readAt: '2026-12-18T09:10:00.000Z', data: { coins: '50', orderId: 'ord_15' } },
+        ],
+        nextCursor: null,
+        unreadCount: 1,
+      },
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/notifications/{id}/read': {
+    post: op({
+      tag: T.notifications,
+      summary: 'Mark one read',
+      description: 'Already read: nothing changes. NOT_FOUND for an unknown id or someone else\'s.',
+      path: [pathId('ntf', 'Notification')],
+      response: obj({ ok: { type: 'boolean', const: true, example: true }, unreadCount: int(2) }),
+      errors: ['NOT_FOUND'],
+    }),
+  },
+  '/notifications/read-all': {
+    post: op({
+      tag: T.notifications,
+      summary: 'Mark all read',
+      response: obj({ ok: { type: 'boolean', const: true, example: true }, unreadCount: int(0) }),
     }),
   },
 
@@ -1213,14 +1337,15 @@ const paths = {
       tag: T.dev,
       summary: 'Send a test push',
       description:
-        'Sends a test notification (data.type test) to every logged-in device of the user. firebase false means the server has no Firebase key; ' +
+        'Sends a test notification (data.type test) to every logged-in device of the user, and adds it to their notification list. ' +
+        'firebase false means the server has no Firebase key; pushEnabled false means the user turned push off (nothing sent); ' +
         'devices 0 means the app never called PUT /me/device for a live login. removed = dead tokens deleted.',
       auth: 'dev',
       body: obj(
         { userId: id('usr', 12), title: str('SJoy test', { maxLength: 100 }), body: str('Push notifications work.', { maxLength: 300 }) },
         { optional: ['title', 'body'] },
       ),
-      response: obj({ firebase: bool(true), devices: int(1), sent: int(1), failed: int(0), removed: int(0) }),
+      response: obj({ firebase: bool(true), pushEnabled: bool(true), devices: int(1), sent: int(1), failed: int(0), removed: int(0), notificationId: id('ntf', 41) }),
       errors: ['VALIDATION', 'NOT_FOUND'],
     }),
   },
@@ -1243,6 +1368,17 @@ const paths = {
       auth: 'dev',
       body: obj({ asOf: str('2027-01-02T00:00:00Z', { format: 'date-time' }) }, { optional: ['asOf'] }),
       response: obj({ closed: int(1, { description: 'Rooms ended in this run' }) }),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/dev/jobs/cleanup-notifications': {
+    post: op({
+      tag: T.dev,
+      summary: 'Run the notification clean-up',
+      description: 'The hourly job that deletes notifications older than 90 days. asOf runs it as if it were that time.',
+      auth: 'dev',
+      body: obj({ asOf: str('2027-04-01T00:00:00Z', { format: 'date-time' }) }, { optional: ['asOf'] }),
+      response: obj({ deleted: int(12, { description: 'Notifications deleted in this run' }) }),
       errors: ['VALIDATION'],
     }),
   },
@@ -1321,6 +1457,7 @@ Object.assign(paths, admin.paths);
 export const PUSH_TYPES = [
   ['chat.message', 'conversationId', 'New message', 'messages'],
   ['call.incoming', 'callId, callType', 'A user is calling (host). Dropped if it cannot arrive while the call still rings', 'calls'],
+  ['call.missed', 'callId, callType, userId', 'Host: a call rang out, or the caller hung up while it rang (userId = the caller)', 'general'],
   ['host.approved / host.rejected', '', 'Host application result', 'general'],
   ['payout.paid / payout.rejected', 'payoutId', 'Payout request settled (host)', 'general'],
   ['wallet.credit', 'coins, orderId (purchases only)', 'Coins added: purchase confirmed, refund or admin credit', 'general'],
@@ -1345,6 +1482,7 @@ export const SOCKET_EVENTS = [
   ['room.updated', '{ roomId, isPaid, entryFee, listenerLimit, vipSeats }', 'Room members: an admin made the room free or paid, or changed the entry fee or seats in settings (only people who join later pay)'],
   ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
   ['account.warning', '{ message }', 'You: a warning from SJoy after a report (show it to the user)'],
+  ['notification.new', '{ notification: Notification, unreadCount }', 'You: a new row in your notification list (update the list and the badge)'],
   ['host.verification', '{ status, rejectReason? }', 'You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me'],
   ['host.availability', '{ hostId, availability }', 'Everyone (except accounts blocked either way): a host turned online, busy or offline; update the host list'],
 ];
@@ -1363,7 +1501,7 @@ The access token lasts 1 hour; on a 401 call \`POST /auth/refresh\` once and ret
 without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
 While testing, new accounts may start with free coins (a \"Welcome bonus (test)\" wallet row); this is off in production.
 
-**Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`.
+**Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`, \`ntf_41\`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
 
 **Lists** return \`{ items, nextCursor }\`, newest first. Pass \`nextCursor\` back as \`?cursor=\`; \`null\` means no more pages.
@@ -1382,6 +1520,9 @@ ${SOCKET_EVENTS.map(([e, p, w]) => `| \`${e}\` | \`${p}\` | ${w} |`).join('\n')}
 **Push notifications** (Firebase Cloud Messaging): save the token with \`PUT /me/device\` after login and on every token refresh.
 Each push has a title and body, plus \`data.type\` (below) to route a tap. On Android it uses the channel in the last column;
 create channels \`calls\` (high importance, ringtone), \`messages\` and \`general\` in the app. Only logged-in devices get push.
+Push follows \`GET/PATCH /me/settings\`: pushEnabled false sends nothing (except account.status and account.warning); messagePreview
+false shows "New message" instead of the chat text. Every type except \`chat.message\` and \`call.incoming\` is also kept in
+\`GET /notifications\`, with the same type and data.
 
 | data.type | Other data | When | Android channel |
 | --- | --- | --- | --- |

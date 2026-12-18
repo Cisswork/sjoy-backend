@@ -15,7 +15,7 @@ The access token lasts 1 hour; on a 401 call `POST /auth/refresh` once and retry
 without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
 While testing, new accounts may start with free coins (a "Welcome bonus (test)" wallet row); this is off in production.
 
-**Ids** are strings with a prefix: `usr_12`, `cnv_3`, `msg_41`, `call_7`, `off_9`, `room_3`, `gft_1`, `pkg_2`, `ord_15`, `led_30`, `pay_2`, `rpt_4`.
+**Ids** are strings with a prefix: `usr_12`, `cnv_3`, `msg_41`, `call_7`, `off_9`, `room_3`, `gft_1`, `pkg_2`, `ord_15`, `led_30`, `pay_2`, `rpt_4`, `ntf_41`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
 
 **Lists** return `{ items, nextCursor }`, newest first. Pass `nextCursor` back as `?cursor=`; `null` means no more pages.
@@ -42,17 +42,22 @@ On app start, on resume and after the socket reconnects, call `GET /me/activity`
 | `room.updated` | `{ roomId, isPaid, entryFee, listenerLimit, vipSeats }` | Room members: an admin made the room free or paid, or changed the entry fee or seats in settings (only people who join later pay) |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
 | `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
+| `notification.new` | `{ notification: Notification, unreadCount }` | You: a new row in your notification list (update the list and the badge) |
 | `host.verification` | `{ status, rejectReason? }` | You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me |
 | `host.availability` | `{ hostId, availability }` | Everyone (except accounts blocked either way): a host turned online, busy or offline; update the host list |
 
 **Push notifications** (Firebase Cloud Messaging): save the token with `PUT /me/device` after login and on every token refresh.
 Each push has a title and body, plus `data.type` (below) to route a tap. On Android it uses the channel in the last column;
 create channels `calls` (high importance, ringtone), `messages` and `general` in the app. Only logged-in devices get push.
+Push follows `GET/PATCH /me/settings`: pushEnabled false sends nothing (except account.status and account.warning); messagePreview
+false shows "New message" instead of the chat text. Every type except `chat.message` and `call.incoming` is also kept in
+`GET /notifications`, with the same type and data.
 
 | data.type | Other data | When | Android channel |
 | --- | --- | --- | --- |
 | `chat.message` | `conversationId` | New message | `messages` |
 | `call.incoming` | `callId, callType` | A user is calling (host). Dropped if it cannot arrive while the call still rings | `calls` |
+| `call.missed` | `callId, callType, userId` | Host: a call rang out, or the caller hung up while it rang (userId = the caller) | `general` |
 | `host.approved / host.rejected` | - | Host application result | `general` |
 | `payout.paid / payout.rejected` | `payoutId` | Payout request settled (host) | `general` |
 | `wallet.credit` | `coins, orderId (purchases only)` | Coins added: purchase confirmed, refund or admin credit | `general` |
@@ -103,6 +108,8 @@ is written to the audit log.
 | POST | [`/v1/me/age-confirmation`](#post-v1meage-confirmation--confirm-18) | Confirm 18+ |
 | PUT | [`/v1/me/device`](#put-v1medevice--save-push-fcm-token) | Save push (FCM) token |
 | DELETE | [`/v1/me/device`](#delete-v1medevice--stop-push-to-this-device) | Stop push to this device |
+| GET | [`/v1/me/settings`](#get-v1mesettings--push-settings) | Push settings |
+| PATCH | [`/v1/me/settings`](#patch-v1mesettings--change-push-settings) | Change push settings |
 | GET | [`/v1/me/activity`](#get-v1meactivity--open-call-and-room) | Open call and room |
 
 **Host: verification, availability, earnings**
@@ -141,6 +148,7 @@ is written to the audit log.
 
 | Method | Path | What |
 | --- | --- | --- |
+| GET | [`/v1/users/blocked`](#get-v1usersblocked--people-you-blocked) | People you blocked |
 | POST | [`/v1/users/{id}/block`](#post-v1usersidblock--block-a-user) | Block a user |
 | DELETE | [`/v1/users/{id}/block`](#delete-v1usersidblock--unblock-a-user) | Unblock a user |
 
@@ -206,7 +214,15 @@ is written to the audit log.
 
 | Method | Path | What |
 | --- | --- | --- |
-| POST | [`/v1/reports`](#post-v1reports--report-a-user-call-or-room) | Report a user, call or room |
+| POST | [`/v1/reports`](#post-v1reports--report-a-user-call-or-room-or-a-problem-with-the-app) | Report a user, call or room, or a problem with the app |
+
+**Notifications**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/notifications`](#get-v1notifications--notification-list) | Notification list |
+| POST | [`/v1/notifications/{id}/read`](#post-v1notificationsidread--mark-one-read) | Mark one read |
+| POST | [`/v1/notifications/read-all`](#post-v1notificationsread-all--mark-all-read) | Mark all read |
 
 **Media**
 
@@ -330,6 +346,7 @@ is written to the audit log.
 | POST | [`/v1/dev/push/test`](#post-v1devpushtest--send-a-test-push) | Send a test push |
 | POST | [`/v1/dev/jobs/sync-razorpay-orders`](#post-v1devjobssync-razorpay-orders--run-the-razorpay-check) | Run the Razorpay check |
 | POST | [`/v1/dev/jobs/close-empty-rooms`](#post-v1devjobsclose-empty-rooms--run-the-empty-room-clean-up) | Run the empty-room clean-up |
+| POST | [`/v1/dev/jobs/cleanup-notifications`](#post-v1devjobscleanup-notifications--run-the-notification-clean-up) | Run the notification clean-up |
 | POST | [`/v1/dev/jobs/expire-pending-orders`](#post-v1devjobsexpire-pending-orders--run-the-unpaid-order-clean-up) | Run the unpaid-order clean-up |
 | POST | [`/v1/dev/jobs/purge-deleted-phones`](#post-v1devjobspurge-deleted-phones--run-the-deleted-phone-clean-up) | Run the deleted-phone clean-up |
 | PATCH | [`/v1/dev/config`](#patch-v1devconfig--change-rates-and-settings) | Change rates and settings |
@@ -360,7 +377,8 @@ is written to the audit log.
 | `ALREADY_APPROVED` | 409 | Host application: you are already an approved host |
 | `INVALID_STATE` | 409 | Not possible in the current state (message says why) |
 | `ROOM_ENDED` | 409 | The room has ended |
-| `ROOM_FULL` | 409 | The room has no free seat for you (the last seats may be for VIP members only) |
+| `ROOM_FULL` | 409 | The room has no free seat at all (becoming VIP would not help) |
+| `VIP_SEATS_ONLY` | 409 | Room join: only the seats kept for VIP members are free, and you are not VIP. Offer VIP (GET /vip) |
 | `PAYOUT_PENDING` | 409 | Account deletion: a payout request is still waiting; try again once it is paid or rejected |
 | `OFFER_EXPIRED` | 409 | Match offer expired, was used, or the host left |
 | `TOO_MANY_REQUESTS` | 429 | Rate limit hit, or 5 wrong OTP attempts |
@@ -805,6 +823,56 @@ Removes the token of this login, e.g. when the user turns notifications off. No 
 ```
 
 **Errors:** `UNAUTHORIZED` (401), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/me/settings — Push settings
+
+Load on the Settings screen and after login. Defaults: both true.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Response 200** — [UserSettings](#usersettings)
+
+```json
+{
+  "pushEnabled": true,
+  "messagePreview": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
+
+### PATCH /v1/me/settings — Change push settings
+
+Send any of the keys; the answer has all of them. An unknown key is a VALIDATION error that names it. On an error, put the switch back. Other settings (online status, read receipts, private profile) do not exist: no feature uses them.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 30 per minute.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `pushEnabled` | boolean | no | e.g. `false` |
+| `messagePreview` | boolean | no | e.g. `true` |
+
+```json
+{
+  "pushEnabled": false,
+  "messagePreview": true
+}
+```
+
+**Response 200** — [UserSettings](#usersettings)
+
+```json
+{
+  "pushEnabled": false,
+  "messagePreview": true
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `TOO_MANY_REQUESTS` (429)
 
 ### GET /v1/me/activity — Open call and room
 
@@ -1474,6 +1542,38 @@ m4a or aac, max 60 seconds, max 5 MB. voiceUrl in the reply is a signed link val
 **Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
 
 ## Block
+
+### GET /v1/users/blocked — People you blocked
+
+Only people you blocked, not who blocked you; newest block first. Use it for Settings → Blocked users (it survives reinstalls). Unblock with DELETE /users/{id}/block.
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-100; 1 to 100; default 50 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "usr_702",
+      "displayName": "Ria",
+      "avatarUrl": "",
+      "isVip": false,
+      "blockedAt": "2026-12-18T10:00:00.000Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
 
 ### POST /v1/users/{id}/block — Block a user
 
@@ -2161,7 +2261,7 @@ Show entryFee and free seats before joining. NOT_FOUND when the room has ended o
 
 ### POST /v1/rooms/{id}/join — Join as listener
 
-Paid rooms charge entryFee on every join, after the seat is saved; if the charge fails you are not in the room. No refund when you leave or the room ends. Leave and join again = charged again. Joining again while inside charges nothing (coinsCharged 0). A listener is in one room at a time: joining leaves the other room. Your sockets join the room channel by themselves. Someone removed by the host cannot rejoin (FORBIDDEN), and the host cannot join their own room (FORBIDDEN). With a listener limit, ROOM_FULL when there is no seat; VIP members can also take the vipSeats kept for them (VIP priority access). USER_BLOCKED when the host and you blocked each other.
+Paid rooms charge entryFee on every join, after the seat is saved; if the charge fails you are not in the room. No refund when you leave or the room ends. Leave and join again = charged again. Joining again while inside charges nothing (coinsCharged 0). A listener is in one room at a time: joining leaves the other room. Your sockets join the room channel by themselves. Someone removed by the host cannot rejoin (FORBIDDEN), and the host cannot join their own room (FORBIDDEN). With a listener limit: ROOM_FULL when every seat is taken (VIP would not help); VIP_SEATS_ONLY when only the vipSeats kept for VIP members are free and you are not VIP (show a "Become VIP" button, GET /vip). VIP members can take those seats (VIP priority access). USER_BLOCKED when the host and you blocked each other.
 
 **Auth:** Bearer token, active account.
 
@@ -2206,7 +2306,7 @@ Paid rooms charge entryFee on every join, after the seat is saved; if the charge
 }
 ```
 
-**Errors:** `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `USER_BLOCKED` (403), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `ROOM_FULL` (409), `TOO_MANY_REQUESTS` (429)
+**Errors:** `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `USER_BLOCKED` (403), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `ROOM_FULL` (409), `VIP_SEATS_ONLY` (409), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/rooms/{id}/leave — Leave the room
 
@@ -2799,9 +2899,11 @@ For Razorpay only, not the apps. Add it in the Razorpay dashboard with the event
 
 ## Reports
 
-### POST /v1/reports — Report a user, call or room
+### POST /v1/reports — Report a user, call or room, or a problem with the app
 
 Admin reviews reports later. A report does not block anyone or end a call.
+
+**Report a problem (Settings):** `{ "targetType": "app", "targetId": "support", "contextType": "settings", "contextId": "support", "reason": "Other", "details": "..." }`. details is required there (at least 5 characters). `settings` goes only with `app`.
 
 **Auth:** Bearer token, active account.
 
@@ -2811,10 +2913,10 @@ Admin reviews reports later. A report does not block anyone or end a call.
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `targetType` | "user" \| "call" \| "room" | yes |  |
-| `targetId` | string | yes | Id of the reported user / call / room; e.g. `usr_5` |
-| `contextType` | "chat" \| "call" \| "room" | yes |  |
-| `contextId` | string | yes | Where it happened: conversation / call / room id; e.g. `cnv_3` |
+| `targetType` | "user" \| "call" \| "room" \| "app" | yes |  |
+| `targetId` | string | yes | Id of the reported user / call / room; "support" for app; e.g. `usr_5` |
+| `contextType` | "chat" \| "call" \| "room" \| "settings" | yes |  |
+| `contextId` | string | yes | Where it happened: conversation / call / room id; "support" for settings; e.g. `cnv_3` |
 | `reason` | "Harassment or bullying" \| "Spam or scam" \| "Inappropriate content" \| "Impersonation" \| "Underage user concern" \| "Other" | yes |  |
 | `details` | string | no | 0-1000 characters; e.g. `Kept asking for money` |
 
@@ -2839,6 +2941,97 @@ Admin reviews reports later. A report does not block anyone or end a call.
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+## Notifications
+
+### GET /v1/notifications — Notification list
+
+Newest first, kept 90 days. unreadCount is for the badge (`?limit=1` is enough to read it). Tap: route by type and data, as for a push. Chat messages and ringing calls are not in this list (the chat list and call history show them). While the app is open, `notification.new` brings new rows.
+
+**Auth:** Bearer token, active account.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 30 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "ntf_41",
+      "type": "call.missed",
+      "title": "Missed voice call",
+      "body": "Asha tried to call you",
+      "createdAt": "2026-12-18T10:05:00.000Z",
+      "readAt": null,
+      "data": {
+        "callId": "call_7",
+        "callType": "voice",
+        "userId": "usr_12"
+      }
+    },
+    {
+      "id": "ntf_40",
+      "type": "wallet.credit",
+      "title": "Coins added",
+      "body": "50 coins were added to your wallet.",
+      "createdAt": "2026-12-18T09:00:00.000Z",
+      "readAt": "2026-12-18T09:10:00.000Z",
+      "data": {
+        "coins": "50",
+        "orderId": "ord_15"
+      }
+    }
+  ],
+  "nextCursor": null,
+  "unreadCount": 1
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/notifications/{id}/read — Mark one read
+
+Already read: nothing changes. NOT_FOUND for an unknown id or someone else's.
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Notification id; e.g. `ntf_1` |
+
+**Response 200**
+
+```json
+{
+  "ok": true,
+  "unreadCount": 2
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### POST /v1/notifications/read-all — Mark all read
+
+**Auth:** Bearer token, active account.
+
+**Response 200**
+
+```json
+{
+  "ok": true,
+  "unreadCount": 0
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
 
 ## Media
 
@@ -4995,7 +5188,7 @@ Open reports come oldest first (a queue); the others newest first. `q` finds an 
 | --- | --- | --- | --- |
 | `status` | "open" \| "closed" \| "all" | no | default open |
 | `reason` | "Harassment or bullying" \| "Spam or scam" \| "Inappropriate content" \| "Impersonation" \| "Underage user concern" \| "Other" | no |  |
-| `targetType` | "user" \| "call" \| "room" | no |  |
+| `targetType` | "user" \| "call" \| "room" \| "app" | no | app = problem reports from the app Settings |
 | `outcome` | "dismissed" \| "warned" \| "suspended" \| "blocked" | no |  |
 | `subject` | string | no | Reports about this person; e.g. `usr_5` |
 | `reporter` | string | no | Reports sent by this person; e.g. `usr_9` |
@@ -5915,7 +6108,7 @@ Suspend or block also ends their calls, room and match search, and disconnects t
 
 ### POST /v1/dev/push/test — Send a test push
 
-Sends a test notification (data.type test) to every logged-in device of the user. firebase false means the server has no Firebase key; devices 0 means the app never called PUT /me/device for a live login. removed = dead tokens deleted.
+Sends a test notification (data.type test) to every logged-in device of the user, and adds it to their notification list. firebase false means the server has no Firebase key; pushEnabled false means the user turned push off (nothing sent); devices 0 means the app never called PUT /me/device for a live login. removed = dead tokens deleted.
 
 **Auth:** Development server only. Header `x-dev-key`.
 
@@ -5940,10 +6133,12 @@ Sends a test notification (data.type test) to every logged-in device of the user
 ```json
 {
   "firebase": true,
+  "pushEnabled": true,
   "devices": 1,
   "sent": 1,
   "failed": 0,
-  "removed": 0
+  "removed": 0,
+  "notificationId": "ntf_41"
 }
 ```
 
@@ -6000,6 +6195,34 @@ The job (every minute) that ends live rooms with no listener for 30 minutes. asO
 ```json
 {
   "closed": 1
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+### POST /v1/dev/jobs/cleanup-notifications — Run the notification clean-up
+
+The hourly job that deletes notifications older than 90 days. asOf runs it as if it were that time.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `asOf` | string | no | e.g. `2027-04-01T00:00:00Z` |
+
+```json
+{
+  "asOf": "2027-04-01T00:00:00Z"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "deleted": 12
 }
 ```
 
@@ -6132,7 +6355,7 @@ Send at least one field.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `error` | object | yes |  |
-| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "PAYMENT_PROVIDER_ERROR" \| "SMS_NOT_CONFIGURED" | yes |  |
+| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "VIP_SEATS_ONLY" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "PAYMENT_PROVIDER_ERROR" \| "SMS_NOT_CONFIGURED" | yes |  |
 | `error.message` | string | yes | e.g. `phone is required` |
 
 ### Ok
@@ -6176,6 +6399,41 @@ Another user as others see them (no phone, no balance).
 | `displayName` | string | yes | e.g. `Maya` |
 | `avatarUrl` | string | yes | e.g. `https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png` |
 | `isVip` | boolean | yes | e.g. `false` |
+
+### BlockedUser
+
+Someone you blocked (Peer fields plus when you blocked them). "Deleted user" when that account was deleted.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_702` |
+| `displayName` | string | yes | e.g. `Ria` |
+| `avatarUrl` | string | yes | Empty string when no photo |
+| `isVip` | boolean | yes | e.g. `false` |
+| `blockedAt` | string | yes | e.g. `2026-12-18T10:00:00.000Z` |
+
+### Notification
+
+One row of the in-app notification list.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `ntf_41` |
+| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
+| `title` | string | yes | e.g. `Missed voice call` |
+| `body` | string | yes | e.g. `Asha tried to call you` |
+| `createdAt` | string | yes | e.g. `2026-12-18T10:05:00.000Z` |
+| `readAt` | string \| null | yes | null = unread |
+| `data` | object | yes | The same ids as the push data, all strings (see the push table). {} when there are none |
+
+### UserSettings
+
+Account settings, the same on all devices of the account.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `pushEnabled` | boolean | yes | false: no push to any device of this account (the list still fills). Account suspended/blocked/reactivated and warnings are always pushed. A host with push off hears no incoming call while the app is closed; e.g. `true` |
+| `messagePreview` | boolean | yes | false: a chat message push says "New message" instead of the text (title is still the sender name); e.g. `true` |
 
 ### PeerWithAvailability
 
@@ -6738,12 +6996,12 @@ A user as the admin panel sees it: with phone number and balances.
 | `reporter` | object | yes |  |
 | `reporter.id` | string | yes | e.g. `usr_12` |
 | `reporter.displayName` | string | yes | e.g. `Asha` |
-| `targetType` | "user" \| "call" \| "room" | yes |  |
-| `targetId` | string | yes | e.g. `usr_5` |
+| `targetType` | "user" \| "call" \| "room" \| "app" | yes | app: "Report a problem" from the app Settings (no person to act on: only dismiss) |
+| `targetId` | string \| null | yes | null for app; e.g. `usr_5` |
 | `target` | object \| null | yes |  |
 | `subject` | object \| null | yes | Who the report is about: the user, the other side of the call, or the room host |
-| `contextType` | "chat" \| "call" \| "room" | yes |  |
-| `contextId` | string | yes | e.g. `cnv_3` |
+| `contextType` | "chat" \| "call" \| "room" \| "settings" | yes |  |
+| `contextId` | string \| null | yes | null for settings; e.g. `cnv_3` |
 | `reason` | string | yes | e.g. `Spam or scam` |
 | `details` | string | yes |  |
 | `status` | "open" \| "closed" | yes | closed after an admin review |
@@ -6761,12 +7019,12 @@ A user as the admin panel sees it: with phone number and balances.
 | `reporter` | object | yes |  |
 | `reporter.id` | string | yes | e.g. `usr_12` |
 | `reporter.displayName` | string | yes | e.g. `Asha` |
-| `targetType` | "user" \| "call" \| "room" | yes |  |
-| `targetId` | string | yes | e.g. `usr_5` |
+| `targetType` | "user" \| "call" \| "room" \| "app" | yes | app: "Report a problem" from the app Settings (no person to act on: only dismiss) |
+| `targetId` | string \| null | yes | null for app; e.g. `usr_5` |
 | `target` | object \| null | yes |  |
 | `subject` | object \| null | yes | Who the report is about: the user, the other side of the call, or the room host |
-| `contextType` | "chat" \| "call" \| "room" | yes |  |
-| `contextId` | string | yes | e.g. `cnv_3` |
+| `contextType` | "chat" \| "call" \| "room" \| "settings" | yes |  |
+| `contextId` | string \| null | yes | null for settings; e.g. `cnv_3` |
 | `reason` | string | yes | e.g. `Spam or scam` |
 | `details` | string | yes |  |
 | `status` | "open" \| "closed" | yes | closed after an admin review |
@@ -6840,8 +7098,8 @@ A user as the admin panel sees it: with phone number and balances.
 | `subjectStats` | object \| null | yes |  |
 | `lastStatusChange` | [StatusChange](#statuschange) \| null | yes |  |
 | `context` | object | yes | Where it happened |
-| `context.type` | "chat" \| "call" \| "room" | yes |  |
-| `context.id` | string | yes | e.g. `cnv_3` |
+| `context.type` | "chat" \| "call" \| "room" \| "settings" | yes |  |
+| `context.id` | string \| null | yes | null for settings; e.g. `cnv_3` |
 | `context.messages` | [ChatEvidenceMessage](#chatevidencemessage)[] \| null | yes | Chat only: the last 50 messages up to the report, oldest first. Null for roles that cannot read chats, or when the reporter is not in that chat. |
 | `context.hasOlder` | boolean | yes | e.g. `false` |
 | `context.call` | [AdminCallSummary](#admincallsummary) \| null | yes |  |

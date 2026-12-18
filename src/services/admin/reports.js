@@ -7,7 +7,7 @@ import { withTx } from '../../lib/tx.js';
 import { signedMediaUrl } from '../../lib/files.js';
 import { iso, loadUsers } from '../serializers.js';
 import { emitToUser } from '../realtime.js';
-import { pushToUser } from '../push.js';
+import { notifyUser } from '../notifications.js';
 import { REPORT_REASONS } from '../reports.js';
 import { adminCallSummary, adminReport, adminRoom, adminUser } from './serializers.js';
 import { can } from './permissions.js';
@@ -16,7 +16,8 @@ import { applyUserSearch, reportRows, reportUsers, setUserStatus, userIdParam } 
 import { offsetPage, pageResult } from './paging.js';
 
 export const REPORT_OUTCOMES = Object.freeze(['dismissed', 'warned', 'suspended', 'blocked']);
-const TARGET_TYPES = Object.freeze(['user', 'call', 'room']);
+// app: "Report a problem" from the app's Settings (no person, call or room; context settings).
+const TARGET_TYPES = Object.freeze(['user', 'call', 'room', 'app']);
 const CHAT_MESSAGES = 50;
 
 function reportIdParam(value) {
@@ -39,7 +40,7 @@ export async function listReports(query) {
     q.where('r.reason', query.reason);
   }
   if (query.targetType) {
-    if (!TARGET_TYPES.includes(query.targetType)) throw validation('targetType must be user, call or room');
+    if (!TARGET_TYPES.includes(query.targetType)) throw validation('targetType must be user, call, room or app');
     q.where('r.target_type', query.targetType);
   }
   if (query.outcome) {
@@ -108,6 +109,9 @@ async function loadContext(ctx, r) {
       details: { conversation: base.id, messages: Math.min(rows.length, CHAT_MESSAGES) },
     });
     return { ...base, messages: rows.slice(0, CHAT_MESSAGES).reverse().map(chatMessage), hasOlder: rows.length > CHAT_MESSAGES };
+  }
+  if (r.context_type === 'settings') {
+    return { ...base, note: 'Sent from Settings → Report a problem in the app. It is about the app, not a person: read what they wrote.' };
   }
   if (r.context_type === 'call') {
     base.id = toId(PREFIX.call, r.context_id);
@@ -234,12 +238,12 @@ export async function reviewReport(ctx, idParam, body) {
 
   if (outcome === 'warned') {
     emitToUser(subjectId, 'account.warning', { message });
-    pushToUser(subjectId, { title: 'Warning from SJoy', body: message, data: { type: 'account.warning' } });
+    await notifyUser(subjectId, { title: 'Warning from SJoy', body: message, data: { type: 'account.warning' } });
   }
   // Tell each reporter it was looked at (never what happened to the other person).
   const reporters = await db('reports').whereIn('id', closed).distinct().pluck('reporter_id');
   for (const reporterId of reporters) {
-    pushToUser(reporterId, {
+    await notifyUser(reporterId, {
       title: 'Report reviewed',
       body: 'Thanks for your report. Our team has reviewed it.',
       data: { type: 'report.reviewed' },

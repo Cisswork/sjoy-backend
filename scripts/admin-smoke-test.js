@@ -271,6 +271,8 @@ async function main() {
   const act = await SA.post(`/users/${U.id}/status`, { status: 'active' });
   check('reactivate without reason', act.status === 200 && act.body.user.status === 'active');
   check('app works again', (await api('GET', '/wallet', { token: U.token })).status === 200);
+  const uStatusN = (await api('GET', '/notifications?limit=50', { token: U.token })).body.items?.filter((n) => n.type === 'account.status') ?? [];
+  check('notification list: suspended, then active again', uStatusN[0]?.data.status === 'active' && uStatusN[1]?.data.status === 'suspended' && uStatusN[1].title === 'Account suspended', uStatusN);
 
   section('Dashboard');
   const d7 = await SA.get('/dashboard');
@@ -617,6 +619,21 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   const tab = await SA.get(`/users/${X.id}/reports?side=against`);
   check('user tab shows the review', tab.body.total === 4 && tab.body.items.every((r) => r.status === 'closed' && r.reviewedBy?.name), tab.body.items?.map((r) => [r.outcome, r.reviewedBy?.name]));
   check('host stats count call reports', (await SA.get(`/users/${H.id}`)).body.stats.reportsAgainst >= 2);
+  check('reporter told it was reviewed (notification list)', (await api('GET', '/notifications', { token: R1.token })).body.items?.some((n) => n.type === 'report.reviewed'));
+
+  // "Report a problem" from the app's Settings: about the app, no one to act on.
+  const appRep = await api('POST', '/reports', { token: R2.token, body: { targetType: 'app', targetId: 'support', contextType: 'settings', contextId: 'support', reason: 'Other', details: `Wallet screen is blank ${RUN}` } });
+  check('app problem report made', appRep.status === 200 && /^rpt_\d+$/.test(appRep.body.id), appRep.body);
+  const appQ = await SA.get('/reports?targetType=app');
+  const appItem = appQ.body.items?.find((r) => r.id === appRep.body.id);
+  check('queue: filter targetType=app', !!appItem && appQ.body.items.every((r) => r.targetType === 'app'), appQ.body);
+  check('app report: no target, context or subject', appItem?.targetId === null && appItem.contextType === 'settings' && appItem.contextId === null && appItem.subject === null && appItem.subjectOpenReports === 0, appItem);
+  const appD = await SA.get(`/reports/${appRep.body.id}`);
+  check('app report detail: note, no evidence', appD.status === 200 && appD.body.context.type === 'settings' && /Settings/.test(appD.body.context.note) && appD.body.subject === null && appD.body.report.details === `Wallet screen is blank ${RUN}`, appD.body);
+  check('app report: warn -> 409 (no person)', code(await MOD.post(`/reports/${appRep.body.id}/review`, { outcome: 'warned', message: 'x x x' })) === 'INVALID_STATE');
+  const appDone = await MOD.post(`/reports/${appRep.body.id}/review`, { outcome: 'dismissed', note: 'Fixed in the next build' });
+  check('app report closed', appDone.status === 200 && appDone.body.report.status === 'closed', appDone.body);
+  check('bad targetType filter -> 400', code(await SA.get('/reports?targetType=thing')) === 'VALIDATION');
 
   section('Live calls and rooms');
   await db('users').where({ id: numId(U.id) }).update({ coin_balance: 1000 });
@@ -701,6 +718,8 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   check('finance refunds 40 coins', add.status === 200 && add.body.user.coinBalance === b0 + 40 && add.body.adjustment.kind === 'refund' && add.body.adjustment.balanceAfter === b0 + 40, add.body);
   const w1 = await api('GET', '/wallet', { token: U.token });
   check('app wallet shows "Refund"', w1.body.coinBalance === b0 + 40 && w1.body.items[0].type === 'refund' && w1.body.items[0].title === 'Refund' && w1.body.items[0].coins === 40, w1.body.items?.[0]);
+  const refundN = (await api('GET', '/notifications', { token: U.token })).body.items?.[0];
+  check('notification list: "Refund received"', refundN?.type === 'wallet.credit' && refundN.title === 'Refund received' && refundN.data.coins === '40', refundN);
   const rm = await SA.post(`/users/${U.id}/coins`, { direction: 'debit', coins: 15, reason: 'Added twice by mistake' });
   check('super admin removes 15', rm.body.user?.coinBalance === b0 + 25 && rm.body.adjustment.kind === 'correction', rm.body);
   check('app wallet shows "Coins removed by support"', (await api('GET', '/wallet', { token: U.token })).body.items[0].title === 'Coins removed by support');
@@ -742,6 +761,8 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   const vd = await FIN.post(`/users/${U.id}/vip`, { action: 'deactivate', reason: 'Refund given instead' });
   check('deactivate ends it now (shows expired)', vd.body.user?.isVip === false && Date.parse(vd.body.user.vipExpiresAt) <= Date.now(), vd.body.user);
   check('app sees VIP ended', (await api('GET', '/vip', { token: U.token })).body.active === false);
+  const vipN = (await api('GET', '/notifications', { token: U.token })).body.items?.filter((n) => n.type === 'vip') ?? [];
+  check('notification list: VIP ended, activated twice', vipN.length >= 3 && /ended/.test(vipN[0].title) && /activated/.test(vipN[1].title) && !!vipN[1].data.vipExpiresAt, vipN.slice(0, 3));
   const vipAud = await SA.get(`/audit-logs?target=${U.id}&action=user.vip`);
   check(
     'VIP changes logged with reason and dates',

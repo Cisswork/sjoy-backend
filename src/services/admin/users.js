@@ -9,7 +9,7 @@ import { lockUser } from '../wallet.js';
 import { recomputeAvailability } from '../availability.js';
 import { endUserActivity } from '../presence.js';
 import { disconnectUser } from '../realtime.js';
-import { pushToUser } from '../push.js';
+import { notifyUser } from '../notifications.js';
 import { adminCall, adminLedger, adminOrder, adminReport, adminUser, adminUserDetail } from './serializers.js';
 import { audit, lastStatusChange } from './audit.js';
 import { likeEscape, offsetPage, pageResult } from './paging.js';
@@ -215,7 +215,7 @@ export async function setUserStatus(ctx, idParam, body) {
     disconnectUser(id);
     await withTx((trx) => recomputeAvailability(trx, id));
   }
-  pushToUser(id, { ...STATUS_PUSH[status], data: { type: 'account.status', status } });
+  await notifyUser(id, { ...STATUS_PUSH[status], data: { type: 'account.status', status } });
   return getUser(idParam);
 }
 
@@ -278,7 +278,7 @@ export async function setUserVip(ctx, idParam, body) {
     return next;
   });
 
-  pushToUser(
+  await notifyUser(
     id,
     action === 'activate'
       ? { title: `${settings.vipName} activated`, body: `Your ${settings.vipName} membership is active.`, data: { type: 'vip', vipExpiresAt: iso(expiresAt) } }

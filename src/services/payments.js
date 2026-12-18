@@ -11,7 +11,7 @@ import { pageParams, finishPage, cursorId } from '../lib/pagination.js';
 import { getSettings } from './settings.js';
 import { lockUser } from './wallet.js';
 import { iso, isVipActive } from './serializers.js';
-import { pushToUser } from './push.js';
+import { notifyUser } from './notifications.js';
 import { createRazorpayOrder, fetchOrderPayments, fetchPayment, capturePayment, checkoutSignatureOk } from './razorpay.js';
 
 // Shown at the top of Razorpay Checkout.
@@ -289,7 +289,7 @@ export async function markOrderPaid(orderId, { providerPaymentId = null } = {}) 
 async function pushPaid(o) {
   const orderId = toId('ord', o.id);
   if (o.purpose === 'coins') {
-    pushToUser(o.user_id, {
+    await notifyUser(o.user_id, {
       title: 'Coins added',
       body: `${o.coins} coins were added to your wallet.`,
       data: { type: 'wallet.credit', coins: String(o.coins), orderId },
@@ -297,7 +297,7 @@ async function pushPaid(o) {
     return;
   }
   const [s, u] = await Promise.all([getSettings(), db('users').where({ id: o.user_id }).first('vip_expires_at')]);
-  pushToUser(o.user_id, {
+  await notifyUser(o.user_id, {
     title: `${s.vipName} activated`,
     body: `Your ${s.vipName} membership is active.`,
     data: { type: 'vip', vipExpiresAt: iso(u?.vip_expires_at), orderId },

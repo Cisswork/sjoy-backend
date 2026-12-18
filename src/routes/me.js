@@ -2,8 +2,17 @@ import { Router } from 'express';
 import { requireAuth, requireActive } from '../middleware/auth.js';
 import { uploadSingle, MB } from '../middleware/upload.js';
 import { account } from '../services/serializers.js';
-import { updateProfile, setAvatar, confirmAge, setDevice, removeDevice, deleteAccount } from '../services/profile.js';
-import { perUser, HOUR } from '../middleware/rateLimit.js';
+import {
+  updateProfile,
+  setAvatar,
+  confirmAge,
+  setDevice,
+  removeDevice,
+  deleteAccount,
+  getUserSettings,
+  updateUserSettings,
+} from '../services/profile.js';
+import { perUser, MINUTE, HOUR } from '../middleware/rateLimit.js';
 import { currentCall } from '../services/calls.js';
 import { currentRoom } from '../services/rooms.js';
 
@@ -22,6 +31,9 @@ router.get('/activity', requireAuth, async (req, res) => {
   res.json({ call, room: seat?.room ?? null, roomRole: seat?.role ?? null });
 });
 router.post('/age-confirmation', requireActive, async (req, res) => res.json(await confirmAge(req.user, req.body)));
+// Push settings of the account (all its devices).
+router.get('/settings', requireAuth, async (req, res) => res.json(await getUserSettings(req.user)));
+router.patch('/settings', requireActive, perUser(30, MINUTE), async (req, res) => res.json(await updateUserSettings(req.user, req.body)));
 // Push token of this login. Any status, so a suspended account still hears when it is reinstated.
 router.put('/device', requireAuth, perUser(60, HOUR), async (req, res) => res.json(await setDevice(req.user, req.sessionId, req.body)));
 router.delete('/device', requireAuth, perUser(60, HOUR), async (req, res) => res.json(await removeDevice(req.user, req.sessionId)));

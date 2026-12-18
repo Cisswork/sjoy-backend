@@ -15,6 +15,7 @@ export const PREFIX = Object.freeze({
   verification: 'kyc',
   admin: 'adm',
   audit: 'aud',
+  notification: 'ntf',
 });
 
 export function toId(prefix, n) {

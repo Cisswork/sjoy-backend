@@ -9,6 +9,7 @@ import { adminCleanupTick } from '../services/admin/auth.js';
 import { purgeDeletedPhones } from '../services/profile.js';
 import { expirePendingOrders, syncRazorpayOrders } from '../services/payments.js';
 import { cleanupDevices } from '../services/push.js';
+import { cleanupNotifications } from '../services/notifications.js';
 
 const TICK_MS = 2000;
 const SWEEP_MS = 15_000;
@@ -47,6 +48,7 @@ export function startJobs() {
       await purgeDeletedPhones();
       await expirePendingOrders();
       await cleanupDevices();
+      await cleanupNotifications();
     }),
   ];
   return () => timers.forEach(clearInterval);

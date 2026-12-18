@@ -55,6 +55,8 @@ After the first login:
 **Other account APIs**
 - `GET /me`: account, coin balance, VIP status. It also works for suspended or blocked accounts, so the app can show that screen.
 - `GET /config`: call rates, VIP price, room fee, legal links (terms, privacy, guidelines, support email).
+- `GET /me/settings` / `PATCH /me/settings`: push switches for the account (`pushEnabled`, `messagePreview`). The same on every phone of the account.
+- `GET /notifications`: the in-app notification list with `unreadCount` (details in section 16).
 - `GET /me/activity`: the open call and live room, if any. Call it on app start, on resume and after the socket reconnects, so a call or room the app lost track of can be shown again or ended.
 - `DELETE /me`: account deletion (app-store rule). Personal data is removed at once. The phone number is kept for 180 days, then erased. A banned number stays banned through a keyed fingerprint, never the number itself.
 
@@ -137,6 +139,8 @@ POST /conversations/{id}/read                       → mark as read
 
 **History:** `GET /calls` shows type, duration, coins charged, and host earnings (host side).
 
+**Missed call:** when a call rings out, or the caller hangs up while it rings, the host gets a `call.missed` push and a row in the notification list ("Asha tried to call you"). A call the host rejected is not a missed call.
+
 **Call statuses:** `ringing`, `active`, `ended`, `rejected`, `cancelled`, `missed`.
 **End reasons:** `hangup`, `rejected`, `cancelled`, `missed`, `insufficient_coins`, `admin`.
 
@@ -176,7 +180,7 @@ Host:     POST /rooms/{id}/listeners/{userId}/remove → that user cannot rejoin
 - **Socket events:** `room.listener_joined`, `room.listener_left`, `room.gift`, `room.updated` (made free or paid, or the fee or seats changed in Settings), and `room.ended` (reason `host_ended`, `admin_closed`, `host_left` or `empty`).
 - **Gifts:** only listeners inside the room, to that room's host. The response says `hostEarningsCredited`.
 - **Paid entry:** the admin turns a live room paid or free, using one standard fee (Settings). The fee is charged only when the join succeeds, and the host earns their share.
-- **Seat limit and VIP seats:** the admin sets a listener limit. The last N seats are only for VIP members, and VIP listeners are shown first.
+- **Seat limit and VIP seats:** the admin sets a listener limit. The last N seats are only for VIP members, and VIP listeners are shown first. A join gets `ROOM_FULL` when every seat is taken, and `VIP_SEATS_ONLY` when only VIP seats are free and the user is not VIP (the app offers VIP).
 - **Empty room:** a room with no listener for 30 minutes ends by itself, so a host is not left busy.
 - **Gone host:** if the host's socket is gone for 60 s, the room ends.
 - A listener is in one room at a time. Blocked users cannot see or join each other's rooms.
@@ -247,7 +251,7 @@ Host: push payout.paid / payout.rejected
 
 ## 14. Safety: reports and blocks
 
-- **Block:** `POST /users/{id}/block`, undo with `DELETE`. Blocked either way means no new chat messages, calls or matches, and each other's profiles and rooms are hidden. A call already in progress is not cut by the block (either side can end it), and a listener already inside the room stays until they leave or the host removes them.
+- **Block:** `POST /users/{id}/block`, undo with `DELETE`. `GET /users/blocked` lists the people you blocked (Settings → Blocked users). Blocked either way means no new chat messages, calls or matches, and each other's profiles and rooms are hidden. A call already in progress is not cut by the block (either side can end it), and a listener already inside the room stays until they leave or the host removes them.
 - **Report:** `POST /reports` against a user, a call or a room, with one reason:
   - Harassment or bullying
   - Spam or scam
@@ -255,6 +259,7 @@ Host: push payout.paid / payout.rejected
   - Impersonation
   - Underage user concern
   - Other
+- **Report a problem (Settings):** `POST /reports` with `targetType: "app"`, `targetId: "support"`, `contextType: "settings"`, `contextId: "support"` and the text (required). It goes to the same Reports page, marked "App problem", with no person to act on: the admin only closes it.
 - **Admin review (Reports page):** the admin sees the evidence and closes the report with an outcome:
   - **dismissed**
   - **warned:** the user gets `account.warning` (socket + push)
@@ -277,7 +282,7 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 | Live | Calls and rooms happening now. End a call, end a room, make a room free/paid |
 | Payments | Coin and VIP orders, filter by status/type, search by order id, Razorpay order/payment id, or buyer. Paid total |
 | Payouts | Requests with UPI/bank details, mark paid or reject |
-| Reports | List with reason and status, detail with evidence, close with an outcome |
+| Reports | List with reason and status, detail with evidence, close with an outcome. "A problem with the app" filter shows reports sent from the app Settings |
 | Settings | Voice/video rates, host share %, VIP name/price/days/benefits, room entry fee, listener limit, VIP seats, legal links. Coin packages and gifts (add, edit, hide) |
 | Admins | Add admins, change role, disable, reset password (Super Admin only) |
 | Audit log | Every admin action, with before/after (Super Admin only) |
@@ -298,6 +303,7 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 | Type | Who gets it | When | Android channel |
 | --- | --- | --- | --- |
 | `call.incoming` | Host | Someone calls (dropped if it cannot arrive within the 30 s ring) | `calls` |
+| `call.missed` | Host | A call rang out, or the caller hung up while it rang | `general` |
 | `chat.message` | Other person | New message | `messages` |
 | `host.approved` / `host.rejected` | Applicant | Admin decided | `general` |
 | `wallet.credit` | User | Coins bought, refunded or added by admin | `general` |
@@ -309,6 +315,17 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 
 Push goes only to phones that are logged in and saved a token. Logout removes the token. iOS also needs an APNs key in Firebase.
 
+**Push settings** (`PATCH /me/settings`): with `pushEnabled` off nothing is pushed, except `account.status` and `account.warning`. With `messagePreview` off a chat push says "New message" instead of the text.
+
+### Notification list (in the app)
+
+Every push type above except `chat.message` and `call.incoming` is also saved in the user's list (`GET /notifications`), with the same type and data, even when push is off. Chats have their own unread counts, and a ringing call is over in 30 seconds, so those two are not saved.
+
+- `GET /notifications`: newest first, with `unreadCount` for the badge.
+- `POST /notifications/{id}/read` and `POST /notifications/read-all`.
+- Socket `notification.new` brings a new row while the app is open.
+- Rows are kept 90 days. Deleting the account deletes them.
+
 ### Background jobs (server)
 
 | Every | Job |
@@ -317,7 +334,7 @@ Push goes only to phones that are logged in and saved a token. Logout removes th
 | 15 seconds | Ends calls and rooms of apps whose socket has been gone for 60 s |
 | 1 minute | Ends voice rooms with no listener for 30 minutes |
 | 5 minutes | Asks Razorpay about unpaid orders from the last 30 minutes |
-| 1 hour | Removes old logins and push tokens; fails orders unpaid for 24 h; erases deleted accounts' phone numbers after 180 days |
+| 1 hour | Removes old logins and push tokens; fails orders unpaid for 24 h; erases deleted accounts' phone numbers after 180 days; deletes notifications older than 90 days |
 
 ---
 
@@ -377,4 +394,6 @@ Everything in the proposal's functional scope (sections 4–8) is built in the b
 | `CHANGES-batch4.md` | Razorpay setup and payment flow |
 | `CHANGES-push.md` | Firebase setup and push details |
 | `CHANGES-stuck-busy.md` | Cut button in every state, `GET /me/activity`, empty rooms |
+| `CHANGES-rooms.md` | Voice rooms, matched to the Flutter rooms spec |
+| `CHANGES-flutter-gaps.md` | Blocked list, notification list, push settings, Settings problem report, VIP seats error |
 | `/docs` on the server | Swagger UI (development server) |
