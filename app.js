@@ -30,6 +30,7 @@ server.listen(env.port, () => {
   console.log(`API ready on http://localhost:${env.port}/v1 (${env.nodeEnv})`);
   if (env.otpDevCode) console.log(`[dev] OTP code for every number: ${env.otpDevCode}`);
   if (env.devRoutesKey) console.log('[dev] /v1/dev routes enabled (header x-dev-key)');
+  if (env.signupBonusCoins) console.warn(`[dev] Every new account gets ${env.signupBonusCoins} free coins (SIGNUP_BONUS_COINS). Remove before launch.`);
   if (env.disconnectGraceSeconds <= 0) {
     console.warn('DISCONNECT_GRACE_SECONDS=0: calls and rooms are not ended when an app goes offline (hosts can stay busy)');
   }

@@ -6,11 +6,32 @@ import { env } from '../config/env.js';
 import { AppError, validation, unauthorized, tooManyRequests, accountDeleted } from '../lib/errors.js';
 import { z, parse, digitString } from '../lib/validate.js';
 import { addSeconds } from '../lib/time.js';
+import { withTx } from '../lib/tx.js';
 import { phoneFingerprint } from '../lib/secretBox.js';
 import { account } from './serializers.js';
 import { sendOtpSms } from './sms.js';
 
 const OTP_TTL_SECONDS = 300;
+
+// TESTING ONLY (SIGNUP_BONUS_COINS, development server): the new account starts with free coins,
+// with a wallet row so the balance adds up.
+async function giveSignupBonus(trx, userId, now) {
+  const coins = env.signupBonusCoins;
+  await trx('users').where({ id: userId }).update({ coin_balance: coins });
+  await trx('wallet_ledger').insert({
+    user_id: userId,
+    type: 'correction',
+    direction: 'credit',
+    coins,
+    title: 'Welcome bonus (test)',
+    status: 'success',
+    ref_type: 'signup_bonus',
+    ref_id: userId,
+    idempotency_key: `signup_bonus:${userId}`,
+    created_at: now,
+    updated_at: now,
+  });
+}
 const OTP_MAX_SENDS_PER_HOUR = 5;
 const OTP_MAX_ATTEMPTS = 5;
 
@@ -117,7 +138,10 @@ export async function verifyOtp(body) {
     // number itself was removed (purgeDeletedPhones keeps only this fingerprint).
     if (await db('users').where({ reserved_phone_hash: phoneFingerprint(dialCode, phone) }).first('id')) throw accountDeleted();
     try {
-      await db('users').insert({ country_iso: countryIso, dial_code: dialCode, phone, created_at: now, updated_at: now });
+      await withTx(async (trx) => {
+        const [id] = await trx('users').insert({ country_iso: countryIso, dial_code: dialCode, phone, created_at: now, updated_at: now });
+        if (env.signupBonusCoins > 0) await giveSignupBonus(trx, id, now);
+      });
       isNewUser = true;
     } catch (err) {
       if (err.code !== 'ER_DUP_ENTRY') throw err;

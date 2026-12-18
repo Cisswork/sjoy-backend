@@ -1340,6 +1340,7 @@ The access token lasts 1 hour; on a 401 call \`POST /auth/refresh\` once and ret
 
 **Development server:** every number logs in with OTP **123456**. \`/dev/*\` routes (header \`x-dev-key\`) let you test
 without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
+While testing, new accounts may start with free coins (a \"Welcome bonus (test)\" wallet row); this is off in production.
 
 **Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.

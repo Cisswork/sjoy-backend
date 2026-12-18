@@ -41,6 +41,11 @@ function secret(name) {
 const otpDevCode = isDev ? str('OTP_DEV_CODE') || null : null;
 if (otpDevCode && !/^\d{6}$/.test(otpDevCode)) throw new Error('OTP_DEV_CODE must be 6 digits');
 
+// TESTING ONLY: free coins for every new account. Development server only, so a production
+// server never gives them away even if the line is left in .env.
+const signupBonusCoins = isDev ? int('SIGNUP_BONUS_COINS', 0) : 0;
+if (signupBonusCoins < 0 || signupBonusCoins > 100000) throw new Error('SIGNUP_BONUS_COINS must be between 0 and 100000');
+
 const devRoutesEnabled = isDev && bool('ENABLE_DEV_ROUTES', false);
 const devRoutesKey = devRoutesEnabled ? str('DEV_ROUTES_KEY') : '';
 if (devRoutesEnabled && (!devRoutesKey || devRoutesKey.startsWith('change-me'))) {
@@ -104,6 +109,7 @@ export const env = Object.freeze({
   accessTokenTtlSeconds: int('ACCESS_TOKEN_TTL_SECONDS', 3600),
   refreshTokenTtlDays: int('REFRESH_TOKEN_TTL_DAYS', 30),
   otpDevCode,
+  signupBonusCoins,
   devRoutesKey: devRoutesEnabled ? devRoutesKey : null,
   // Swagger UI at /docs. On by default except in production.
   apiDocs: bool('API_DOCS', !isProd),
