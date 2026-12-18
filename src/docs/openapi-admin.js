@@ -4,6 +4,8 @@ import { ROLES, ROLE_LABELS, PERMISSION_NAMES, rolesFor } from '../services/admi
 import { AUDIT_ACTIONS } from '../services/admin/actions.js';
 import { REPORT_REASONS } from '../services/reportReasons.js';
 import { GENDERS } from '../services/genders.js';
+import { SUPPORT_CATEGORIES } from '../services/supportCategories.js';
+import { LEGAL_SLUGS } from '../db/legal-defaults.js';
 
 export function adminSpec(h) {
   const { S, obj, orNull, str, strOrNull, int, intOrNull, bool, oneOfStr, id, time, timeOrNull, arr, op, pathId, T } = h;
@@ -91,6 +93,10 @@ export function adminSpec(h) {
           gender: { type: ['string', 'null'], enum: [...GENDERS, null], example: 'female', description: 'null when not given' },
           ageConfirmed: bool(true),
           ageConfirmedAt: timeOrNull('2026-12-11T06:31:00.000Z'),
+          termsVersion: intOrNull(1, { description: 'Terms & Conditions version this account accepted; null = never (account from before the Terms)' }),
+          termsAcceptedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
+          hostAgreementVersion: intOrNull(null, { description: 'Host Agreement version accepted; null = never (not a host applicant)' }),
+          hostAgreementAcceptedAt: timeOrNull(null),
           hostOnlinePref: bool(false),
           updatedAt: time(),
         }),
@@ -283,6 +289,8 @@ export function adminSpec(h) {
         S('HostApplicationSummary'),
         obj({
           gender: { type: ['string', 'null'], enum: [...GENDERS, null], example: 'female', description: 'From the application; null when not given' },
+          agreementVersion: intOrNull(1, { description: 'Host Agreement version accepted with this application; null for applications from before the agreement' }),
+          agreementAcceptedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
           documents: {
             type: ['array', 'null'],
             description: 'null when your role may not see ID documents. Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document}',
@@ -340,8 +348,8 @@ export function adminSpec(h) {
       id: id('aud', 51),
       action: oneOfStr(AUDIT_ACTIONS, 'user.status'),
       admin: orNull(S('AdminRef')),
-      targetType: { type: ['string', 'null'], enum: ['user', 'admin', 'verification', 'payout', 'package', 'gift', 'report', 'call', 'room', null], example: 'user' },
-      targetId: strOrNull('usr_12'),
+      targetType: { type: ['string', 'null'], enum: ['user', 'admin', 'verification', 'payout', 'package', 'gift', 'report', 'call', 'room', 'ticket', 'page', null], example: 'user' },
+      targetId: strOrNull('usr_12', { description: 'null for page (the slug is in details.page)' }),
       details: {
         type: ['object', 'null'],
         description: 'Depends on the action, e.g. { before, after, reason }',
@@ -397,10 +405,7 @@ export function adminSpec(h) {
         roomEntryFeeCoins: intOrNull(20, { description: 'Fee to enter a paid room; null = paid rooms are free to enter' }),
         roomListenerLimit: intOrNull(50, { description: 'Most listeners one room can hold; null = no limit' }),
         roomVipSeats: int(5, { description: 'Of those, the last seats only VIP members can take (VIP priority access); used only with a limit' }),
-        termsUrl: strOrNull('https://example.com/terms'),
-        privacyUrl: strOrNull('https://example.com/privacy'),
-        guidelinesUrl: strOrNull('https://example.com/community-guidelines'),
-        supportEmail: strOrNull('support@example.com'),
+        supportEmail: strOrNull('support@example.com', { description: 'Shown on the legal pages (delete account, privacy) and in GET /config. Set it before launch' }),
       }),
       updatedAt: timeOrNull('2026-12-11T09:15:00.000Z', { description: 'Last change to any setting; null = all defaults' }),
     }),
@@ -430,6 +435,59 @@ export function adminSpec(h) {
         obj({ lockedUntil: timeOrNull(null, { description: 'Locked after 5 wrong passwords until then; a password reset unlocks' }) }),
       ],
     },
+    AdminLegalPage: obj({
+      slug: oneOfStr(LEGAL_SLUGS, 'terms'),
+      title: str('Terms & Conditions'),
+      url: str('https://sjoybackend.cyberimpulses.com/pages/terms', { description: 'The public web page the app opens' }),
+      version: int(1),
+      updatedAt: time(),
+      acceptance: bool(true, { description: 'true for terms and host-agreement: users accept them, and a new version asks them again' }),
+    }),
+    AdminLegalPageDetail: {
+      allOf: [
+        S('AdminLegalPage'),
+        obj({
+          content: str('## 1. Who can use SJoy\nYou must be **18 or older**.', { description: 'The text in Markdown (the editor shows this)' }),
+          html: str('<h2>1. Who can use SJoy</h2><p>You must be <strong>18 or older</strong>.</p>', { description: 'The page body as the app shows it' }),
+          document: str('<!DOCTYPE html><html lang="en">...', { description: 'The whole web page, for a preview (iframe srcdoc)' }),
+          updatedBy: { ...orNull(S('AdminRef')), description: 'Who saved it last; null = the starting text' },
+        }),
+      ],
+    },
+    AdminTicket: obj({
+      id: id('tkt', 8),
+      subject: str('Coins not added'),
+      category: oneOfStr(SUPPORT_CATEGORIES, 'payment'),
+      status: oneOfStr(['open', 'closed']),
+      lastMessage: orNull(obj({ sender: oneOfStr(['user', 'admin'], 'user'), text: str('My coins did not arrive'), createdAt: time() })),
+      unreadCount: int(1, { description: 'Messages from the user the team has not opened yet' }),
+      createdAt: time(),
+      lastMessageAt: time(),
+      closedAt: timeOrNull(),
+      closedBy: { type: ['string', 'null'], enum: ['user', 'admin', null], example: null },
+      user: obj({
+        id: id('usr', 12),
+        displayName: str('Asha'),
+        status: { type: ['string', 'null'], enum: ['active', 'suspended', 'blocked', 'deleted', null], example: 'active' },
+        isHost: bool(false),
+      }),
+      waitingForReply: bool(true, { description: 'Open, and the user wrote last: the team owes a reply' }),
+      closedByAdmin: { ...orNull(S('AdminRef')), description: 'When an admin closed it' },
+    }),
+    AdminTicketMessage: obj({
+      id: id('tmsg', 31),
+      sender: oneOfStr(['user', 'admin']),
+      senderName: strOrNull(null, { description: '"SJoy Support" for team replies (what the user sees)' }),
+      text: str('My coins did not arrive'),
+      createdAt: time(),
+      admin: { ...orNull(S('AdminRef')), description: 'Which admin wrote a team reply; null for the user' },
+    }),
+    AdminTicketView: obj({
+      ticket: S('AdminTicket'),
+      user: { ...orNull(S('AdminUser')), description: 'The user, with phone and balances' },
+      messages: arr(S('AdminTicketMessage'), { description: 'The last 200 messages, oldest first' }),
+      hasOlder: bool(false, { description: 'true when the ticket has more than 200 messages' }),
+    }),
     AdminAccountWithPassword: obj({
       admin: S('AdminAccount'),
       password: str('xY3kP9qLm2Rt8vWz', { description: 'Shown only in this response. Give it to the admin privately' }),
@@ -448,9 +506,6 @@ export function adminSpec(h) {
       roomEntryFeeCoins: intOrNull(20, { minimum: 1, maximum: 100000 }),
       roomListenerLimit: intOrNull(50, { minimum: 2, maximum: 10000, description: 'null = no limit' }),
       roomVipSeats: int(5, { minimum: 0, maximum: 10000, description: 'Must be less than roomListenerLimit' }),
-      termsUrl: strOrNull('https://example.com/terms', { maxLength: 500, description: 'Full https:// link; null removes it' }),
-      privacyUrl: strOrNull('https://example.com/privacy', { maxLength: 500, description: 'Full https:// link; null removes it' }),
-      guidelinesUrl: strOrNull('https://example.com/community-guidelines', { maxLength: 500, description: 'Full https:// link; null removes it' }),
       supportEmail: strOrNull('support@example.com', { maxLength: 120, description: 'An email address; null removes it' }),
     },
     {
@@ -465,9 +520,6 @@ export function adminSpec(h) {
         'roomEntryFeeCoins',
         'roomListenerLimit',
         'roomVipSeats',
-        'termsUrl',
-        'privacyUrl',
-        'guidelinesUrl',
         'supportEmail',
       ],
     },
@@ -1014,6 +1066,113 @@ export function adminSpec(h) {
       }),
     },
 
+    '/admin/pages': {
+      get: A({
+        tag: T.adminLegal,
+        summary: 'Legal pages',
+        description: 'Terms & Conditions, Privacy Policy, Community Guidelines, Host Agreement and Delete account: the pages the app opens in a WebView.',
+        roles: roles('legal.view'),
+        response: obj({ items: arr(S('AdminLegalPage')) }),
+      }),
+    },
+    '/admin/pages/{slug}': {
+      get: A({
+        tag: T.adminLegal,
+        summary: 'One legal page (for the editor)',
+        roles: roles('legal.view'),
+        path: [{ name: 'slug', schema: { type: 'string', enum: LEGAL_SLUGS } }],
+        response: S('AdminLegalPageDetail'),
+        errors: ['NOT_FOUND'],
+      }),
+      put: A({
+        tag: T.adminLegal,
+        summary: 'Save a legal page',
+        description:
+          'The text is Markdown: `## Heading`, `### Small heading`, `**bold**`, `*italic*`, `- list`, `1. list`, `[text](https://...)`, `---`. ' +
+          'HTML is shown as text, never run. `{{supportEmail}}` becomes the support email from settings. The app sees the change at once. ' +
+          'newVersion (terms and host-agreement only) raises the version: every user (or host) must accept the page again (mustAcceptTerms / mustAcceptAgreement). ' +
+          'Leave it off for small fixes. Written to the audit log (page.update: title, version and text length before and after).',
+        roles: roles('legal.edit'),
+        path: [{ name: 'slug', schema: { type: 'string', enum: LEGAL_SLUGS } }],
+        body: obj(
+          {
+            title: str('Terms & Conditions', { minLength: 2, maxLength: 120 }),
+            content: str('## 1. Who can use SJoy\nYou must be **18 or older**.', { minLength: 20, maxLength: 100000 }),
+            newVersion: bool(false, { description: 'Only for terms and host-agreement (VALIDATION on the others)' }),
+          },
+          { optional: ['newVersion'] },
+        ),
+        response: S('AdminLegalPageDetail'),
+        errors: ['VALIDATION', 'NOT_FOUND'],
+        limit: '30 per minute per admin',
+      }),
+    },
+    '/admin/support/tickets': {
+      get: A({
+        tag: T.adminSupport,
+        summary: 'Support tickets',
+        description: 'Open (default): tickets waiting for a reply first, the longest wait first. Closed and all: latest message first.',
+        roles: roles('support.view'),
+        query: [
+          { name: 'status', schema: { type: 'string', enum: ['open', 'closed', 'all'], default: 'open' } },
+          { name: 'waiting', description: 'true = only open tickets the team owes a reply (the sidebar badge)', schema: { type: 'string', enum: ['true', 'false'] } },
+          { name: 'category', schema: { type: 'string', enum: SUPPORT_CATEGORIES } },
+          { name: 'user', description: 'One user\'s tickets', schema: { type: 'string', example: 'usr_12' } },
+          { name: 'q', description: 'Ticket id (tkt_8), user id (usr_12), or part of the subject, name or phone', schema: { type: 'string' } },
+          ...pageQ(25),
+        ],
+        response: offsetPageOf(S('AdminTicket')),
+        errors: ['VALIDATION'],
+      }),
+    },
+    '/admin/support/tickets/{id}': {
+      get: A({
+        tag: T.adminSupport,
+        summary: 'Ticket with its messages',
+        description: 'Opening it marks the user\'s messages read for the team.',
+        roles: roles('support.view'),
+        path: [pathId('tkt', 'Ticket')],
+        response: S('AdminTicketView'),
+        errors: ['NOT_FOUND'],
+      }),
+    },
+    '/admin/support/tickets/{id}/messages': {
+      post: A({
+        tag: T.adminSupport,
+        summary: 'Reply',
+        description:
+          'The user sees it from "SJoy Support" (never the admin name): socket support.message, a push and a row in the notification list (support.reply). ' +
+          'Replying to a closed ticket opens it again.',
+        roles: roles('support.reply'),
+        path: [pathId('tkt', 'Ticket')],
+        body: obj({ text: str('Sorry! We are checking your payment.', { maxLength: 2000 }) }),
+        response: S('AdminTicketView'),
+        errors: ['VALIDATION', 'NOT_FOUND'],
+        limit: '60 per minute per admin',
+      }),
+    },
+    '/admin/support/tickets/{id}/close': {
+      post: A({
+        tag: T.adminSupport,
+        summary: 'Close a ticket',
+        description: 'The user gets support.ticket, a push and a list row (support.closed). They can still write in it, which opens it again. Audit: support.close.',
+        roles: roles('support.reply'),
+        path: [pathId('tkt', 'Ticket')],
+        response: S('AdminTicketView'),
+        errors: ['NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/support/tickets/{id}/reopen': {
+      post: A({
+        tag: T.adminSupport,
+        summary: 'Reopen a ticket',
+        description: 'The user gets support.ticket. Audit: support.reopen.',
+        roles: roles('support.reply'),
+        path: [pathId('tkt', 'Ticket')],
+        response: S('AdminTicketView'),
+        errors: ['NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
     '/admin/audit-logs': {
       get: A({
         tag: T.adminAudit,
@@ -1022,7 +1181,7 @@ export function adminSpec(h) {
         roles: roles('audit.view'),
         query: [
           { name: 'action', schema: { type: 'string', enum: AUDIT_ACTIONS } },
-          { name: 'target', description: 'Id of what was changed: usr_, kyc_, adm_, pay_, pkg_, gft_, rpt_, call_ or room_', schema: { type: 'string', example: 'usr_12' } },
+          { name: 'target', description: 'Id of what was changed: usr_, kyc_, adm_, pay_, pkg_, gft_, rpt_, call_, room_ or tkt_', schema: { type: 'string', example: 'usr_12' } },
           { name: 'admin', description: 'Who did it', schema: { type: 'string', example: 'adm_1' } },
           ...pageQ(50),
         ],

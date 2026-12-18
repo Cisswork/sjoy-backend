@@ -5,6 +5,8 @@
 import { ROLES, ROLE_LABELS } from '../services/admin/permissions.js';
 import { REPORT_REASONS } from '../services/reportReasons.js';
 import { GENDERS } from '../services/genders.js';
+import { SUPPORT_CATEGORIES } from '../services/supportCategories.js';
+import { LEGAL_SLUGS } from '../db/legal-defaults.js';
 import { adminSpec } from './openapi-admin.js';
 
 // ---------- Error codes ----------
@@ -19,6 +21,7 @@ export const ERRORS = {
   FORBIDDEN: [403, 'Not allowed for this account (message says why)'],
   USER_BLOCKED: [403, 'One of the two users has blocked the other'],
   HOST_NOT_APPROVED: [403, 'Needs an approved host account'],
+  TERMS_NOT_ACCEPTED: [400, 'Sign-up: a new account must accept the Terms & Conditions and Privacy Policy (send acceptTerms: true). The code is not used up: send it again with the box ticked'],
   AGE_NOT_CONFIRMED: [403, 'Call POST /me/age-confirmation first'],
   PROFILE_INCOMPLETE: [403, 'Set a display name first (PATCH /me)'],
   ACCOUNT_SUSPENDED: [403, 'Account suspended by admin; only GET /me and logout work'],
@@ -108,6 +111,11 @@ const schemas = {
         description: 'Hosts only. "busy" is set by the server during a call or a live room',
       }),
       coinBalance: int(250),
+      termsAcceptedVersion: intOrNull(1, { description: 'Version of the Terms & Conditions this account accepted; null for accounts from before the Terms existed' }),
+      termsAcceptedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
+      mustAcceptTerms: bool(false, {
+        description: 'true when SJoy published new Terms (or the account never accepted them): show the Terms (termsUrl in GET /config) with an "I agree" button that calls POST /me/terms-acceptance',
+      }),
       createdAt: time('2026-12-11T06:30:00.000Z'),
       updatedAt: time('2026-12-11T06:35:00.000Z'),
     },
@@ -136,7 +144,7 @@ const schemas = {
     {
       id: id('ntf', 41),
       type: oneOfStr(
-        ['call.missed', 'host.approved', 'host.rejected', 'payout.paid', 'payout.rejected', 'wallet.credit', 'vip', 'account.status', 'account.warning', 'report.reviewed', 'test'],
+        ['call.missed', 'host.approved', 'host.rejected', 'payout.paid', 'payout.rejected', 'wallet.credit', 'vip', 'account.status', 'account.warning', 'report.reviewed', 'support.reply', 'support.closed', 'test'],
         'call.missed',
         { description: 'Same as the push data.type. Treat an unknown type as "open nothing"' },
       ),
@@ -203,6 +211,12 @@ const schemas = {
       rejectReason: strOrNull(null, { description: 'Only when status is rejected' }),
       submittedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
       reviewedAt: timeOrNull(null, { description: 'When an admin approved or rejected it' }),
+      agreementVersion: intOrNull(1, { description: 'Version of the Host Agreement accepted (with the application, or later with POST /host/agreement-acceptance)' }),
+      agreementAcceptedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
+      currentAgreementVersion: int(1, { description: 'The Host Agreement version in force now' }),
+      mustAcceptAgreement: bool(false, {
+        description: 'true when the application is pending or approved but the current Host Agreement is not accepted: show it (hostAgreementUrl in GET /config) and call POST /host/agreement-acceptance. Always false with status none or rejected (the next application form accepts it)',
+      }),
     },
     { description: 'Your latest host application. The ID documents are never sent back (they stay private).' },
   ),
@@ -420,11 +434,55 @@ const schemas = {
     roomEntryFeeCoins: intOrNull(null, { description: 'Fee for rooms marked paid; null = no paid rooms' }),
     roomListenerLimit: intOrNull(null, { description: 'Most listeners one room can hold; null = no limit' }),
     roomVipSeats: int(0, { description: 'Of those, the last seats only VIP members can take (VIP priority access); 0 without a limit' }),
-    termsUrl: strOrNull('https://example.com/terms', { description: 'Terms & Conditions page; null until set' }),
-    privacyUrl: strOrNull('https://example.com/privacy', { description: 'Privacy Policy page; null until set' }),
-    guidelinesUrl: strOrNull('https://example.com/community-guidelines', { description: 'Community guidelines page; null until set' }),
-    supportEmail: strOrNull('support@example.com', { description: 'Where users write for help (suspended accounts, payouts); null until set' }),
+    termsUrl: str('https://sjoybackend.cyberimpulses.com/pages/terms', { description: 'Terms & Conditions web page (open in a WebView). Pages are written by SJoy in the admin panel' }),
+    privacyUrl: str('https://sjoybackend.cyberimpulses.com/pages/privacy', { description: 'Privacy Policy web page' }),
+    guidelinesUrl: str('https://sjoybackend.cyberimpulses.com/pages/guidelines', { description: 'Community Guidelines web page' }),
+    hostAgreementUrl: str('https://sjoybackend.cyberimpulses.com/pages/host-agreement', { description: 'Host Agreement web page (show it on the host application form)' }),
+    deleteAccountUrl: str('https://sjoybackend.cyberimpulses.com/pages/delete-account', {
+      description: 'How to delete an account and what happens to the data. Also the public link for the Play Store "account deletion" form',
+    }),
+    termsVersion: int(1, { description: 'Current Terms version. Account.mustAcceptTerms already compares it for you' }),
+    hostAgreementVersion: int(1, { description: 'Current Host Agreement version' }),
+    supportEmail: strOrNull('support@example.com', { description: 'Where users write for help by email; null until set. In the app, Help & Support (/support/tickets) is the main way' }),
   }),
+  LegalPage: obj(
+    {
+      slug: oneOfStr(LEGAL_SLUGS, 'terms'),
+      title: str('Terms & Conditions'),
+      url: str('https://sjoybackend.cyberimpulses.com/pages/terms', { description: 'The web page to open in a WebView (same as the *Url keys of GET /config)' }),
+      version: int(1, { description: 'Goes up only when SJoy asks everyone to accept the Terms / Host Agreement again' }),
+      updatedAt: time('2026-12-18T10:00:00.000Z', { description: 'Last change, also small fixes that keep the version' }),
+    },
+    { description: 'A page SJoy writes in the admin panel: terms, privacy, guidelines, host-agreement, delete-account.' },
+  ),
+  SupportTicket: obj(
+    {
+      id: id('tkt', 8),
+      subject: str('Coins not added'),
+      category: oneOfStr(SUPPORT_CATEGORIES, 'payment'),
+      status: oneOfStr(['open', 'closed']),
+      lastMessage: {
+        ...orNull(obj({ sender: oneOfStr(['user', 'admin']), text: str('Sorry! We are checking your payment.', { description: 'First 120 characters' }), createdAt: time('2026-12-18T10:20:00.000Z') })),
+        description: 'For the ticket list',
+      },
+      unreadCount: int(1, { description: 'Replies from SJoy Support you have not read (POST /support/tickets/{id}/read clears it)' }),
+      createdAt: time('2026-12-18T10:00:00.000Z'),
+      lastMessageAt: time('2026-12-18T10:20:00.000Z'),
+      closedAt: timeOrNull(null, { description: 'null while open' }),
+      closedBy: { type: ['string', 'null'], enum: ['user', 'admin', null], example: null, description: 'Who closed it; null while open' },
+    },
+    { description: 'A Help & Support conversation with the SJoy team.' },
+  ),
+  SupportMessage: obj(
+    {
+      id: id('tmsg', 31),
+      sender: oneOfStr(['user', 'admin'], 'admin', { description: 'user = you, admin = the SJoy team' }),
+      senderName: strOrNull('SJoy Support', { description: '"SJoy Support" for the team; null for your own messages' }),
+      text: str('Sorry! We are checking your payment.'),
+      createdAt: time('2026-12-18T10:20:00.000Z'),
+    },
+    { description: 'One message in a ticket. The team never shows a personal name.' },
+  ),
 };
 
 // ---------- Operation builder ----------
@@ -548,6 +606,8 @@ const T = {
   webhooks: 'Webhooks (server to server)',
   reports: 'Reports',
   notifications: 'Notifications',
+  legal: 'Legal pages (Terms, Privacy, Guidelines, Host Agreement, Delete account)',
+  support: 'Help & Support',
   media: 'Media',
   adminAuth: 'Admin: login',
   adminDashboard: 'Admin: dashboard',
@@ -558,6 +618,8 @@ const T = {
   adminSettings: 'Admin: settings, coin packages and gifts',
   adminAdmins: 'Admin: admin accounts',
   adminReports: 'Admin: reports',
+  adminSupport: 'Admin: help & support',
+  adminLegal: 'Admin: legal pages',
   adminLive: 'Admin: live calls and rooms',
   adminAudit: 'Admin: audit log',
   dev: 'Dev only (testing stand-ins)',
@@ -567,7 +629,13 @@ const paths = {
   '/': { get: op({ tag: T.public, summary: 'API info', auth: 'none', response: obj({ name: str('SJoy API'), version: str('v1'), docs: strOrNull('https://sjoybackend.cyberimpulses.com/docs') }) }) },
   '/health': { get: op({ tag: T.public, summary: 'Health check', auth: 'none', response: obj({ ok: bool(true) }) }) },
   '/config': {
-    get: op({ tag: T.public, summary: 'Prices and app settings', description: 'Call rates, host share, VIP price and benefits, room fee. Changed by admin.', auth: 'none', response: S('Config') }),
+    get: op({
+      tag: T.public,
+      summary: 'Prices and app settings',
+      description: 'Call rates, host share, VIP price and benefits, room fee, and the links to the legal web pages with their versions. Changed by admin.',
+      auth: 'none',
+      response: S('Config'),
+    }),
   },
 
   // Auth
@@ -589,11 +657,22 @@ const paths = {
     post: op({
       tag: T.auth,
       summary: 'Verify code and log in',
-      description: 'Creates the account on first login. After 5 wrong codes, request a new code.',
+      description:
+        'Creates the account on first login. After 5 wrong codes, request a new code.\n\n' +
+        '**Terms:** show an "I agree to the Terms & Conditions and Privacy Policy" checkbox (links: termsUrl and privacyUrl from GET /config) on the login screen and send `acceptTerms: true`. ' +
+        'A **new** number without it gets TERMS_NOT_ACCEPTED (the code stays valid: send it again with the box ticked). ' +
+        'An existing account logs in without it; when it is sent, the account accepts the current version (mustAcceptTerms turns false).',
       auth: 'none',
-      body: obj({ ...phoneFields, code: str('123456', { description: '6 digits' }) }),
+      body: obj(
+        {
+          ...phoneFields,
+          code: str('123456', { description: '6 digits' }),
+          acceptTerms: bool(true, { description: 'The Terms checkbox. Needed to create an account' }),
+        },
+        { optional: ['acceptTerms'] },
+      ),
       response: S('Session'),
-      errors: ['VALIDATION', 'OTP_INVALID', 'OTP_EXPIRED', 'ACCOUNT_DELETED'],
+      errors: ['VALIDATION', 'TERMS_NOT_ACCEPTED', 'OTP_INVALID', 'OTP_EXPIRED', 'ACCOUNT_DELETED'],
       limit: '60 per 15 minutes per IP',
     }),
   },
@@ -662,6 +741,19 @@ const paths = {
       summary: 'Confirm 18+',
       description: 'Needed once before calls, random match, joining rooms, sending gifts and the host application. Sets ageConfirmedAt (asking again keeps the first time).',
       body: obj({ confirmed: { type: 'boolean', const: true, example: true } }),
+      response: S('Account'),
+      errors: ['VALIDATION'],
+    }),
+  },
+  '/me/terms-acceptance': {
+    post: op({
+      tag: T.me,
+      summary: 'Accept the current Terms',
+      description:
+        'For an account with mustAcceptTerms true (new Terms were published): show the Terms page with an "I agree" button and call this. ' +
+        'Accepting a version the account already accepted keeps the first time. Works for suspended accounts too.',
+      auth: 'any',
+      body: obj({ accepted: { type: 'boolean', const: true, example: true } }),
       response: S('Account'),
       errors: ['VALIDATION'],
     }),
@@ -739,12 +831,14 @@ const paths = {
       summary: 'Apply to become a host',
       description:
         'Allowed when your host status is none or rejected, you have a display name and you confirmed 18+. ' +
+        'Show the Host Agreement (hostAgreementUrl in GET /config) with an "I agree" checkbox; without it the answer is VALIDATION ("Please accept the Host Agreement to apply"). ' +
         'Documents are stored privately (never public). An admin approves or rejects; the app then gets the socket event host.verification.',
       multipart: obj(
         {
           fullName: str('Maya Rao', { minLength: 2, maxLength: 64, description: 'Name as on the ID' }),
           age: int(24, { minimum: 18, maximum: 80 }),
           gender: oneOfStr(GENDERS, 'female', { description: 'Optional' }),
+          agreementAccepted: str('true', { description: 'The Host Agreement checkbox: "true" (also accepted: "1", "on")' }),
           identity: fileField('ID document: JPEG, PNG or PDF, max 8 MB'),
           ageProof: fileField('Age proof: JPEG, PNG or PDF, max 8 MB'),
         },
@@ -754,6 +848,18 @@ const paths = {
       errors: ['VALIDATION', 'ALREADY_PENDING', 'ALREADY_APPROVED', 'PROFILE_INCOMPLETE', 'AGE_NOT_CONFIRMED'],
     }),
     get: op({ tag: T.hostSide, summary: 'My host application status', response: S('Verification') }),
+  },
+  '/host/agreement-acceptance': {
+    post: op({
+      tag: T.hostSide,
+      summary: 'Accept the current Host Agreement',
+      description:
+        'When GET /host/verification has mustAcceptAgreement true (SJoy published a new Host Agreement): show it with an "I agree" button and call this. ' +
+        'INVALID_STATE without a pending or approved application (the agreement is accepted with the form).',
+      body: obj({ accepted: { type: 'boolean', const: true, example: true } }),
+      response: S('Verification'),
+      errors: ['VALIDATION', 'INVALID_STATE'],
+    }),
   },
   '/host/availability': {
     patch: op({
@@ -1267,6 +1373,112 @@ const paths = {
     }),
   },
 
+  // Legal pages
+  '/pages': {
+    get: op({
+      tag: T.legal,
+      summary: 'Legal pages',
+      description: 'The pages SJoy writes in the admin panel. Open `url` in a WebView (no login needed); the same links are in GET /config.',
+      auth: 'none',
+      response: obj({ items: arr(S('LegalPage')) }),
+    }),
+  },
+  '/pages/{slug}': {
+    get: op({
+      tag: T.legal,
+      summary: 'One legal page as HTML',
+      description:
+        'For an app that shows the page natively instead of in a WebView: `html` is the page body (headings, paragraphs, lists, links), no <html> wrapper and no scripts. ' +
+        'The whole styled page (light and dark mode) is at `url` (`/pages/{slug}` on the same host, outside /v1).',
+      auth: 'none',
+      path: [{ name: 'slug', description: 'terms, privacy, guidelines, host-agreement or delete-account', schema: { type: 'string', enum: LEGAL_SLUGS } }],
+      response: { allOf: [S('LegalPage'), obj({ html: str('<h2>1. Who can use SJoy</h2><p>You must be 18 or older.</p>') })] },
+      errors: ['NOT_FOUND'],
+    }),
+  },
+
+  // Help & Support
+  '/support/tickets': {
+    get: op({
+      tag: T.support,
+      summary: 'My support tickets',
+      description: 'Newest first. Badge: add up unreadCount. Works for suspended and blocked accounts (so they can ask why).',
+      auth: 'any',
+      query: [{ name: 'status', description: 'Only open or only closed tickets', schema: { type: 'string', enum: ['open', 'closed'] } }, ...paging(50, 20)],
+      response: page(S('SupportTicket')),
+      errors: ['VALIDATION'],
+    }),
+    post: op({
+      tag: T.support,
+      summary: 'Open a ticket',
+      description: `Starts a conversation with the SJoy team, with the first message. At most 3 open tickets per account (INVALID_STATE): write in one of them or close one.`,
+      auth: 'any',
+      body: obj({
+        subject: str('Coins not added', { minLength: 3, maxLength: 120 }),
+        category: oneOfStr(SUPPORT_CATEGORIES, 'payment', { description: 'account, payment, calls, host (host program and payouts), safety, other' }),
+        message: str('I paid 99 but got no coins. Order ord_15', { minLength: 5, maxLength: 2000 }),
+      }),
+      response: S('SupportTicket'),
+      errors: ['VALIDATION', 'INVALID_STATE'],
+      limit: '10 per hour',
+    }),
+  },
+  '/support/tickets/{id}': {
+    get: op({
+      tag: T.support,
+      summary: 'One ticket',
+      auth: 'any',
+      path: [pathId('tkt', 'Ticket')],
+      response: S('SupportTicket'),
+      errors: ['NOT_FOUND'],
+    }),
+  },
+  '/support/tickets/{id}/messages': {
+    get: op({
+      tag: T.support,
+      summary: 'Ticket messages',
+      description: 'Newest first, like chat. While the screen is open, `support.message` brings new ones.',
+      auth: 'any',
+      path: [pathId('tkt', 'Ticket')],
+      query: paging(100, 30),
+      response: page(S('SupportMessage')),
+      errors: ['NOT_FOUND', 'VALIDATION'],
+    }),
+    post: op({
+      tag: T.support,
+      summary: 'Write in a ticket',
+      description: 'Writing in a closed ticket opens it again. Your other devices get it as `support.message`.',
+      auth: 'any',
+      path: [pathId('tkt', 'Ticket')],
+      body: obj({ text: str('Order ord_15', { maxLength: 2000 }) }),
+      response: S('SupportMessage'),
+      errors: ['VALIDATION', 'NOT_FOUND'],
+      limit: '30 per minute',
+    }),
+  },
+  '/support/tickets/{id}/read': {
+    post: op({
+      tag: T.support,
+      summary: 'Mark replies read',
+      description: 'Call when the ticket screen shows the newest message. unreadCount turns 0.',
+      auth: 'any',
+      path: [pathId('tkt', 'Ticket')],
+      response: S('Ok'),
+      errors: ['NOT_FOUND'],
+    }),
+  },
+  '/support/tickets/{id}/close': {
+    post: op({
+      tag: T.support,
+      summary: 'Close my ticket',
+      description: 'When the problem is solved. Writing in it later opens it again.',
+      auth: 'any',
+      path: [pathId('tkt', 'Ticket')],
+      response: S('SupportTicket'),
+      errors: ['NOT_FOUND', 'INVALID_STATE'],
+    }),
+  },
+
   // Media
   '/media/voice/{name}': {
     get: op({
@@ -1465,6 +1677,8 @@ export const PUSH_TYPES = [
   ['account.status', 'status', 'Account suspended, blocked or active again', 'general'],
   ['account.warning', '', 'Warning from SJoy after a report', 'general'],
   ['report.reviewed', '', 'A report you sent was reviewed', 'general'],
+  ['support.reply', 'ticketId', 'SJoy Support replied in a Help & Support ticket (open the ticket)', 'general'],
+  ['support.closed', 'ticketId', 'SJoy Support closed a ticket', 'general'],
   ['test', '', 'Test push from POST /dev/push/test', 'general'],
 ];
 
@@ -1483,6 +1697,8 @@ export const SOCKET_EVENTS = [
   ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
   ['account.warning', '{ message }', 'You: a warning from SJoy after a report (show it to the user)'],
   ['notification.new', '{ notification: Notification, unreadCount }', 'You: a new row in your notification list (update the list and the badge)'],
+  ['support.message', '{ ticketId, message: SupportMessage }', 'You: a new message in one of your support tickets (a reply from SJoy Support, or your own from another device)'],
+  ['support.ticket', '{ ticket: SupportTicket }', 'You: SJoy Support closed or reopened one of your tickets'],
   ['host.verification', '{ status, rejectReason? }', 'You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me'],
   ['host.availability', '{ hostId, availability }', 'Everyone (except accounts blocked either way): a host turned online, busy or offline; update the host list'],
 ];
@@ -1495,13 +1711,19 @@ Backend for voice/video calls with hosts, random video match, chat with voice no
 
 **Login flow:** \`POST /auth/otp/send\` → \`POST /auth/otp/verify\` → send \`Authorization: Bearer <accessToken>\` on every call.
 The access token lasts 1 hour; on a 401 call \`POST /auth/refresh\` once and retry. Then \`PATCH /me\` (display name) and
-\`POST /me/age-confirmation\`, which calls, match, rooms and gifts need.
+\`POST /me/age-confirmation\`, which calls, match, rooms and gifts need. A new account must tick the Terms box: send \`acceptTerms: true\`
+with the code (TERMS_NOT_ACCEPTED otherwise).
+
+**Legal pages** (Terms, Privacy Policy, Community Guidelines, Host Agreement, Delete account) are web pages SJoy edits in the admin
+panel: open the \`*Url\` links from \`GET /config\` in a WebView. When SJoy publishes new Terms, \`GET /me\` has \`mustAcceptTerms: true\`:
+show the Terms with an "I agree" button (\`POST /me/terms-acceptance\`). Hosts: the same with \`mustAcceptAgreement\` in
+\`GET /host/verification\` and \`POST /host/agreement-acceptance\`.
 
 **Development server:** every number logs in with OTP **123456**. \`/dev/*\` routes (header \`x-dev-key\`) let you test
 without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
 While testing, new accounts may start with free coins (a \"Welcome bonus (test)\" wallet row); this is off in production.
 
-**Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`, \`ntf_41\`.
+**Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`, \`ntf_41\`, \`tkt_8\`, \`tmsg_31\`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
 
 **Lists** return \`{ items, nextCursor }\`, newest first. Pass \`nextCursor\` back as \`?cursor=\`; \`null\` means no more pages.

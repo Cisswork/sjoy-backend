@@ -6,6 +6,7 @@ import { env } from './config/env.js';
 import { apiRouter } from './routes/index.js';
 import { docsRouter } from './routes/docs.js';
 import { notFoundHandler, errorHandler } from './middleware/errors.js';
+import { pageHtml } from './services/legal.js';
 
 export function createApp() {
   const app = express();
@@ -30,6 +31,19 @@ export function createApp() {
   app.use('/uploads', express.static(env.uploadsDir, { index: false, dotfiles: 'deny', maxAge: '7d' }));
 
   app.get('/health', (req, res) => res.json({ ok: true }));
+  // Legal pages for the app's WebView and the store listings: /pages/terms, /pages/privacy,
+  // /pages/guidelines, /pages/host-agreement, /pages/delete-account. Plain HTML, no scripts.
+  app.get('/pages/:slug', async (req, res, next) => {
+    const html = await pageHtml(req.params.slug);
+    if (!html) return next();
+    res
+      .set({
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; base-uri 'none'; form-action 'none'",
+        'Cache-Control': 'no-cache',
+      })
+      .type('html')
+      .send(html);
+  });
   if (env.apiDocs) app.use('/docs', docsRouter());
   app.use('/v1', apiRouter());
 

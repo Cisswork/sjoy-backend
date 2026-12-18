@@ -10,6 +10,7 @@ import { purgeDeletedPhones } from '../services/profile.js';
 import { expirePendingOrders, syncRazorpayOrders } from '../services/payments.js';
 import { cleanupDevices } from '../services/push.js';
 import { cleanupNotifications } from '../services/notifications.js';
+import { refreshLegalVersions } from '../services/legal.js';
 
 const TICK_MS = 2000;
 const SWEEP_MS = 15_000;
@@ -41,6 +42,8 @@ export function startJobs() {
     }),
     every(SWEEP_MS, 'presence', sweepDisconnected),
     every(ROOMS_MS, 'rooms', () => closeEmptyRooms()),
+    // In case the pages were saved through another process.
+    every(ROOMS_MS, 'legal', refreshLegalVersions),
     every(PAYMENTS_MS, 'payments', () => syncRazorpayOrders()),
     every(CLEANUP_MS, 'cleanup', async () => {
       await cleanupTick();

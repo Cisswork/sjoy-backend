@@ -63,7 +63,7 @@ async function login(phone = randPhone()) {
   const p = { countryIso: 'IN', dialCode: '91', phone };
   const s = await api('POST', '/auth/otp/send', { body: p });
   if (s.status !== 200) throw new Error(`otp send failed ${JSON.stringify(s.body)}`);
-  const v = await api('POST', '/auth/otp/verify', { body: { ...p, code: OTP } });
+  const v = await api('POST', '/auth/otp/verify', { body: { ...p, code: OTP, acceptTerms: true } });
   if (v.status !== 200) throw new Error(`otp verify failed ${JSON.stringify(v.body)}`);
   return { token: v.body.accessToken, refresh: v.body.refreshToken, id: v.body.account.id, phone, isNewUser: v.body.isNewUser };
 }
@@ -174,7 +174,7 @@ async function main() {
   );
   const guessCodes = guesses.map(code);
   check('parallel guesses: only 5 checked', guessCodes.filter((c) => c === 'OTP_INVALID').length === 5 && guessCodes.filter((c) => c === 'TOO_MANY_REQUESTS').length === 7, guessCodes);
-  check('right code after 5 wrong -> 429', code(await api('POST', '/auth/otp/verify', { body: { ...raceP, code: OTP } })) === 'TOO_MANY_REQUESTS');
+  check('right code after 5 wrong -> 429', code(await api('POST', '/auth/otp/verify', { body: { ...raceP, code: OTP, acceptTerms: true } })) === 'TOO_MANY_REQUESTS');
   check('no token -> 401', (await api('GET', '/me')).status === 401);
 
   section('Accounts');
@@ -208,6 +208,35 @@ async function main() {
   check('avatar is served', avFile.status === 200);
   check('avatar must be an image', code(await api('POST', '/me/avatar', { token: A.token, form: fileForm({}, { file: [PDF, 'a.png', 'image/png'] }) })) === 'VALIDATION');
   check('device token', (await api('PUT', '/me/device', { token: A.token, body: { token: `fcm-${A.id}`, platform: 'android' } })).body?.ok === true);
+
+  section('Legal pages and Terms');
+  const pagesList = await api('GET', '/pages');
+  const slugs = ['terms', 'privacy', 'guidelines', 'host-agreement', 'delete-account'];
+  check('five pages, each with a web page url and a version', JSON.stringify(pagesList.body.items?.map((p) => p.slug)) === JSON.stringify(slugs) && pagesList.body.items.every((p) => p.url.endsWith(`/pages/${p.slug}`) && p.version >= 1 && p.title), pagesList.body);
+  const termsPage = await api('GET', '/pages/terms');
+  check('page JSON has html, no login needed', termsPage.status === 200 && termsPage.body.html.includes('<h2>') && !termsPage.body.html.includes('<script'), termsPage.body.title);
+  check('unknown page -> 404', (await api('GET', '/pages/nope')).status === 404);
+  const webPage = await fetch(`${BASE}/pages/delete-account`);
+  const webHtml = await webPage.text();
+  check('web page for the WebView: HTML, strict CSP', webPage.status === 200 && /text\/html/.test(webPage.headers.get('content-type')) && /default-src 'none'/.test(webPage.headers.get('content-security-policy')) && webHtml.includes('<h1>Delete Your Account</h1>') && !webHtml.includes('<script'));
+  check('unknown web page -> 404', (await fetch(`${BASE}/pages/nope`)).status === 404);
+  check('config has all page links and versions', ['termsUrl', 'privacyUrl', 'guidelinesUrl', 'hostAgreementUrl', 'deleteAccountUrl'].every((k) => cfg.body[k]?.startsWith('http')) && cfg.body.termsVersion >= 1 && cfg.body.hostAgreementVersion >= 1, cfg.body);
+  const newP = { countryIso: 'IN', dialCode: '91', phone: randPhone() };
+  await api('POST', '/auth/otp/send', { body: newP });
+  const noTerms = await api('POST', '/auth/otp/verify', { body: { ...newP, code: OTP } });
+  check('sign-up without accepting the Terms -> TERMS_NOT_ACCEPTED', noTerms.status === 400 && code(noTerms) === 'TERMS_NOT_ACCEPTED', noTerms.body);
+  const withTerms = await api('POST', '/auth/otp/verify', { body: { ...newP, code: OTP, acceptTerms: true } });
+  check('same code works once accepted', withTerms.status === 200 && withTerms.body.isNewUser === true, withTerms.body);
+  const accepted = withTerms.body.account;
+  check('acceptance saved on the account', accepted.termsAcceptedVersion === cfg.body.termsVersion && !!Date.parse(accepted.termsAcceptedAt) && accepted.mustAcceptTerms === false, accepted);
+  await api('POST', '/auth/otp/send', { body: newP });
+  check('existing account logs in without the box', (await api('POST', '/auth/otp/verify', { body: { ...newP, code: OTP } })).status === 200);
+  check('acceptTerms must be a boolean', code(await api('POST', '/auth/otp/verify', { body: { ...newP, code: OTP, acceptTerms: 'yes' } })) === 'VALIDATION');
+  const tA = withTerms.body.accessToken;
+  check('accept again: accepted must be true', code(await api('POST', '/me/terms-acceptance', { token: tA, body: { accepted: false } })) === 'VALIDATION');
+  const reAccept = await api('POST', '/me/terms-acceptance', { token: tA, body: { accepted: true } });
+  check('accepting the same version keeps the first time', reAccept.status === 200 && reAccept.body.termsAcceptedAt === accepted.termsAcceptedAt, reAccept.body);
+  check('/me shows it', (await api('GET', '/me', { token: A.token })).body.mustAcceptTerms === false);
 
   section('Push tokens');
   // The dev push test reports how many logged-in devices a user has (no Firebase key on the test server).
@@ -243,7 +272,7 @@ async function main() {
 
   section('Host verification');
   const docs = (extra = {}) => ({ identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'], ...extra });
-  const applyAs = (u, fields, files = docs()) => api('POST', '/host/verification', { token: u.token, form: fileForm(fields, files) });
+  const applyAs = (u, fields, files = docs()) => api('POST', '/host/verification', { token: u.token, form: fileForm({ agreementAccepted: 'true', ...fields }, files) });
   check('not approved -> availability 403', code(await api('PATCH', '/host/availability', { token: H.token, body: { availability: 'online' } })) === 'HOST_NOT_APPROVED');
   const fresh = await login();
   check('apply without a name -> PROFILE_INCOMPLETE', code(await applyAs(fresh, { age: 24, fullName: 'New Person' })) === 'PROFILE_INCOMPLETE');
@@ -252,12 +281,19 @@ async function main() {
   check('apply under 18 rejected', code(await applyAs(H, { age: 17, fullName: 'Maya R' })) === 'VALIDATION');
   check('apply over 80 rejected', code(await applyAs(H, { age: 81, fullName: 'Maya R' })) === 'VALIDATION');
   check('one-letter name rejected', code(await applyAs(H, { age: 24, fullName: 'M' })) === 'VALIDATION');
+  const noAgreement = await applyAs(H, { age: 24, fullName: 'Maya Rao', agreementAccepted: '' });
+  check('apply without ticking the Host Agreement -> 400', code(noAgreement) === 'VALIDATION' && /Host Agreement/.test(noAgreement.body.error.message), noAgreement.body);
+  check('agreement acceptance before applying -> 409', code(await api('POST', '/host/agreement-acceptance', { token: H.token, body: { accepted: true } })) === 'INVALID_STATE');
+  const beforeApply = (await api('GET', '/host/verification', { token: H.token })).body;
+  check('no application: nothing to accept yet', beforeApply.status === 'none' && beforeApply.mustAcceptAgreement === false && beforeApply.agreementVersion === null, beforeApply);
   check('name over 64 rejected', code(await applyAs(H, { age: 24, fullName: 'M'.repeat(65) })) === 'VALIDATION');
   check('bad gender rejected', code(await applyAs(H, { age: 24, fullName: 'Maya Rao', gender: 'robot' })) === 'VALIDATION');
   // A 6 MB ID photo: over the old 5 MB limit, under the new 8 MB one.
   const bigPng = Buffer.concat([PNG, Buffer.alloc(6 * 1024 * 1024)]);
   const apply = await applyAs(H, { age: 24, fullName: 'Maya Rao', gender: 'female' }, docs({ identity: [bigPng, 'id.png', 'image/png'] }));
   check('apply as host (6 MB ID, gender) -> pending', apply.status === 200 && apply.body.status === 'pending' && apply.body.gender === 'female' && apply.body.reviewedAt === null, apply.body);
+  check('Host Agreement accepted with the application', apply.body.agreementVersion === cfg.body.hostAgreementVersion && !!Date.parse(apply.body.agreementAcceptedAt) && apply.body.mustAcceptAgreement === false && apply.body.currentAgreementVersion === cfg.body.hostAgreementVersion, apply.body);
+  check('agreement acceptance again: same version, no change', (await api('POST', '/host/agreement-acceptance', { token: H.token, body: { accepted: true } })).body.agreementAcceptedAt === apply.body.agreementAcceptedAt);
   check('apply again while pending -> 409 ALREADY_PENDING', code(await applyAs(H, { age: 24, fullName: 'Maya' }, docs({ ageProof: [PNG, 'p.png', 'image/png'] }))) === 'ALREADY_PENDING');
   check('verification status', (await api('GET', '/host/verification', { token: H.token })).body.status === 'pending');
   check('dev route needs key', (await api('POST', `/dev/hosts/${H.id}/approve`)).status === 401);
@@ -824,6 +860,46 @@ async function main() {
   await api('DELETE', `/users/${A.id}/block`, { token: X.token });
   check('empty list', (await api('GET', '/users/blocked', { token: A.token })).body.items.length === 0);
 
+  section('Help & Support');
+  const T1 = await readyUser('Tia');
+  const tk = (u, body) => api('POST', '/support/tickets', { token: u.token, body });
+  check('ticket: no subject -> 400', code(await tk(T1, { category: 'payment', message: 'Coins did not come' })) === 'VALIDATION');
+  check('ticket: bad category -> 400', code(await tk(T1, { subject: 'Coins', category: 'money', message: 'Coins did not come' })) === 'VALIDATION');
+  check('ticket: message too short -> 400', code(await tk(T1, { subject: 'Coins', category: 'payment', message: 'hi' })) === 'VALIDATION');
+  const t1 = await tk(T1, { subject: 'Coins not added', category: 'payment', message: 'I paid 99 but got no coins' });
+  check('open a ticket', t1.status === 200 && /^tkt_\d+$/.test(t1.body.id) && t1.body.status === 'open' && t1.body.category === 'payment' && t1.body.lastMessage?.sender === 'user' && t1.body.unreadCount === 0, t1.body);
+  const myT = await api('GET', '/support/tickets', { token: T1.token });
+  check('my tickets', myT.body.items?.[0]?.id === t1.body.id && myT.body.nextCursor === null, myT.body);
+  check('filter by status', (await api('GET', '/support/tickets?status=closed', { token: T1.token })).body.items.length === 0 && code(await api('GET', '/support/tickets?status=maybe', { token: T1.token })) === 'VALIDATION');
+  const tm = await api('GET', `/support/tickets/${t1.body.id}/messages`, { token: T1.token });
+  check('first message in the thread', tm.body.items?.length === 1 && tm.body.items[0].sender === 'user' && tm.body.items[0].text === 'I paid 99 but got no coins' && tm.body.items[0].senderName === null && /^tmsg_/.test(tm.body.items[0].id), tm.body);
+  const tsend = await api('POST', `/support/tickets/${t1.body.id}/messages`, { token: T1.token, body: { text: 'Order ord_1' } });
+  check('write more', tsend.status === 200 && tsend.body.sender === 'user' && tsend.body.text === 'Order ord_1', tsend.body);
+  check('empty message -> 400', code(await api('POST', `/support/tickets/${t1.body.id}/messages`, { token: T1.token, body: { text: '  ' } })) === 'VALIDATION');
+  check("someone else's ticket -> 404", (await api('GET', `/support/tickets/${t1.body.id}`, { token: A.token })).status === 404 && (await api('POST', `/support/tickets/${t1.body.id}/messages`, { token: A.token, body: { text: 'x' } })).status === 404);
+  check('unknown ticket -> 404', (await api('GET', '/support/tickets/tkt_99999999', { token: T1.token })).status === 404);
+  const tclose = await api('POST', `/support/tickets/${t1.body.id}/close`, { token: T1.token });
+  check('user closes it', tclose.body.status === 'closed' && tclose.body.closedBy === 'user' && !!Date.parse(tclose.body.closedAt), tclose.body);
+  check('close again -> 409', code(await api('POST', `/support/tickets/${t1.body.id}/close`, { token: T1.token })) === 'INVALID_STATE');
+  await api('POST', `/support/tickets/${t1.body.id}/messages`, { token: T1.token, body: { text: 'Still not fixed' } });
+  const reopened = await api('GET', `/support/tickets/${t1.body.id}`, { token: T1.token });
+  check('writing in a closed ticket opens it again', reopened.body.status === 'open' && reopened.body.closedAt === null && reopened.body.lastMessage.text === 'Still not fixed', reopened.body);
+  check('mark read', (await api('POST', `/support/tickets/${t1.body.id}/read`, { token: T1.token })).body.ok === true);
+  await tk(T1, { subject: 'Second', category: 'calls', message: 'Call dropped twice' });
+  await tk(T1, { subject: 'Third', category: 'other', message: 'Question about VIP' });
+  const fourth = await tk(T1, { subject: 'Fourth', category: 'other', message: 'One more thing' });
+  check(`at most 3 open tickets -> 409`, code(fourth) === 'INVALID_STATE' && /3 open tickets/.test(fourth.body.error.message), fourth.body);
+  const tp1 = await api('GET', '/support/tickets?limit=2', { token: T1.token });
+  const tp2 = await api('GET', `/support/tickets?limit=2&cursor=${tp1.body.nextCursor}`, { token: T1.token });
+  check('tickets paging', tp1.body.items.length === 2 && !!tp1.body.nextCursor && tp2.body.items.length === 1 && tp2.body.items[0].id === t1.body.id);
+  const TS = await readyUser('Sus');
+  await api('POST', `/dev/users/${TS.id}/status`, { dev: true, body: { status: 'suspended' } });
+  const susT = await tk(TS, { subject: 'Why suspended?', category: 'account', message: 'Please tell me why my account is suspended' });
+  check('a suspended account can still write to support', susT.status === 200 && susT.body.status === 'open', susT.body);
+  check('and read its tickets', (await api('GET', '/support/tickets', { token: TS.token })).status === 200);
+  await api('POST', `/dev/users/${TS.id}/status`, { dev: true, body: { status: 'active' } });
+  check('support needs login', (await api('GET', '/support/tickets')).status === 401);
+
   section('Suspension');
   await api('POST', `/dev/users/${C.id}/status`, { dev: true, body: { status: 'suspended' } });
   const cm = await api('GET', '/me', { token: C.token });
@@ -886,7 +962,7 @@ async function main() {
   check('suspended account can delete', (await api('DELETE', '/me', { token: S2.token })).body?.ok === true);
   const sPhone = { countryIso: 'IN', dialCode: '91', phone: S2.phone };
   await api('POST', '/auth/otp/send', { body: sPhone });
-  check('its number cannot sign up again -> ACCOUNT_DELETED', code(await api('POST', '/auth/otp/verify', { body: { ...sPhone, code: OTP } })) === 'ACCOUNT_DELETED');
+  check('its number cannot sign up again -> ACCOUNT_DELETED', code(await api('POST', '/auth/otp/verify', { body: { ...sPhone, code: OTP, acceptTerms: true } })) === 'ACCOUNT_DELETED');
   check('dev status cannot bring a deleted account back', code(await api('POST', `/dev/users/${S2.id}/status`, { dev: true, body: { status: 'active' } })) === 'NOT_FOUND');
 
   section('Refresh and logout');

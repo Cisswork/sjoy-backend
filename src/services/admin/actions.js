@@ -26,4 +26,7 @@ export const AUDIT_ACTIONS = Object.freeze([
   'room.end',
   'room.entry',
   'coins.adjust',
+  'page.update',
+  'support.close',
+  'support.reopen',
 ]);

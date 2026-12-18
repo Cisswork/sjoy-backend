@@ -3,12 +3,13 @@ import jwt from 'jsonwebtoken';
 import { isSupportedCountry, getCountryCallingCode } from 'libphonenumber-js';
 import { db } from '../db/knex.js';
 import { env } from '../config/env.js';
-import { AppError, validation, unauthorized, tooManyRequests, accountDeleted } from '../lib/errors.js';
+import { AppError, validation, unauthorized, tooManyRequests, accountDeleted, termsNotAccepted } from '../lib/errors.js';
 import { z, parse, digitString } from '../lib/validate.js';
 import { addSeconds } from '../lib/time.js';
 import { withTx } from '../lib/tx.js';
 import { phoneFingerprint } from '../lib/secretBox.js';
 import { account } from './serializers.js';
+import { termsVersion } from './legal.js';
 import { sendOtpSms } from './sms.js';
 
 const OTP_TTL_SECONDS = 300;
@@ -107,7 +108,10 @@ async function createSession(userId) {
 
 export async function verifyOtp(body) {
   const { countryIso, dialCode, phone } = parsePhone(body);
-  const { code } = parse(z.object({ code: digitString('code') }), body);
+  const { code, acceptTerms = false } = parse(
+    z.object({ code: digitString('code'), acceptTerms: z.boolean('acceptTerms must be true or false').optional() }),
+    body,
+  );
   if (!/^\d{6}$/.test(code)) throw validation('Enter the 6-digit code');
 
   const otp = await db('otp_codes').where({ dial_code: dialCode, phone }).orderBy('id', 'desc').first();
@@ -126,6 +130,10 @@ export async function verifyOtp(body) {
   const expected = Buffer.from(otp.code_hash, 'hex');
   const actual = Buffer.from(otpHash(dialCode, phone, code), 'hex');
   if (!crypto.timingSafeEqual(expected, actual)) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
+  // A new account needs the Terms accepted. Asked before the code is burned, so the app can show
+  // the checkbox and send the same code again (only after a right code, so no one learns from it
+  // whether a number has an account).
+  if (!acceptTerms && !(await db('users').where({ dial_code: dialCode, phone }).first('id'))) throw termsNotAccepted();
   // Burn the code. The WHERE makes a second concurrent verify fail.
   const burned = await db('otp_codes').where({ id: otp.id }).whereNull('consumed_at').update({ consumed_at: now });
   if (!burned) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
@@ -139,7 +147,15 @@ export async function verifyOtp(body) {
     if (await db('users').where({ reserved_phone_hash: phoneFingerprint(dialCode, phone) }).first('id')) throw accountDeleted();
     try {
       await withTx(async (trx) => {
-        const [id] = await trx('users').insert({ country_iso: countryIso, dial_code: dialCode, phone, created_at: now, updated_at: now });
+        const [id] = await trx('users').insert({
+          country_iso: countryIso,
+          dial_code: dialCode,
+          phone,
+          terms_version: termsVersion(),
+          terms_accepted_at: now,
+          created_at: now,
+          updated_at: now,
+        });
         if (env.signupBonusCoins > 0) await giveSignupBonus(trx, id, now);
       });
       isNewUser = true;
@@ -151,6 +167,11 @@ export async function verifyOtp(body) {
 
   // Only a suspended or blocked account that was deleted keeps its number (see deleteAccount).
   if (user.status === 'deleted') throw accountDeleted();
+  // An existing account that ticked the box accepts the current Terms (if it had not yet).
+  if (!isNewUser && acceptTerms && (user.terms_version ?? 0) < termsVersion()) {
+    await db('users').where({ id: user.id }).update({ terms_version: termsVersion(), terms_accepted_at: now });
+    user = await db('users').where({ id: user.id }).first();
+  }
 
   const { sessionId, refreshToken } = await createSession(user.id);
   return { accessToken: signAccessToken(user.id, sessionId), refreshToken, isNewUser, account: account(user) };

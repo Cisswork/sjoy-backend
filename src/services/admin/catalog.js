@@ -55,9 +55,7 @@ const settingsSchema = z
     // null: no limit.
     roomListenerLimit: wholeNumber('roomListenerLimit', { min: 2, max: 10000 }).nullable(),
     roomVipSeats: wholeNumber('roomVipSeats', { min: 0, max: 10000 }),
-    termsUrl: pageUrl('termsUrl'),
-    privacyUrl: pageUrl('privacyUrl'),
-    guidelinesUrl: pageUrl('guidelinesUrl'),
+    // Shown on the legal pages ({{supportEmail}}) and in the app.
     supportEmail: z
       .string('supportEmail must be text')
       .trim()
@@ -67,22 +65,6 @@ const settingsSchema = z
   })
   .partial()
   .strict();
-
-// A link the app opens. https only; null removes it.
-function pageUrl(field) {
-  return z
-    .string(`${field} must be text`)
-    .trim()
-    .max(500, `${field} can be at most 500 characters`)
-    .refine((v) => {
-      try {
-        return new URL(v).protocol === 'https:';
-      } catch {
-        return false;
-      }
-    }, `${field} must be a full https:// link`)
-    .nullable();
-}
 
 // Rules that need more than one setting, checked on the values after the change.
 function checkTogether(s) {

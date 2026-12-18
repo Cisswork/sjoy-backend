@@ -58,6 +58,7 @@ const adminApi = (token) => ({
   get: (p) => api('GET', `/admin${p}`, { token }),
   post: (p, body = {}) => api('POST', `/admin${p}`, { token, body }),
   patch: (p, body = {}) => api('PATCH', `/admin${p}`, { token, body }),
+  put: (p, body = {}) => api('PUT', `/admin${p}`, { token, body }),
 });
 const numId = (publicId) => Number(publicId.split('_')[1]);
 
@@ -77,7 +78,7 @@ const randPhone = () => `9${String(Math.floor(Math.random() * 1e9)).padStart(9, 
 async function appLogin(name) {
   const p = { countryIso: 'IN', dialCode: '91', phone: randPhone() };
   await api('POST', '/auth/otp/send', { body: p });
-  const v = await api('POST', '/auth/otp/verify', { body: { ...p, code: OTP } });
+  const v = await api('POST', '/auth/otp/verify', { body: { ...p, code: OTP, acceptTerms: true } });
   if (v.status !== 200) throw new Error(`app login failed ${JSON.stringify(v.body)}`);
   const u = { token: v.body.accessToken, id: v.body.account.id, phone: p.phone };
   await api('PATCH', '/me', { token: u.token, body: { displayName: name } });
@@ -147,7 +148,7 @@ async function main() {
   const U = await appLogin('Smoke Caller');
   const apply = await api('POST', '/host/verification', {
     token: H.token,
-    form: fileForm({ age: 24, fullName: 'Smoke Host Real', gender: 'female' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }),
+    form: fileForm({ age: 24, fullName: 'Smoke Host Real', gender: 'female', agreementAccepted: 'true' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }),
   });
   check('host applied', apply.body.status === 'pending', apply.body);
   await api('PATCH', '/me', { token: H.token, body: { gender: 'female' } });
@@ -162,6 +163,7 @@ async function main() {
   check('support: no audit log', code(await SUP.get('/audit-logs')) === 'FORBIDDEN');
   const supHost = await SUP.get(`/hosts/${H.id}`);
   check('support: host detail without documents', supHost.status === 200 && supHost.body.application.documents === null, supHost.body);
+  check('host application shows the Host Agreement accepted', supHost.body.application.agreementVersion >= 1 && !!Date.parse(supHost.body.application.agreementAcceptedAt), supHost.body.application);
   const kycId = supHost.body.application.id;
   check('support: document -> 403', (await api('GET', `/admin/hosts/${H.id}/kyc/${kycId}/identity`, { token: SUP.token })).status === 403);
   check('moderator: no audit log', code(await MOD.get('/audit-logs')) === 'FORBIDDEN');
@@ -197,7 +199,7 @@ async function main() {
   check('reject again -> 409', code(await MOD.post(`/hosts/${H.id}/reject`, { reason: 'again' })) === 'INVALID_STATE');
   await api('POST', '/host/verification', {
     token: H.token,
-    form: fileForm({ age: 25, fullName: 'Smoke Host Real' }, { identity: [PNG, 'id2.png', 'image/png'], ageProof: [PNG, 'p2.png', 'image/png'] }),
+    form: fileForm({ age: 25, fullName: 'Smoke Host Real', agreementAccepted: 'true' }, { identity: [PNG, 'id2.png', 'image/png'], ageProof: [PNG, 'p2.png', 'image/png'] }),
   });
   const appr = await SA.post(`/hosts/${H.id}/approve`);
   check('approve', appr.status === 200 && appr.body.application.status === 'approved' && appr.body.history.length === 1, appr.body);
@@ -298,6 +300,7 @@ async function main() {
   const FIN = adminApi(await adminLogin(finA));
   await phase2({ SA, SUP, MOD, FIN, superA, finA, H, U, order, pkgId: pkgs.body.items[0].id });
   await phase3({ SA, SUP, MOD, FIN, H, U, call: call.body });
+  await phase4({ SA, SUP, MOD, FIN });
 
   section('Sessions and password');
   const t2 = await adminLogin(superA);
@@ -430,27 +433,24 @@ async function phase2({ SA, SUP, MOD, FIN, superA, finA, H, U, order, pkgId }) {
   const restore = await SA.patch('/settings', { videoCoinsPerMinute: orig.videoCoinsPerMinute, roomEntryFeeCoins: orig.roomEntryFeeCoins });
   check('settings put back', restore.body.settings?.videoCoinsPerMinute === orig.videoCoinsPerMinute && restore.body.settings.roomEntryFeeCoins === orig.roomEntryFeeCoins, restore.body);
 
-  // Room seats (VIP priority) and the links the app shows.
+  // Room seats (VIP priority) and the support email. The legal links are now the hosted pages.
   check('VIP seats not below the limit -> 400', code(await SA.patch('/settings', { roomListenerLimit: 5, roomVipSeats: 5 })) === 'VALIDATION');
   check('limit of 1 -> 400', code(await SA.patch('/settings', { roomListenerLimit: 1 })) === 'VALIDATION');
-  check('http:// link -> 400', code(await SA.patch('/settings', { termsUrl: 'http://example.com/terms' })) === 'VALIDATION');
-  check('not a link -> 400', code(await SA.patch('/settings', { privacyUrl: 'our privacy page' })) === 'VALIDATION');
+  check('old link settings are gone -> 400', code(await SA.patch('/settings', { termsUrl: 'https://example.com/terms' })) === 'VALIDATION');
   check('bad support email -> 400', code(await SA.patch('/settings', { supportEmail: 'not-an-email' })) === 'VALIDATION');
-  const links = { termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy', guidelinesUrl: 'https://example.com/rules', supportEmail: 'help@example.com' };
-  const s2 = await SA.patch('/settings', { roomListenerLimit: 50, roomVipSeats: 5, ...links });
-  check('save seats and links', s2.body.settings?.roomListenerLimit === 50 && s2.body.settings.roomVipSeats === 5 && s2.body.settings.termsUrl === links.termsUrl && s2.body.settings.supportEmail === links.supportEmail, s2.body);
+  const s2 = await SA.patch('/settings', { roomListenerLimit: 50, roomVipSeats: 5, supportEmail: 'help@example.com' });
+  check('save seats and support email', s2.body.settings?.roomListenerLimit === 50 && s2.body.settings.roomVipSeats === 5 && s2.body.settings.supportEmail === 'help@example.com' && !('termsUrl' in s2.body.settings), s2.body);
   const cfg2 = await api('GET', '/config');
-  check('app config has seats and links', cfg2.body.roomListenerLimit === 50 && cfg2.body.roomVipSeats === 5 && cfg2.body.privacyUrl === links.privacyUrl && cfg2.body.guidelinesUrl === links.guidelinesUrl, cfg2.body);
+  check(
+    'app config: seats, support email, hosted page links',
+    cfg2.body.roomListenerLimit === 50 && cfg2.body.roomVipSeats === 5 && cfg2.body.supportEmail === 'help@example.com' && /\/pages\/privacy$/.test(cfg2.body.privacyUrl) && /\/pages\/delete-account$/.test(cfg2.body.deleteAccountUrl),
+    cfg2.body,
+  );
+  const termsHtml = await (await fetch(`${BASE}/pages/terms`)).text();
+  check('pages show the support email', termsHtml.includes('mailto:help@example.com'));
   check('VIP seats alone must stay below the saved limit', code(await SA.patch('/settings', { roomVipSeats: 50 })) === 'VALIDATION');
-  const s3 = await SA.patch('/settings', {
-    roomListenerLimit: orig.roomListenerLimit,
-    roomVipSeats: orig.roomVipSeats,
-    termsUrl: orig.termsUrl,
-    privacyUrl: orig.privacyUrl,
-    guidelinesUrl: orig.guidelinesUrl,
-    supportEmail: orig.supportEmail,
-  });
-  check('seats and links put back', s3.body.settings?.roomListenerLimit === orig.roomListenerLimit && s3.body.settings.termsUrl === orig.termsUrl, s3.body);
+  const s3 = await SA.patch('/settings', { roomListenerLimit: orig.roomListenerLimit, roomVipSeats: orig.roomVipSeats, supportEmail: orig.supportEmail });
+  check('seats and support email put back', s3.body.settings?.roomListenerLimit === orig.roomListenerLimit && s3.body.settings.supportEmail === orig.supportEmail, s3.body);
 
   section('Coin packages and gifts');
   const pk0 = await FIN.get('/coin-packages');
@@ -804,10 +804,10 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   check('db: changed at the real time, not the test date', new Date(yRow.updated_at).getTime() <= Date.now() + 5000, yRow.updated_at);
   const yPhone = { countryIso: 'IN', dialCode: '91', phone: Y.phone };
   await api('POST', '/auth/otp/send', { body: yPhone });
-  check('its number still cannot sign up -> ACCOUNT_DELETED', code(await api('POST', '/auth/otp/verify', { body: { ...yPhone, code: OTP } })) === 'ACCOUNT_DELETED');
+  check('its number still cannot sign up -> ACCOUNT_DELETED', code(await api('POST', '/auth/otp/verify', { body: { ...yPhone, code: OTP, acceptTerms: true } })) === 'ACCOUNT_DELETED');
   const zPhone = { countryIso: 'IN', dialCode: '91', phone: Z.phone };
   await api('POST', '/auth/otp/send', { body: zPhone });
-  const zBack = await api('POST', '/auth/otp/verify', { body: { ...zPhone, code: OTP } });
+  const zBack = await api('POST', '/auth/otp/verify', { body: { ...zPhone, code: OTP, acceptTerms: true } });
   check('the active one\'s number signs up as a new account', zBack.status === 200 && zBack.body.isNewUser === true && zBack.body.account.id !== Z.id, zBack.body);
   check('running it again changes nothing', (await purge(181)).body?.purged === 0);
   check('bad asOf -> 400', code(await api('POST', '/dev/jobs/purge-deleted-phones', { dev: true, body: { asOf: 'soon' } })) === 'VALIDATION');
@@ -826,6 +826,111 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   check('no push to a device whose login expired', pdPush.body?.devices === 0, pdPush.body);
   await cleanupDevices();
   check('cleanup removes the device of an expired login', !(await pdRow()));
+}
+
+
+async function phase4({ SA, SUP, MOD, FIN }) {
+  section('Legal pages');
+  const list = await SUP.get('/pages');
+  check('every role can read the pages', list.status === 200 && list.body.items?.length === 5 && list.body.items.find((p) => p.slug === 'terms')?.acceptance === true && list.body.items.find((p) => p.slug === 'privacy')?.acceptance === false, list.body);
+  const t0 = (await SA.get('/pages/terms')).body;
+  check('page detail: content, html, full document', t0.content?.length > 100 && t0.html.includes('<h2>') && t0.document.startsWith('<!DOCTYPE html>') && t0.version >= 1, { title: t0.title, version: t0.version });
+  check('support: cannot edit -> 403', code(await SUP.put('/pages/terms', { title: 'x', content: 'y' })) === 'FORBIDDEN');
+  check('finance: cannot edit -> 403', code(await FIN.put('/pages/privacy', { title: 'x', content: 'y' })) === 'FORBIDDEN');
+  check('unknown page -> 404', (await SA.get('/pages/nope')).status === 404 && (await SA.put('/pages/nope', { title: 'Nope', content: 'x'.repeat(30) })).status === 404);
+  check('content too short -> 400', code(await SA.put('/pages/guidelines', { title: 'Rules', content: 'short' })) === 'VALIDATION');
+  check('new version only for Terms / Host Agreement -> 400', code(await SA.put('/pages/privacy', { title: 'Privacy Policy', content: 'x'.repeat(40), newVersion: true })) === 'VALIDATION');
+
+  const g0 = (await SA.get('/pages/guidelines')).body;
+  const marker = `Be kind ${RUN}`;
+  const g1 = await SA.put('/pages/guidelines', { title: 'Community Guidelines', content: `${g0.content}\n\n## Extra\n- ${marker}\n<script>alert(1)</script>` });
+  check('edit without a new version keeps the version', g1.status === 200 && g1.body.version === g0.version && g1.body.updatedBy?.name === 'Smoke super_admin', g1.body.updatedBy);
+  const gWeb = await (await fetch(`${BASE}/pages/guidelines`)).text();
+  check('the web page shows the change, HTML escaped', gWeb.includes(marker) && gWeb.includes('&lt;script&gt;') && !gWeb.includes('<script>'));
+  check('the app JSON shows it too', (await api('GET', '/pages/guidelines')).body.html.includes(marker));
+  const pAud = await SA.get('/audit-logs?action=page.update');
+  check('page change logged', pAud.body.items?.[0]?.details?.page === 'guidelines' && pAud.body.items[0].details.newVersion === false, pAud.body.items?.[0]);
+  await SA.put('/pages/guidelines', { title: g0.title, content: g0.content });
+
+  // A new Terms version: everyone must accept again.
+  const L = await appLogin('Smoke Legal');
+  check('fresh account accepted the current Terms', (await api('GET', '/me', { token: L.token })).body.mustAcceptTerms === false);
+  const t1 = await SA.put('/pages/terms', { title: t0.title, content: t0.content, newVersion: true });
+  check('publish a new Terms version', t1.status === 200 && t1.body.version === t0.version + 1, { version: t1.body.version });
+  check('config has the new version', (await api('GET', '/config')).body.termsVersion === t0.version + 1);
+  const lMe = (await api('GET', '/me', { token: L.token })).body;
+  check('the user must accept again', lMe.mustAcceptTerms === true && lMe.termsAcceptedVersion === t0.version, lMe);
+  const lAcc = await api('POST', '/me/terms-acceptance', { token: L.token, body: { accepted: true } });
+  check('accept the new version', lAcc.body.mustAcceptTerms === false && lAcc.body.termsAcceptedVersion === t0.version + 1, lAcc.body);
+  const lAdmin = (await SA.get(`/users/${L.id}`)).body.user;
+  check('admin sees which Terms version and when', lAdmin.termsVersion === t0.version + 1 && !!Date.parse(lAdmin.termsAcceptedAt), lAdmin);
+  // An existing account that ticks the box at login accepts it too.
+  const L2 = await appLogin('Smoke Legal Two');
+  await SA.put('/pages/terms', { title: t0.title, content: t0.content, newVersion: true });
+  const l2Phone = { countryIso: 'IN', dialCode: '91', phone: L2.phone };
+  await api('POST', '/auth/otp/send', { body: l2Phone });
+  const l2Login = await api('POST', '/auth/otp/verify', { body: { ...l2Phone, code: OTP, acceptTerms: true } });
+  check('login with the box ticked accepts the new version', l2Login.body.account?.mustAcceptTerms === false && l2Login.body.account.termsAcceptedVersion === t0.version + 2, l2Login.body.account);
+
+  // A new Host Agreement version.
+  const HA = await appLogin('Smoke Agreement Host');
+  await api('POST', '/host/verification', {
+    token: HA.token,
+    form: fileForm({ age: 30, fullName: 'Smoke Agreement Host', agreementAccepted: 'true' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PNG, 'p.png', 'image/png'] }),
+  });
+  const ha0 = (await SA.get('/pages/host-agreement')).body;
+  await SA.put('/pages/host-agreement', { title: ha0.title, content: ha0.content, newVersion: true });
+  const haV = (await api('GET', '/host/verification', { token: HA.token })).body;
+  check('the host must accept the new Host Agreement', haV.mustAcceptAgreement === true && haV.currentAgreementVersion === ha0.version + 1 && haV.agreementVersion === ha0.version, haV);
+  const haAcc = await api('POST', '/host/agreement-acceptance', { token: HA.token, body: { accepted: true } });
+  check('host accepts it', haAcc.body.mustAcceptAgreement === false && haAcc.body.agreementVersion === ha0.version + 1, haAcc.body);
+  const haAdmin = (await SA.get(`/users/${HA.id}`)).body.user;
+  check('admin sees the Host Agreement version', haAdmin.hostAgreementVersion === ha0.version + 1 && !!Date.parse(haAdmin.hostAgreementAcceptedAt), haAdmin);
+
+  section('Help & Support (admin)');
+  const SU = await appLogin(`Smoke Support User ${RUN}`);
+  const sSU = connect(SU.token);
+  await sSU.ready;
+  const tk = await api('POST', '/support/tickets', { token: SU.token, body: { subject: `Payout missing ${RUN}`, category: 'payment', message: 'My coins did not arrive after paying' } });
+  check('user opened a ticket', tk.status === 200, tk.body);
+  const q = await SUP.get('/support/tickets?waiting=true&limit=100');
+  const item = q.body.items?.find((t) => t.id === tk.body.id);
+  check('queue: waiting for a reply, unread for the team', !!item && item.waitingForReply === true && item.unreadCount === 1 && item.user.id === SU.id && item.user.displayName === `Smoke Support User ${RUN}`, item);
+  check('search by ticket id', (await SA.get(`/support/tickets?q=${tk.body.id}&status=all`)).body.items?.[0]?.id === tk.body.id);
+  check('search by name', (await SA.get(`/support/tickets?q=${encodeURIComponent(`Smoke Support User ${RUN}`)}`)).body.items?.some((t) => t.id === tk.body.id));
+  check('filter by category and user', (await SA.get(`/support/tickets?category=payment&user=${SU.id}`)).body.total === 1 && (await SA.get(`/support/tickets?category=calls&user=${SU.id}`)).body.total === 0);
+  check('bad filters -> 400', code(await SA.get('/support/tickets?status=maybe')) === 'VALIDATION' && code(await SA.get('/support/tickets?category=money')) === 'VALIDATION' && code(await SA.get('/support/tickets?waiting=yes')) === 'VALIDATION');
+  const d0 = await SUP.get(`/support/tickets/${tk.body.id}`);
+  check('detail: thread and the user', d0.body.messages?.length === 1 && d0.body.messages[0].sender === 'user' && d0.body.user?.id === SU.id && d0.body.user.phone && d0.body.hasOlder === false, d0.body);
+  check('opening it marks it read for the team', (await SUP.get(`/support/tickets?user=${SU.id}`)).body.items?.[0]?.unreadCount === 0);
+  check('unknown ticket -> 404', (await SA.get('/support/tickets/tkt_99999999')).status === 404);
+  check('empty reply -> 400', code(await SUP.post(`/support/tickets/${tk.body.id}/messages`, { text: ' ' })) === 'VALIDATION');
+  const rep1 = await SUP.post(`/support/tickets/${tk.body.id}/messages`, { text: 'Sorry! We are checking your payment.' });
+  check('support replies', rep1.status === 200 && rep1.body.messages.at(-1)?.sender === 'admin' && rep1.body.messages.at(-1).admin?.name === 'Smoke support' && rep1.body.ticket.waitingForReply === false, rep1.body.messages?.at(-1));
+  const live = await sSU.waitFor('support.message', (p) => p.ticketId === tk.body.id && p.message.sender === 'admin');
+  check('user gets the reply on the socket as "SJoy Support"', live?.message.senderName === 'SJoy Support' && !('admin' in live.message), live);
+  const uT = (await api('GET', `/support/tickets/${tk.body.id}`, { token: SU.token })).body;
+  check('user sees 1 unread reply', uT.unreadCount === 1 && uT.lastMessage.sender === 'admin', uT);
+  const uN = (await api('GET', '/notifications', { token: SU.token })).body.items?.[0];
+  check('notification list: support.reply with ticketId', uN?.type === 'support.reply' && uN.data.ticketId === tk.body.id && uN.title === 'Reply from SJoy Support', uN);
+  await api('POST', `/support/tickets/${tk.body.id}/read`, { token: SU.token });
+  check('user read it', (await api('GET', `/support/tickets/${tk.body.id}`, { token: SU.token })).body.unreadCount === 0);
+  await api('POST', `/support/tickets/${tk.body.id}/messages`, { token: SU.token, body: { text: 'Thanks, order ord_9' } });
+  check('user wrote again: waiting again', (await SA.get(`/support/tickets?user=${SU.id}`)).body.items?.[0]?.waitingForReply === true);
+  const cl = await MOD.post(`/support/tickets/${tk.body.id}/close`);
+  check('moderator closes it', cl.status === 200 && cl.body.ticket.status === 'closed' && cl.body.ticket.closedBy === 'admin' && cl.body.ticket.closedByAdmin?.name === 'Smoke moderator', cl.body.ticket);
+  check('user gets support.ticket closed', (await sSU.waitFor('support.ticket', (p) => p.ticket.id === tk.body.id && p.ticket.status === 'closed')) !== null);
+  check('notification list: support.closed', (await api('GET', '/notifications', { token: SU.token })).body.items?.[0]?.type === 'support.closed');
+  check('close again -> 409', code(await MOD.post(`/support/tickets/${tk.body.id}/close`)) === 'INVALID_STATE');
+  check('close logged', (await SA.get(`/audit-logs?target=${tk.body.id}&action=support.close`)).body.total === 1);
+  const ro = await FIN.post(`/support/tickets/${tk.body.id}/reopen`);
+  check('finance reopens it', ro.body.ticket?.status === 'open' && ro.body.ticket.closedAt === null, ro.body.ticket);
+  check('reopen logged', (await SA.get(`/audit-logs?target=${tk.body.id}&action=support.reopen`)).body.total === 1);
+  await SA.post(`/support/tickets/${tk.body.id}/close`);
+  await SA.post(`/support/tickets/${tk.body.id}/messages`, { text: 'One more thing: your coins are added now.' });
+  check('a reply to a closed ticket opens it again', (await api('GET', `/support/tickets/${tk.body.id}`, { token: SU.token })).body.status === 'open');
+  check('closed and all lists', (await SA.get(`/support/tickets?status=all&user=${SU.id}`)).body.total === 1 && (await SA.get(`/support/tickets?status=closed&user=${SU.id}`)).body.total === 0);
+  sSU.socket.close();
 }
 
 try {

@@ -5,6 +5,7 @@ import { createApp } from './src/app.js';
 import { initSockets } from './src/sockets/index.js';
 import { startJobs } from './src/jobs/index.js';
 import { initPush } from './src/services/push.js';
+import { refreshLegalVersions } from './src/services/legal.js';
 
 async function checkDatabase() {
   try {
@@ -17,10 +18,15 @@ async function checkDatabase() {
     console.error('Database has no tables. Run: npm run db:setup');
     process.exit(1);
   }
+  if (!(await db.schema.hasTable('legal_pages'))) {
+    console.error('Database is missing new tables. Run: npm run db:migrate');
+    process.exit(1);
+  }
 }
 
 await checkDatabase();
 await initPush();
+await refreshLegalVersions();
 
 const server = createServer(createApp());
 const io = initSockets(server);

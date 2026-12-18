@@ -40,6 +40,10 @@ export function adminUserDetail(u) {
     ageConfirmed: !!u.age_confirmed,
     ageConfirmedAt: iso(u.age_confirmed_at),
     hostOnlinePref: !!u.host_online_pref,
+    termsVersion: u.terms_version ?? null,
+    termsAcceptedAt: iso(u.terms_accepted_at),
+    hostAgreementVersion: u.host_agreement_version ?? null,
+    hostAgreementAcceptedAt: iso(u.host_agreement_accepted_at),
     updatedAt: iso(u.updated_at),
   };
 }

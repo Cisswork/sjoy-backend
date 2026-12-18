@@ -41,6 +41,12 @@ const PERMISSIONS = Object.freeze({
   'vip.manage': ['super_admin', 'finance'],
   // Making a live voice room free or paid (at the one standard entry fee).
   'rooms.entry': ['super_admin', 'moderator'],
+  // Terms, Privacy Policy, Community Guidelines, Host Agreement and Delete Account pages.
+  'legal.view': ALL,
+  'legal.edit': ['super_admin'],
+  // Help & Support tickets: read, reply, close and reopen.
+  'support.view': ALL,
+  'support.reply': ALL,
 });
 
 export const PERMISSION_NAMES = Object.freeze(Object.keys(PERMISSIONS));

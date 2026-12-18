@@ -6,6 +6,13 @@ export const iso = (d) => (d ? new Date(d).toISOString() : null);
 
 export const isVipActive = (u, now = new Date()) => !!u.vip_expires_at && new Date(u.vip_expires_at) > now;
 
+// The current Terms version, kept up to date by services/legal.js (it imports this file, so it
+// tells us instead of being imported here).
+let currentTermsVersion = 1;
+export const setCurrentTermsVersion = (v) => {
+  currentTermsVersion = v;
+};
+
 // The full account. Only ever sent to its owner.
 export function account(u) {
   return {
@@ -25,6 +32,10 @@ export function account(u) {
     hostVerification: u.host_verification,
     availability: u.availability,
     coinBalance: u.coin_balance,
+    termsAcceptedVersion: u.terms_version ?? null,
+    termsAcceptedAt: iso(u.terms_accepted_at),
+    // true: show the Terms again and call POST /me/terms-acceptance (new version, or never accepted).
+    mustAcceptTerms: (u.terms_version ?? 0) < currentTermsVersion,
     createdAt: iso(u.created_at),
     updatedAt: iso(u.updated_at),
   };

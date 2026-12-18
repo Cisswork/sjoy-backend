@@ -33,6 +33,9 @@ function serializeApplication(v, { withDocuments }) {
     rejectReason: v.reject_reason,
     submittedAt: iso(v.submitted_at),
     reviewedAt: iso(v.reviewed_at),
+    // The Host Agreement version ticked in this application (null: applied before it was asked).
+    agreementVersion: v.agreement_version ?? null,
+    agreementAcceptedAt: iso(v.agreement_accepted_at),
     // null when the admin's role may not see ID documents.
     documents: withDocuments
       ? Object.entries(DOCUMENTS).map(([kind, d]) => ({

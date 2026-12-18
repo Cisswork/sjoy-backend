@@ -59,7 +59,7 @@ const api = (method, p, opts) => send(method, p, opts);
 async function login() {
   const p = { countryIso: 'IN', dialCode: '91', phone: `9${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}` };
   await api('POST', '/auth/otp/send', { body: p });
-  const v = await api('POST', '/auth/otp/verify', { body: { ...p, code: OTP } });
+  const v = await api('POST', '/auth/otp/verify', { body: { ...p, code: OTP, acceptTerms: true } });
   if (v.status !== 200) throw new Error(`login failed ${JSON.stringify(v.body)}`);
   return { token: v.body.accessToken, id: v.body.account.id, phone: p.phone };
 }

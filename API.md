@@ -9,13 +9,19 @@ Backend for voice/video calls with hosts, random video match, chat with voice no
 
 **Login flow:** `POST /auth/otp/send` → `POST /auth/otp/verify` → send `Authorization: Bearer <accessToken>` on every call.
 The access token lasts 1 hour; on a 401 call `POST /auth/refresh` once and retry. Then `PATCH /me` (display name) and
-`POST /me/age-confirmation`, which calls, match, rooms and gifts need.
+`POST /me/age-confirmation`, which calls, match, rooms and gifts need. A new account must tick the Terms box: send `acceptTerms: true`
+with the code (TERMS_NOT_ACCEPTED otherwise).
+
+**Legal pages** (Terms, Privacy Policy, Community Guidelines, Host Agreement, Delete account) are web pages SJoy edits in the admin
+panel: open the `*Url` links from `GET /config` in a WebView. When SJoy publishes new Terms, `GET /me` has `mustAcceptTerms: true`:
+show the Terms with an "I agree" button (`POST /me/terms-acceptance`). Hosts: the same with `mustAcceptAgreement` in
+`GET /host/verification` and `POST /host/agreement-acceptance`.
 
 **Development server:** every number logs in with OTP **123456**. `/dev/*` routes (header `x-dev-key`) let you test
 without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
 While testing, new accounts may start with free coins (a "Welcome bonus (test)" wallet row); this is off in production.
 
-**Ids** are strings with a prefix: `usr_12`, `cnv_3`, `msg_41`, `call_7`, `off_9`, `room_3`, `gft_1`, `pkg_2`, `ord_15`, `led_30`, `pay_2`, `rpt_4`, `ntf_41`.
+**Ids** are strings with a prefix: `usr_12`, `cnv_3`, `msg_41`, `call_7`, `off_9`, `room_3`, `gft_1`, `pkg_2`, `ord_15`, `led_30`, `pay_2`, `rpt_4`, `ntf_41`, `tkt_8`, `tmsg_31`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
 
 **Lists** return `{ items, nextCursor }`, newest first. Pass `nextCursor` back as `?cursor=`; `null` means no more pages.
@@ -43,6 +49,8 @@ On app start, on resume and after the socket reconnects, call `GET /me/activity`
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
 | `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
 | `notification.new` | `{ notification: Notification, unreadCount }` | You: a new row in your notification list (update the list and the badge) |
+| `support.message` | `{ ticketId, message: SupportMessage }` | You: a new message in one of your support tickets (a reply from SJoy Support, or your own from another device) |
+| `support.ticket` | `{ ticket: SupportTicket }` | You: SJoy Support closed or reopened one of your tickets |
 | `host.verification` | `{ status, rejectReason? }` | You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me |
 | `host.availability` | `{ hostId, availability }` | Everyone (except accounts blocked either way): a host turned online, busy or offline; update the host list |
 
@@ -65,6 +73,8 @@ false shows "New message" instead of the chat text. Every type except `chat.mess
 | `account.status` | `status` | Account suspended, blocked or active again | `general` |
 | `account.warning` | - | Warning from SJoy after a report | `general` |
 | `report.reviewed` | - | A report you sent was reviewed | `general` |
+| `support.reply` | `ticketId` | SJoy Support replied in a Help & Support ticket (open the ticket) | `general` |
+| `support.closed` | `ticketId` | SJoy Support closed a ticket | `general` |
 | `test` | - | Test push from POST /dev/push/test | `general` |
 
 **Admin panel API** (`/admin/*`): separate login with email and password (`POST /admin/auth/login`), and its own token
@@ -106,6 +116,7 @@ is written to the audit log.
 | DELETE | [`/v1/me`](#delete-v1me--delete-my-account) | Delete my account |
 | POST | [`/v1/me/avatar`](#post-v1meavatar--upload-profile-photo) | Upload profile photo |
 | POST | [`/v1/me/age-confirmation`](#post-v1meage-confirmation--confirm-18) | Confirm 18+ |
+| POST | [`/v1/me/terms-acceptance`](#post-v1meterms-acceptance--accept-the-current-terms) | Accept the current Terms |
 | PUT | [`/v1/me/device`](#put-v1medevice--save-push-fcm-token) | Save push (FCM) token |
 | DELETE | [`/v1/me/device`](#delete-v1medevice--stop-push-to-this-device) | Stop push to this device |
 | GET | [`/v1/me/settings`](#get-v1mesettings--push-settings) | Push settings |
@@ -118,6 +129,7 @@ is written to the audit log.
 | --- | --- | --- |
 | GET | [`/v1/host/verification`](#get-v1hostverification--my-host-application-status) | My host application status |
 | POST | [`/v1/host/verification`](#post-v1hostverification--apply-to-become-a-host) | Apply to become a host |
+| POST | [`/v1/host/agreement-acceptance`](#post-v1hostagreement-acceptance--accept-the-current-host-agreement) | Accept the current Host Agreement |
 | PATCH | [`/v1/host/availability`](#patch-v1hostavailability--go-online--offline) | Go online / offline |
 | GET | [`/v1/host/earnings`](#get-v1hostearnings--earnings-balance-and-history) | Earnings balance and history |
 | GET | [`/v1/host/payouts`](#get-v1hostpayouts--my-payout-requests) | My payout requests |
@@ -224,6 +236,25 @@ is written to the audit log.
 | POST | [`/v1/notifications/{id}/read`](#post-v1notificationsidread--mark-one-read) | Mark one read |
 | POST | [`/v1/notifications/read-all`](#post-v1notificationsread-all--mark-all-read) | Mark all read |
 
+**Legal pages (Terms, Privacy, Guidelines, Host Agreement, Delete account)**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/pages`](#get-v1pages--legal-pages) | Legal pages |
+| GET | [`/v1/pages/{slug}`](#get-v1pagesslug--one-legal-page-as-html) | One legal page as HTML |
+
+**Help & Support**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/support/tickets`](#get-v1supporttickets--my-support-tickets) | My support tickets |
+| POST | [`/v1/support/tickets`](#post-v1supporttickets--open-a-ticket) | Open a ticket |
+| GET | [`/v1/support/tickets/{id}`](#get-v1supportticketsid--one-ticket) | One ticket |
+| GET | [`/v1/support/tickets/{id}/messages`](#get-v1supportticketsidmessages--ticket-messages) | Ticket messages |
+| POST | [`/v1/support/tickets/{id}/messages`](#post-v1supportticketsidmessages--write-in-a-ticket) | Write in a ticket |
+| POST | [`/v1/support/tickets/{id}/read`](#post-v1supportticketsidread--mark-replies-read) | Mark replies read |
+| POST | [`/v1/support/tickets/{id}/close`](#post-v1supportticketsidclose--close-my-ticket) | Close my ticket |
+
 **Media**
 
 | Method | Path | What |
@@ -316,6 +347,24 @@ is written to the audit log.
 | GET | [`/v1/admin/reports/{id}`](#get-v1adminreportsid--report-detail-with-evidence) | Report detail with evidence |
 | POST | [`/v1/admin/reports/{id}/review`](#post-v1adminreportsidreview--close-a-report-with-a-decision) | Close a report with a decision |
 
+**Admin: help & support**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/support/tickets`](#get-v1adminsupporttickets--support-tickets) | Support tickets |
+| GET | [`/v1/admin/support/tickets/{id}`](#get-v1adminsupportticketsid--ticket-with-its-messages) | Ticket with its messages |
+| POST | [`/v1/admin/support/tickets/{id}/messages`](#post-v1adminsupportticketsidmessages--reply) | Reply |
+| POST | [`/v1/admin/support/tickets/{id}/close`](#post-v1adminsupportticketsidclose--close-a-ticket) | Close a ticket |
+| POST | [`/v1/admin/support/tickets/{id}/reopen`](#post-v1adminsupportticketsidreopen--reopen-a-ticket) | Reopen a ticket |
+
+**Admin: legal pages**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/pages`](#get-v1adminpages--legal-pages) | Legal pages |
+| GET | [`/v1/admin/pages/{slug}`](#get-v1adminpagesslug--one-legal-page-for-the-editor) | One legal page (for the editor) |
+| PUT | [`/v1/admin/pages/{slug}`](#put-v1adminpagesslug--save-a-legal-page) | Save a legal page |
+
 **Admin: live calls and rooms**
 
 | Method | Path | What |
@@ -364,6 +413,7 @@ is written to the audit log.
 | `FORBIDDEN` | 403 | Not allowed for this account (message says why) |
 | `USER_BLOCKED` | 403 | One of the two users has blocked the other |
 | `HOST_NOT_APPROVED` | 403 | Needs an approved host account |
+| `TERMS_NOT_ACCEPTED` | 400 | Sign-up: a new account must accept the Terms & Conditions and Privacy Policy (send acceptTerms: true). The code is not used up: send it again with the box ticked |
 | `AGE_NOT_CONFIRMED` | 403 | Call POST /me/age-confirmation first |
 | `PROFILE_INCOMPLETE` | 403 | Set a display name first (PATCH /me) |
 | `ACCOUNT_SUSPENDED` | 403 | Account suspended by admin; only GET /me and logout work |
@@ -416,7 +466,7 @@ is written to the audit log.
 
 ### GET /v1/config — Prices and app settings
 
-Call rates, host share, VIP price and benefits, room fee. Changed by admin.
+Call rates, host share, VIP price and benefits, room fee, and the links to the legal web pages with their versions. Changed by admin.
 
 **Auth:** Public.
 
@@ -437,9 +487,13 @@ Call rates, host share, VIP price and benefits, room fee. Changed by admin.
   "roomEntryFeeCoins": null,
   "roomListenerLimit": null,
   "roomVipSeats": 0,
-  "termsUrl": "https://example.com/terms",
-  "privacyUrl": "https://example.com/privacy",
-  "guidelinesUrl": "https://example.com/community-guidelines",
+  "termsUrl": "https://sjoybackend.cyberimpulses.com/pages/terms",
+  "privacyUrl": "https://sjoybackend.cyberimpulses.com/pages/privacy",
+  "guidelinesUrl": "https://sjoybackend.cyberimpulses.com/pages/guidelines",
+  "hostAgreementUrl": "https://sjoybackend.cyberimpulses.com/pages/host-agreement",
+  "deleteAccountUrl": "https://sjoybackend.cyberimpulses.com/pages/delete-account",
+  "termsVersion": 1,
+  "hostAgreementVersion": 1,
   "supportEmail": "support@example.com"
 }
 ```
@@ -487,6 +541,8 @@ Development server: the code is always **123456** (OTP_DEV_CODE) and is printed 
 
 Creates the account on first login. After 5 wrong codes, request a new code.
 
+**Terms:** show an "I agree to the Terms & Conditions and Privacy Policy" checkbox (links: termsUrl and privacyUrl from GET /config) on the login screen and send `acceptTerms: true`. A **new** number without it gets TERMS_NOT_ACCEPTED (the code stays valid: send it again with the box ticked). An existing account logs in without it; when it is sent, the account accepts the current version (mustAcceptTerms turns false).
+
 **Auth:** Public.
 
 **Rate limit:** 60 per 15 minutes per IP.
@@ -499,13 +555,15 @@ Creates the account on first login. After 5 wrong codes, request a new code.
 | `dialCode` | string | yes | Country calling code, digits only (a number is also accepted). Must match countryIso; e.g. `91` |
 | `phone` | string | yes | Digits only, no leading 0. India: 10 digits starting 6-9. Others: 6-15 digits; e.g. `9876543210` |
 | `code` | string | yes | 6 digits; e.g. `123456` |
+| `acceptTerms` | boolean | no | The Terms checkbox. Needed to create an account; e.g. `true` |
 
 ```json
 {
   "countryIso": "IN",
   "dialCode": "91",
   "phone": "9876543210",
-  "code": "123456"
+  "code": "123456",
+  "acceptTerms": true
 }
 ```
 
@@ -533,13 +591,16 @@ Creates the account on first login. After 5 wrong codes, request a new code.
     "hostVerification": "none",
     "availability": "offline",
     "coinBalance": 250,
+    "termsAcceptedVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "mustAcceptTerms": false,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "updatedAt": "2026-12-11T06:35:00.000Z"
   }
 }
 ```
 
-**Errors:** `VALIDATION` (400), `OTP_INVALID` (401), `OTP_EXPIRED` (401), `ACCOUNT_DELETED` (403), `TOO_MANY_REQUESTS` (429)
+**Errors:** `VALIDATION` (400), `TERMS_NOT_ACCEPTED` (400), `OTP_INVALID` (401), `OTP_EXPIRED` (401), `ACCOUNT_DELETED` (403), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/auth/refresh — Get new tokens
 
@@ -616,6 +677,9 @@ Use status to show a suspended/blocked screen.
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "termsAcceptedVersion": 1,
+  "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "mustAcceptTerms": false,
   "createdAt": "2026-12-11T06:30:00.000Z",
   "updatedAt": "2026-12-11T06:35:00.000Z"
 }
@@ -665,6 +729,9 @@ Send only the fields to change. A display name is needed before calls, match, ro
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "termsAcceptedVersion": 1,
+  "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "mustAcceptTerms": false,
   "createdAt": "2026-12-11T06:30:00.000Z",
   "updatedAt": "2026-12-11T06:35:00.000Z"
 }
@@ -722,6 +789,9 @@ JPEG or PNG, max 5 MB. The real file type is checked, not the file name.
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "termsAcceptedVersion": 1,
+  "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "mustAcceptTerms": false,
   "createdAt": "2026-12-11T06:30:00.000Z",
   "updatedAt": "2026-12-11T06:35:00.000Z"
 }
@@ -767,12 +837,63 @@ Needed once before calls, random match, joining rooms, sending gifts and the hos
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "termsAcceptedVersion": 1,
+  "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "mustAcceptTerms": false,
   "createdAt": "2026-12-11T06:30:00.000Z",
   "updatedAt": "2026-12-11T06:35:00.000Z"
 }
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/me/terms-acceptance — Accept the current Terms
+
+For an account with mustAcceptTerms true (new Terms were published): show the Terms page with an "I agree" button and call this. Accepting a version the account already accepted keeps the first time. Works for suspended accounts too.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `accepted` | "true" | yes |  |
+
+```json
+{
+  "accepted": true
+}
+```
+
+**Response 200** — [Account](#account)
+
+```json
+{
+  "id": "usr_12",
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "displayName": "Asha",
+  "bio": "Hello there",
+  "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/3f2a9c0d1e5b4a7c8d9e0f1a2b3c4d5e.jpg",
+  "gender": "female",
+  "ageConfirmed": true,
+  "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+  "status": "active",
+  "isVip": false,
+  "vipExpiresAt": null,
+  "hostVerification": "none",
+  "availability": "offline",
+  "coinBalance": 250,
+  "termsAcceptedVersion": 1,
+  "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "mustAcceptTerms": false,
+  "createdAt": "2026-12-11T06:30:00.000Z",
+  "updatedAt": "2026-12-11T06:35:00.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
 
 ### PUT /v1/me/device — Save push (FCM) token
 
@@ -945,7 +1066,11 @@ What is still open for you: your ringing or active call, and the live room you h
   "gender": "female",
   "rejectReason": null,
   "submittedAt": "2026-12-11T06:30:00.000Z",
-  "reviewedAt": null
+  "reviewedAt": null,
+  "agreementVersion": 1,
+  "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "currentAgreementVersion": 1,
+  "mustAcceptAgreement": false
 }
 ```
 
@@ -953,7 +1078,7 @@ What is still open for you: your ringing or active call, and the live room you h
 
 ### POST /v1/host/verification — Apply to become a host
 
-Allowed when your host status is none or rejected, you have a display name and you confirmed 18+. Documents are stored privately (never public). An admin approves or rejects; the app then gets the socket event host.verification.
+Allowed when your host status is none or rejected, you have a display name and you confirmed 18+. Show the Host Agreement (hostAgreementUrl in GET /config) with an "I agree" checkbox; without it the answer is VALIDATION ("Please accept the Host Agreement to apply"). Documents are stored privately (never public). An admin approves or rejects; the app then gets the socket event host.verification.
 
 **Auth:** Bearer token, active account.
 
@@ -964,6 +1089,7 @@ Allowed when your host status is none or rejected, you have a display name and y
 | `fullName` | string | yes | Name as on the ID; 2-64 characters; e.g. `Maya Rao` |
 | `age` | integer | yes | 18 to 80; e.g. `24` |
 | `gender` | "female" \| "male" \| "other" | no | Optional |
+| `agreementAccepted` | string | yes | The Host Agreement checkbox: "true" (also accepted: "1", "on"); e.g. `true` |
 | `identity` | file | yes | ID document: JPEG, PNG or PDF, max 8 MB |
 | `ageProof` | file | yes | Age proof: JPEG, PNG or PDF, max 8 MB |
 
@@ -977,11 +1103,53 @@ Allowed when your host status is none or rejected, you have a display name and y
   "gender": "female",
   "rejectReason": null,
   "submittedAt": "2026-12-11T06:30:00.000Z",
-  "reviewedAt": null
+  "reviewedAt": null,
+  "agreementVersion": 1,
+  "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "currentAgreementVersion": 1,
+  "mustAcceptAgreement": false
 }
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `PROFILE_INCOMPLETE` (403), `AGE_NOT_CONFIRMED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `ALREADY_PENDING` (409), `ALREADY_APPROVED` (409)
+
+### POST /v1/host/agreement-acceptance — Accept the current Host Agreement
+
+When GET /host/verification has mustAcceptAgreement true (SJoy published a new Host Agreement): show it with an "I agree" button and call this. INVALID_STATE without a pending or approved application (the agreement is accepted with the form).
+
+**Auth:** Bearer token, active account.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `accepted` | "true" | yes |  |
+
+```json
+{
+  "accepted": true
+}
+```
+
+**Response 200** — [Verification](#verification)
+
+```json
+{
+  "status": "pending",
+  "age": 24,
+  "fullName": "Maya Rao",
+  "gender": "female",
+  "rejectReason": null,
+  "submittedAt": "2026-12-11T06:30:00.000Z",
+  "reviewedAt": null,
+  "agreementVersion": 1,
+  "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "currentAgreementVersion": 1,
+  "mustAcceptAgreement": false
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `INVALID_STATE` (409)
 
 ### PATCH /v1/host/availability — Go online / offline
 
@@ -1021,6 +1189,9 @@ Only online or offline. While in a call or live room the server shows busy.
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "termsAcceptedVersion": 1,
+  "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "mustAcceptTerms": false,
   "createdAt": "2026-12-11T06:30:00.000Z",
   "updatedAt": "2026-12-11T06:35:00.000Z"
 }
@@ -3033,6 +3204,316 @@ Already read: nothing changes. NOT_FOUND for an unknown id or someone else's.
 
 **Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
 
+## Legal pages (Terms, Privacy, Guidelines, Host Agreement, Delete account)
+
+### GET /v1/pages — Legal pages
+
+The pages SJoy writes in the admin panel. Open `url` in a WebView (no login needed); the same links are in GET /config.
+
+**Auth:** Public.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "slug": "terms",
+      "title": "Terms & Conditions",
+      "url": "https://sjoybackend.cyberimpulses.com/pages/terms",
+      "version": 1,
+      "updatedAt": "2026-12-18T10:00:00.000Z"
+    }
+  ]
+}
+```
+
+### GET /v1/pages/{slug} — One legal page as HTML
+
+For an app that shows the page natively instead of in a WebView: `html` is the page body (headings, paragraphs, lists, links), no <html> wrapper and no scripts. The whole styled page (light and dark mode) is at `url` (`/pages/{slug}` on the same host, outside /v1).
+
+**Auth:** Public.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `slug` | "terms" \| "privacy" \| "guidelines" \| "host-agreement" \| "delete-account" | yes | terms, privacy, guidelines, host-agreement or delete-account |
+
+**Response 200**
+
+```json
+{
+  "slug": "terms",
+  "title": "Terms & Conditions",
+  "url": "https://sjoybackend.cyberimpulses.com/pages/terms",
+  "version": 1,
+  "updatedAt": "2026-12-18T10:00:00.000Z",
+  "html": "<h2>1. Who can use SJoy</h2><p>You must be 18 or older.</p>"
+}
+```
+
+**Errors:** `NOT_FOUND` (404)
+
+## Help & Support
+
+### GET /v1/support/tickets — My support tickets
+
+Newest first. Badge: add up unreadCount. Works for suspended and blocked accounts (so they can ask why).
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "open" \| "closed" | no | Only open or only closed tickets |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 20 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "tkt_8",
+      "subject": "Coins not added",
+      "category": "payment",
+      "status": "open",
+      "lastMessage": {
+        "sender": "user",
+        "text": "Sorry! We are checking your payment.",
+        "createdAt": "2026-12-18T10:20:00.000Z"
+      },
+      "unreadCount": 1,
+      "createdAt": "2026-12-18T10:00:00.000Z",
+      "lastMessageAt": "2026-12-18T10:20:00.000Z",
+      "closedAt": null,
+      "closedBy": null
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+### POST /v1/support/tickets — Open a ticket
+
+Starts a conversation with the SJoy team, with the first message. At most 3 open tickets per account (INVALID_STATE): write in one of them or close one.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Rate limit:** 10 per hour.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `subject` | string | yes | 3-120 characters; e.g. `Coins not added` |
+| `category` | "account" \| "payment" \| "calls" \| "host" \| "safety" \| "other" | yes | account, payment, calls, host (host program and payouts), safety, other |
+| `message` | string | yes | 5-2000 characters; e.g. `I paid 99 but got no coins. Order ord_15` |
+
+```json
+{
+  "subject": "Coins not added",
+  "category": "payment",
+  "message": "I paid 99 but got no coins. Order ord_15"
+}
+```
+
+**Response 200** — [SupportTicket](#supportticket)
+
+```json
+{
+  "id": "tkt_8",
+  "subject": "Coins not added",
+  "category": "payment",
+  "status": "open",
+  "lastMessage": {
+    "sender": "user",
+    "text": "Sorry! We are checking your payment.",
+    "createdAt": "2026-12-18T10:20:00.000Z"
+  },
+  "unreadCount": 1,
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "lastMessageAt": "2026-12-18T10:20:00.000Z",
+  "closedAt": null,
+  "closedBy": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/support/tickets/{id} — One ticket
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Response 200** — [SupportTicket](#supportticket)
+
+```json
+{
+  "id": "tkt_8",
+  "subject": "Coins not added",
+  "category": "payment",
+  "status": "open",
+  "lastMessage": {
+    "sender": "user",
+    "text": "Sorry! We are checking your payment.",
+    "createdAt": "2026-12-18T10:20:00.000Z"
+  },
+  "unreadCount": 1,
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "lastMessageAt": "2026-12-18T10:20:00.000Z",
+  "closedAt": null,
+  "closedBy": null
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### GET /v1/support/tickets/{id}/messages — Ticket messages
+
+Newest first, like chat. While the screen is open, `support.message` brings new ones.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-100; 1 to 100; default 30 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "tmsg_31",
+      "sender": "admin",
+      "senderName": "SJoy Support",
+      "text": "Sorry! We are checking your payment.",
+      "createdAt": "2026-12-18T10:20:00.000Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/support/tickets/{id}/messages — Write in a ticket
+
+Writing in a closed ticket opens it again. Your other devices get it as `support.message`.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Rate limit:** 30 per minute.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `text` | string | yes | 0-2000 characters; e.g. `Order ord_15` |
+
+```json
+{
+  "text": "Order ord_15"
+}
+```
+
+**Response 200** — [SupportMessage](#supportmessage)
+
+```json
+{
+  "id": "tmsg_31",
+  "sender": "admin",
+  "senderName": "SJoy Support",
+  "text": "Sorry! We are checking your payment.",
+  "createdAt": "2026-12-18T10:20:00.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/support/tickets/{id}/read — Mark replies read
+
+Call when the ticket screen shows the newest message. unreadCount turns 0.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/support/tickets/{id}/close — Close my ticket
+
+When the problem is solved. Writing in it later opens it again.
+
+**Auth:** Bearer token. Works for suspended and blocked accounts too.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Response 200** — [SupportTicket](#supportticket)
+
+```json
+{
+  "id": "tkt_8",
+  "subject": "Coins not added",
+  "category": "payment",
+  "status": "open",
+  "lastMessage": {
+    "sender": "user",
+    "text": "Sorry! We are checking your payment.",
+    "createdAt": "2026-12-18T10:20:00.000Z"
+  },
+  "unreadCount": 1,
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "lastMessageAt": "2026-12-18T10:20:00.000Z",
+  "closedAt": null,
+  "closedBy": null
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
 ## Media
 
 ### GET /v1/media/voice/{name} — Voice note file (signed link)
@@ -3365,6 +3846,10 @@ Newest first. `q` finds a usr_ id, phone digits (with or without the country cod
     "gender": "female",
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3728,6 +4213,10 @@ Suspend or block ends their calls (end reason "admin"), their room (room.ended r
     "gender": "female",
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3813,6 +4302,10 @@ For refunds and fixing mistakes. The user sees a wallet row ("Refund", "Coins ad
     "gender": "female",
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -3886,6 +4379,10 @@ activate adds days to a running membership, or starts one now (default days: vip
     "gender": "female",
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -4013,6 +4510,10 @@ Users who applied, with their latest application. Pending comes oldest first (a 
     "gender": "female",
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -4025,6 +4526,8 @@ Users who applied, with their latest application. Pending comes oldest first (a 
     "submittedAt": "2026-12-11T06:30:00.000Z",
     "reviewedAt": null,
     "gender": "female",
+    "agreementVersion": 1,
+    "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
     "documents": [
       {
         "kind": "identity",
@@ -4043,6 +4546,8 @@ Users who applied, with their latest application. Pending comes oldest first (a 
       "submittedAt": "2026-12-11T06:30:00.000Z",
       "reviewedAt": null,
       "gender": "female",
+      "agreementVersion": 1,
+      "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
       "documents": [
         {
           "kind": "identity",
@@ -4106,6 +4611,10 @@ The user becomes a host (offline until they go online). Sends a push.
     "gender": "female",
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -4118,6 +4627,8 @@ The user becomes a host (offline until they go online). Sends a push.
     "submittedAt": "2026-12-11T06:30:00.000Z",
     "reviewedAt": null,
     "gender": "female",
+    "agreementVersion": 1,
+    "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
     "documents": [
       {
         "kind": "identity",
@@ -4136,6 +4647,8 @@ The user becomes a host (offline until they go online). Sends a push.
       "submittedAt": "2026-12-11T06:30:00.000Z",
       "reviewedAt": null,
       "gender": "female",
+      "agreementVersion": 1,
+      "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
       "documents": [
         {
           "kind": "identity",
@@ -4211,6 +4724,10 @@ The app shows the reason; the user can apply again. Sends a push.
     "gender": "female",
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
     "hostOnlinePref": false,
     "updatedAt": "2026-12-11T06:30:00.000Z"
   },
@@ -4223,6 +4740,8 @@ The app shows the reason; the user can apply again. Sends a push.
     "submittedAt": "2026-12-11T06:30:00.000Z",
     "reviewedAt": null,
     "gender": "female",
+    "agreementVersion": 1,
+    "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
     "documents": [
       {
         "kind": "identity",
@@ -4241,6 +4760,8 @@ The app shows the reason; the user can apply again. Sends a push.
       "submittedAt": "2026-12-11T06:30:00.000Z",
       "reviewedAt": null,
       "gender": "female",
+      "agreementVersion": 1,
+      "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
       "documents": [
         {
           "kind": "identity",
@@ -4623,9 +5144,6 @@ Newest first. `q` finds an ord_ id, a Razorpay order_ or pay_ id, or the buyer b
     "roomEntryFeeCoins": 20,
     "roomListenerLimit": 50,
     "roomVipSeats": 5,
-    "termsUrl": "https://example.com/terms",
-    "privacyUrl": "https://example.com/privacy",
-    "guidelinesUrl": "https://example.com/community-guidelines",
     "supportEmail": "support@example.com"
   },
   "updatedAt": "2026-12-11T09:15:00.000Z"
@@ -4656,9 +5174,6 @@ Send only what changes. Calls, room entries, gifts and orders already started ke
 | `roomEntryFeeCoins` | integer \| null | no | 1 to 100000; e.g. `20` |
 | `roomListenerLimit` | integer \| null | no | null = no limit; 2 to 10000; e.g. `50` |
 | `roomVipSeats` | integer | no | Must be less than roomListenerLimit; 0 to 10000; e.g. `5` |
-| `termsUrl` | string \| null | no | Full https:// link; null removes it; 0-500 characters; e.g. `https://example.com/terms` |
-| `privacyUrl` | string \| null | no | Full https:// link; null removes it; 0-500 characters; e.g. `https://example.com/privacy` |
-| `guidelinesUrl` | string \| null | no | Full https:// link; null removes it; 0-500 characters; e.g. `https://example.com/community-guidelines` |
 | `supportEmail` | string \| null | no | An email address; null removes it; 0-120 characters; e.g. `support@example.com` |
 
 ```json
@@ -4675,9 +5190,6 @@ Send only what changes. Calls, room entries, gifts and orders already started ke
   "roomEntryFeeCoins": 20,
   "roomListenerLimit": 50,
   "roomVipSeats": 5,
-  "termsUrl": "https://example.com/terms",
-  "privacyUrl": "https://example.com/privacy",
-  "guidelinesUrl": "https://example.com/community-guidelines",
   "supportEmail": "support@example.com"
 }
 ```
@@ -4699,9 +5211,6 @@ Send only what changes. Calls, room entries, gifts and orders already started ke
     "roomEntryFeeCoins": 20,
     "roomListenerLimit": 50,
     "roomVipSeats": 5,
-    "termsUrl": "https://example.com/terms",
-    "privacyUrl": "https://example.com/privacy",
-    "guidelinesUrl": "https://example.com/community-guidelines",
     "supportEmail": "support@example.com"
   },
   "updatedAt": "2026-12-11T09:15:00.000Z"
@@ -5507,6 +6016,536 @@ dismissed: nothing to do. warned: the person gets `message` as a push and the `a
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
 
+## Admin: help & support
+
+### GET /v1/admin/support/tickets — Support tickets
+
+Open (default): tickets waiting for a reply first, the longest wait first. Closed and all: latest message first.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "open" \| "closed" \| "all" | no | default open |
+| `waiting` | "true" \| "false" | no | true = only open tickets the team owes a reply (the sidebar badge) |
+| `category` | "account" \| "payment" \| "calls" \| "host" \| "safety" \| "other" | no |  |
+| `user` | string | no | One user's tickets; e.g. `usr_12` |
+| `q` | string | no | Ticket id (tkt_8), user id (usr_12), or part of the subject, name or phone |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 25 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "tkt_8",
+      "subject": "Coins not added",
+      "category": "payment",
+      "status": "open",
+      "lastMessage": {
+        "sender": "user",
+        "text": "My coins did not arrive",
+        "createdAt": "2026-12-11T06:30:00.000Z"
+      },
+      "unreadCount": 1,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "lastMessageAt": "2026-12-11T06:30:00.000Z",
+      "closedAt": null,
+      "closedBy": null,
+      "user": {
+        "id": "usr_12",
+        "displayName": "Asha",
+        "status": "active",
+        "isHost": false
+      },
+      "waitingForReply": true,
+      "closedByAdmin": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      }
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+### GET /v1/admin/support/tickets/{id} — Ticket with its messages
+
+Opening it marks the user's messages read for the team.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Response 200** — [AdminTicketView](#adminticketview)
+
+```json
+{
+  "ticket": {
+    "id": "tkt_8",
+    "subject": "Coins not added",
+    "category": "payment",
+    "status": "open",
+    "lastMessage": {
+      "sender": "user",
+      "text": "My coins did not arrive",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    },
+    "unreadCount": 1,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "lastMessageAt": "2026-12-11T06:30:00.000Z",
+    "closedAt": null,
+    "closedBy": null,
+    "user": {
+      "id": "usr_12",
+      "displayName": "Asha",
+      "status": "active",
+      "isHost": false
+    },
+    "waitingForReply": true,
+    "closedByAdmin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    }
+  },
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "deletedAt": null,
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "messages": [
+    {
+      "id": "tmsg_31",
+      "sender": "user",
+      "senderName": null,
+      "text": "My coins did not arrive",
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "admin": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      }
+    }
+  ],
+  "hasOlder": false
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/admin/support/tickets/{id}/messages — Reply
+
+The user sees it from "SJoy Support" (never the admin name): socket support.message, a push and a row in the notification list (support.reply). Replying to a closed ticket opens it again.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Rate limit:** 60 per minute per admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `text` | string | yes | 0-2000 characters; e.g. `Sorry! We are checking your payment.` |
+
+```json
+{
+  "text": "Sorry! We are checking your payment."
+}
+```
+
+**Response 200** — [AdminTicketView](#adminticketview)
+
+```json
+{
+  "ticket": {
+    "id": "tkt_8",
+    "subject": "Coins not added",
+    "category": "payment",
+    "status": "open",
+    "lastMessage": {
+      "sender": "user",
+      "text": "My coins did not arrive",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    },
+    "unreadCount": 1,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "lastMessageAt": "2026-12-11T06:30:00.000Z",
+    "closedAt": null,
+    "closedBy": null,
+    "user": {
+      "id": "usr_12",
+      "displayName": "Asha",
+      "status": "active",
+      "isHost": false
+    },
+    "waitingForReply": true,
+    "closedByAdmin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    }
+  },
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "deletedAt": null,
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "messages": [
+    {
+      "id": "tmsg_31",
+      "sender": "user",
+      "senderName": null,
+      "text": "My coins did not arrive",
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "admin": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      }
+    }
+  ],
+  "hasOlder": false
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/admin/support/tickets/{id}/close — Close a ticket
+
+The user gets support.ticket, a push and a list row (support.closed). They can still write in it, which opens it again. Audit: support.close.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Response 200** — [AdminTicketView](#adminticketview)
+
+```json
+{
+  "ticket": {
+    "id": "tkt_8",
+    "subject": "Coins not added",
+    "category": "payment",
+    "status": "open",
+    "lastMessage": {
+      "sender": "user",
+      "text": "My coins did not arrive",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    },
+    "unreadCount": 1,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "lastMessageAt": "2026-12-11T06:30:00.000Z",
+    "closedAt": null,
+    "closedBy": null,
+    "user": {
+      "id": "usr_12",
+      "displayName": "Asha",
+      "status": "active",
+      "isHost": false
+    },
+    "waitingForReply": true,
+    "closedByAdmin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    }
+  },
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "deletedAt": null,
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "messages": [
+    {
+      "id": "tmsg_31",
+      "sender": "user",
+      "senderName": null,
+      "text": "My coins did not arrive",
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "admin": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      }
+    }
+  ],
+  "hasOlder": false
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/support/tickets/{id}/reopen — Reopen a ticket
+
+The user gets support.ticket. Audit: support.reopen.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Ticket id; e.g. `tkt_1` |
+
+**Response 200** — [AdminTicketView](#adminticketview)
+
+```json
+{
+  "ticket": {
+    "id": "tkt_8",
+    "subject": "Coins not added",
+    "category": "payment",
+    "status": "open",
+    "lastMessage": {
+      "sender": "user",
+      "text": "My coins did not arrive",
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    },
+    "unreadCount": 1,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "lastMessageAt": "2026-12-11T06:30:00.000Z",
+    "closedAt": null,
+    "closedBy": null,
+    "user": {
+      "id": "usr_12",
+      "displayName": "Asha",
+      "status": "active",
+      "isHost": false
+    },
+    "waitingForReply": true,
+    "closedByAdmin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    }
+  },
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "deletedAt": null,
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "messages": [
+    {
+      "id": "tmsg_31",
+      "sender": "user",
+      "senderName": null,
+      "text": "My coins did not arrive",
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "admin": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      }
+    }
+  ],
+  "hasOlder": false
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+## Admin: legal pages
+
+### GET /v1/admin/pages — Legal pages
+
+Terms & Conditions, Privacy Policy, Community Guidelines, Host Agreement and Delete account: the pages the app opens in a WebView.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "slug": "terms",
+      "title": "Terms & Conditions",
+      "url": "https://sjoybackend.cyberimpulses.com/pages/terms",
+      "version": 1,
+      "updatedAt": "2026-12-11T06:30:00.000Z",
+      "acceptance": true
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
+
+### GET /v1/admin/pages/{slug} — One legal page (for the editor)
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `slug` | "terms" \| "privacy" \| "guidelines" \| "host-agreement" \| "delete-account" | yes |  |
+
+**Response 200** — [AdminLegalPageDetail](#adminlegalpagedetail)
+
+```json
+{
+  "slug": "terms",
+  "title": "Terms & Conditions",
+  "url": "https://sjoybackend.cyberimpulses.com/pages/terms",
+  "version": 1,
+  "updatedAt": "2026-12-11T06:30:00.000Z",
+  "acceptance": true,
+  "content": "## 1. Who can use SJoy\nYou must be **18 or older**.",
+  "html": "<h2>1. Who can use SJoy</h2><p>You must be <strong>18 or older</strong>.</p>",
+  "document": "<!DOCTYPE html><html lang=\"en\">...",
+  "updatedBy": {
+    "id": "adm_1",
+    "name": "Riya",
+    "email": "owner@example.com"
+  }
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### PUT /v1/admin/pages/{slug} — Save a legal page
+
+The text is Markdown: `## Heading`, `### Small heading`, `**bold**`, `*italic*`, `- list`, `1. list`, `[text](https://...)`, `---`. HTML is shown as text, never run. `{{supportEmail}}` becomes the support email from settings. The app sees the change at once. newVersion (terms and host-agreement only) raises the version: every user (or host) must accept the page again (mustAcceptTerms / mustAcceptAgreement). Leave it off for small fixes. Written to the audit log (page.update: title, version and text length before and after).
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Rate limit:** 30 per minute per admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `slug` | "terms" \| "privacy" \| "guidelines" \| "host-agreement" \| "delete-account" | yes |  |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `title` | string | yes | 2-120 characters; e.g. `Terms & Conditions` |
+| `content` | string | yes | 20-100000 characters; e.g. `## 1. Who can use SJoy You must be **18 or older**.` |
+| `newVersion` | boolean | no | Only for terms and host-agreement (VALIDATION on the others); e.g. `false` |
+
+```json
+{
+  "title": "Terms & Conditions",
+  "content": "## 1. Who can use SJoy\nYou must be **18 or older**.",
+  "newVersion": false
+}
+```
+
+**Response 200** — [AdminLegalPageDetail](#adminlegalpagedetail)
+
+```json
+{
+  "slug": "terms",
+  "title": "Terms & Conditions",
+  "url": "https://sjoybackend.cyberimpulses.com/pages/terms",
+  "version": 1,
+  "updatedAt": "2026-12-11T06:30:00.000Z",
+  "acceptance": true,
+  "content": "## 1. Who can use SJoy\nYou must be **18 or older**.",
+  "html": "<h2>1. Who can use SJoy</h2><p>You must be <strong>18 or older</strong>.</p>",
+  "document": "<!DOCTYPE html><html lang=\"en\">...",
+  "updatedBy": {
+    "id": "adm_1",
+    "name": "Riya",
+    "email": "owner@example.com"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
 ## Admin: live calls and rooms
 
 ### GET /v1/admin/live — Calls and voice rooms happening now
@@ -5741,8 +6780,8 @@ Every admin action, newest first.
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" | no |  |
-| `target` | string | no | Id of what was changed: usr_, kyc_, adm_, pay_, pkg_, gft_, rpt_, call_ or room_; e.g. `usr_12` |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" | no |  |
+| `target` | string | no | Id of what was changed: usr_, kyc_, adm_, pay_, pkg_, gft_, rpt_, call_, room_ or tkt_; e.g. `usr_12` |
 | `admin` | string | no | Who did it; e.g. `adm_1` |
 | `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
 | `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 50 |
@@ -5806,7 +6845,11 @@ Every admin action, newest first.
   "gender": "female",
   "rejectReason": null,
   "submittedAt": "2026-12-11T06:30:00.000Z",
-  "reviewedAt": null
+  "reviewedAt": null,
+  "agreementVersion": 1,
+  "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "currentAgreementVersion": 1,
+  "mustAcceptAgreement": false
 }
 ```
 
@@ -5844,7 +6887,11 @@ Every admin action, newest first.
   "gender": "female",
   "rejectReason": null,
   "submittedAt": "2026-12-11T06:30:00.000Z",
-  "reviewedAt": null
+  "reviewedAt": null,
+  "agreementVersion": 1,
+  "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "currentAgreementVersion": 1,
+  "mustAcceptAgreement": false
 }
 ```
 
@@ -6099,6 +7146,9 @@ Suspend or block also ends their calls, room and match search, and disconnects t
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "termsAcceptedVersion": 1,
+  "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+  "mustAcceptTerms": false,
   "createdAt": "2026-12-11T06:30:00.000Z",
   "updatedAt": "2026-12-11T06:35:00.000Z"
 }
@@ -6339,9 +7389,13 @@ Send at least one field.
   "roomEntryFeeCoins": null,
   "roomListenerLimit": null,
   "roomVipSeats": 0,
-  "termsUrl": "https://example.com/terms",
-  "privacyUrl": "https://example.com/privacy",
-  "guidelinesUrl": "https://example.com/community-guidelines",
+  "termsUrl": "https://sjoybackend.cyberimpulses.com/pages/terms",
+  "privacyUrl": "https://sjoybackend.cyberimpulses.com/pages/privacy",
+  "guidelinesUrl": "https://sjoybackend.cyberimpulses.com/pages/guidelines",
+  "hostAgreementUrl": "https://sjoybackend.cyberimpulses.com/pages/host-agreement",
+  "deleteAccountUrl": "https://sjoybackend.cyberimpulses.com/pages/delete-account",
+  "termsVersion": 1,
+  "hostAgreementVersion": 1,
   "supportEmail": "support@example.com"
 }
 ```
@@ -6355,7 +7409,7 @@ Send at least one field.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `error` | object | yes |  |
-| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "VIP_SEATS_ONLY" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "PAYMENT_PROVIDER_ERROR" \| "SMS_NOT_CONFIGURED" | yes |  |
+| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "TERMS_NOT_ACCEPTED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "VIP_SEATS_ONLY" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "PAYMENT_PROVIDER_ERROR" \| "SMS_NOT_CONFIGURED" | yes |  |
 | `error.message` | string | yes | e.g. `phone is required` |
 
 ### Ok
@@ -6386,6 +7440,9 @@ Your own account. Never shown to other users.
 | `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
 | `availability` | "online" \| "offline" \| "busy" | yes | Hosts only. "busy" is set by the server during a call or a live room |
 | `coinBalance` | integer | yes | e.g. `250` |
+| `termsAcceptedVersion` | integer \| null | yes | Version of the Terms & Conditions this account accepted; null for accounts from before the Terms existed; e.g. `1` |
+| `termsAcceptedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `mustAcceptTerms` | boolean | yes | true when SJoy published new Terms (or the account never accepted them): show the Terms (termsUrl in GET /config) with an "I agree" button that calls POST /me/terms-acceptance; e.g. `false` |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `updatedAt` | string | yes | e.g. `2026-12-11T06:35:00.000Z` |
 
@@ -6419,7 +7476,7 @@ One row of the in-app notification list.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `ntf_41` |
-| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
+| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "support.reply" \| "support.closed" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
 | `title` | string | yes | e.g. `Missed voice call` |
 | `body` | string | yes | e.g. `Asha tried to call you` |
 | `createdAt` | string | yes | e.g. `2026-12-18T10:05:00.000Z` |
@@ -6500,6 +7557,10 @@ Your latest host application. The ID documents are never sent back (they stay pr
 | `rejectReason` | string \| null | yes | Only when status is rejected |
 | `submittedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `reviewedAt` | string \| null | yes | When an admin approved or rejected it |
+| `agreementVersion` | integer \| null | yes | Version of the Host Agreement accepted (with the application, or later with POST /host/agreement-acceptance); e.g. `1` |
+| `agreementAcceptedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `currentAgreementVersion` | integer | yes | The Host Agreement version in force now; e.g. `1` |
+| `mustAcceptAgreement` | boolean | yes | true when the application is pending or approved but the current Host Agreement is not accepted: show it (hostAgreementUrl in GET /config) and call POST /host/agreement-acceptance. Always false with status none or rejected (the next application form accepts it); e.g. `false` |
 
 ### Session
 
@@ -6813,10 +7874,55 @@ Pass these to razorpay_flutter `open()`. The key secret never leaves the server.
 | `roomEntryFeeCoins` | integer \| null | yes | Fee for rooms marked paid; null = no paid rooms |
 | `roomListenerLimit` | integer \| null | yes | Most listeners one room can hold; null = no limit |
 | `roomVipSeats` | integer | yes | Of those, the last seats only VIP members can take (VIP priority access); 0 without a limit; e.g. `0` |
-| `termsUrl` | string \| null | yes | Terms & Conditions page; null until set; e.g. `https://example.com/terms` |
-| `privacyUrl` | string \| null | yes | Privacy Policy page; null until set; e.g. `https://example.com/privacy` |
-| `guidelinesUrl` | string \| null | yes | Community guidelines page; null until set; e.g. `https://example.com/community-guidelines` |
-| `supportEmail` | string \| null | yes | Where users write for help (suspended accounts, payouts); null until set; e.g. `support@example.com` |
+| `termsUrl` | string | yes | Terms & Conditions web page (open in a WebView). Pages are written by SJoy in the admin panel; e.g. `https://sjoybackend.cyberimpulses.com/pages/terms` |
+| `privacyUrl` | string | yes | Privacy Policy web page; e.g. `https://sjoybackend.cyberimpulses.com/pages/privacy` |
+| `guidelinesUrl` | string | yes | Community Guidelines web page; e.g. `https://sjoybackend.cyberimpulses.com/pages/guidelines` |
+| `hostAgreementUrl` | string | yes | Host Agreement web page (show it on the host application form); e.g. `https://sjoybackend.cyberimpulses.com/pages/host-agreement` |
+| `deleteAccountUrl` | string | yes | How to delete an account and what happens to the data. Also the public link for the Play Store "account deletion" form; e.g. `https://sjoybackend.cyberimpulses.com/pages/delete-account` |
+| `termsVersion` | integer | yes | Current Terms version. Account.mustAcceptTerms already compares it for you; e.g. `1` |
+| `hostAgreementVersion` | integer | yes | Current Host Agreement version; e.g. `1` |
+| `supportEmail` | string \| null | yes | Where users write for help by email; null until set. In the app, Help & Support (/support/tickets) is the main way; e.g. `support@example.com` |
+
+### LegalPage
+
+A page SJoy writes in the admin panel: terms, privacy, guidelines, host-agreement, delete-account.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `slug` | "terms" \| "privacy" \| "guidelines" \| "host-agreement" \| "delete-account" | yes |  |
+| `title` | string | yes | e.g. `Terms & Conditions` |
+| `url` | string | yes | The web page to open in a WebView (same as the *Url keys of GET /config); e.g. `https://sjoybackend.cyberimpulses.com/pages/terms` |
+| `version` | integer | yes | Goes up only when SJoy asks everyone to accept the Terms / Host Agreement again; e.g. `1` |
+| `updatedAt` | string | yes | Last change, also small fixes that keep the version; e.g. `2026-12-18T10:00:00.000Z` |
+
+### SupportTicket
+
+A Help & Support conversation with the SJoy team.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `tkt_8` |
+| `subject` | string | yes | e.g. `Coins not added` |
+| `category` | "account" \| "payment" \| "calls" \| "host" \| "safety" \| "other" | yes |  |
+| `status` | "open" \| "closed" | yes |  |
+| `lastMessage` | object \| null | yes | For the ticket list |
+| `unreadCount` | integer | yes | Replies from SJoy Support you have not read (POST /support/tickets/{id}/read clears it); e.g. `1` |
+| `createdAt` | string | yes | e.g. `2026-12-18T10:00:00.000Z` |
+| `lastMessageAt` | string | yes | e.g. `2026-12-18T10:20:00.000Z` |
+| `closedAt` | string \| null | yes | null while open |
+| `closedBy` | "user" \| "admin" \| null | yes | Who closed it; null while open |
+
+### SupportMessage
+
+One message in a ticket. The team never shows a personal name.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `tmsg_31` |
+| `sender` | "user" \| "admin" | yes | user = you, admin = the SJoy team |
+| `senderName` | string \| null | yes | "SJoy Support" for the team; null for your own messages; e.g. `SJoy Support` |
+| `text` | string | yes | e.g. `Sorry! We are checking your payment.` |
+| `createdAt` | string | yes | e.g. `2026-12-18T10:20:00.000Z` |
 
 ### Admin
 
@@ -6848,14 +7954,14 @@ An admin panel account.
 | `token` | string | yes | Send as Authorization: Bearer <token>; e.g. `sjadm_Qm9yZ2V0LW1lLW5vdC1hLXJlYWwtdG9rZW4` |
 | `expiresAt` | string | yes | 12 hours after login. Also ends after 2 hours without a request; e.g. `2026-12-11T18:30:00.000Z` |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry"[] | yes |  |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply"[] | yes |  |
 
 ### AdminMe
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry"[] | yes | What this role may do; hide the rest in the panel |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply"[] | yes | What this role may do; hide the rest in the panel |
 | `session` | object | yes |  |
 | `session.expiresAt` | string | yes | e.g. `2026-12-11T18:30:00.000Z` |
 | `session.idleMinutes` | integer | yes | e.g. `120` |
@@ -6905,6 +8011,10 @@ A user as the admin panel sees it: with phone number and balances.
 | `gender` | "female" \| "male" \| "other" \| null | yes | null when not given |
 | `ageConfirmed` | boolean | yes | e.g. `true` |
 | `ageConfirmedAt` | string \| null | yes | e.g. `2026-12-11T06:31:00.000Z` |
+| `termsVersion` | integer \| null | yes | Terms & Conditions version this account accepted; null = never (account from before the Terms); e.g. `1` |
+| `termsAcceptedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `hostAgreementVersion` | integer \| null | yes | Host Agreement version accepted; null = never (not a host applicant) |
+| `hostAgreementAcceptedAt` | string \| null | yes |  |
 | `hostOnlinePref` | boolean | yes | e.g. `false` |
 | `updatedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 
@@ -7153,6 +8263,8 @@ A user as the admin panel sees it: with phone number and balances.
 | `submittedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `reviewedAt` | string \| null | yes |  |
 | `gender` | "female" \| "male" \| "other" \| null | yes | From the application; null when not given |
+| `agreementVersion` | integer \| null | yes | Host Agreement version accepted with this application; null for applications from before the agreement; e.g. `1` |
+| `agreementAcceptedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `documents` | object[] \| null | yes | null when your role may not see ID documents. Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document} |
 
 ### HostQueueItem
@@ -7262,10 +8374,10 @@ DaySummary figures added up over the period
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `aud_51` |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" | yes |  |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" | yes |  |
 | `admin` | [AdminRef](#adminref) \| null | yes |  |
-| `targetType` | "user" \| "admin" \| "verification" \| "payout" \| "package" \| "gift" \| "report" \| "call" \| "room" \| null | yes |  |
-| `targetId` | string \| null | yes | e.g. `usr_12` |
+| `targetType` | "user" \| "admin" \| "verification" \| "payout" \| "package" \| "gift" \| "report" \| "call" \| "room" \| "ticket" \| "page" \| null | yes |  |
+| `targetId` | string \| null | yes | null for page (the slug is in details.page); e.g. `usr_12` |
 | `details` | object \| null | yes | Depends on the action, e.g. { before, after, reason } |
 | `ip` | string | yes | e.g. `203.0.113.7` |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
@@ -7349,10 +8461,7 @@ DaySummary figures added up over the period
 | `settings.roomEntryFeeCoins` | integer \| null | yes | Fee to enter a paid room; null = paid rooms are free to enter; e.g. `20` |
 | `settings.roomListenerLimit` | integer \| null | yes | Most listeners one room can hold; null = no limit; e.g. `50` |
 | `settings.roomVipSeats` | integer | yes | Of those, the last seats only VIP members can take (VIP priority access); used only with a limit; e.g. `5` |
-| `settings.termsUrl` | string \| null | yes | e.g. `https://example.com/terms` |
-| `settings.privacyUrl` | string \| null | yes | e.g. `https://example.com/privacy` |
-| `settings.guidelinesUrl` | string \| null | yes | e.g. `https://example.com/community-guidelines` |
-| `settings.supportEmail` | string \| null | yes | e.g. `support@example.com` |
+| `settings.supportEmail` | string \| null | yes | Shown on the legal pages (delete account, privacy) and in GET /config. Set it before launch; e.g. `support@example.com` |
 | `updatedAt` | string \| null | yes | Last change to any setting; null = all defaults; e.g. `2026-12-11T09:15:00.000Z` |
 
 ### AdminCoinPackage
@@ -7394,6 +8503,74 @@ DaySummary figures added up over the period
 | `lastLoginAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `lockedUntil` | string \| null | yes | Locked after 5 wrong passwords until then; a password reset unlocks |
+
+### AdminLegalPage
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `slug` | "terms" \| "privacy" \| "guidelines" \| "host-agreement" \| "delete-account" | yes |  |
+| `title` | string | yes | e.g. `Terms & Conditions` |
+| `url` | string | yes | The public web page the app opens; e.g. `https://sjoybackend.cyberimpulses.com/pages/terms` |
+| `version` | integer | yes | e.g. `1` |
+| `updatedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `acceptance` | boolean | yes | true for terms and host-agreement: users accept them, and a new version asks them again; e.g. `true` |
+
+### AdminLegalPageDetail
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `slug` | "terms" \| "privacy" \| "guidelines" \| "host-agreement" \| "delete-account" | yes |  |
+| `title` | string | yes | e.g. `Terms & Conditions` |
+| `url` | string | yes | The public web page the app opens; e.g. `https://sjoybackend.cyberimpulses.com/pages/terms` |
+| `version` | integer | yes | e.g. `1` |
+| `updatedAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `acceptance` | boolean | yes | true for terms and host-agreement: users accept them, and a new version asks them again; e.g. `true` |
+| `content` | string | yes | The text in Markdown (the editor shows this); e.g. `## 1. Who can use SJoy You must be **18 or older**.` |
+| `html` | string | yes | The page body as the app shows it; e.g. `<h2>1. Who can use SJoy</h2><p>You must be <strong>18 or older</strong>.</p>` |
+| `document` | string | yes | The whole web page, for a preview (iframe srcdoc); e.g. `<!DOCTYPE html><html lang="en">...` |
+| `updatedBy` | [AdminRef](#adminref) \| null | yes | Who saved it last; null = the starting text |
+
+### AdminTicket
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `tkt_8` |
+| `subject` | string | yes | e.g. `Coins not added` |
+| `category` | "account" \| "payment" \| "calls" \| "host" \| "safety" \| "other" | yes |  |
+| `status` | "open" \| "closed" | yes |  |
+| `lastMessage` | object \| null | yes |  |
+| `unreadCount` | integer | yes | Messages from the user the team has not opened yet; e.g. `1` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `lastMessageAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `closedAt` | string \| null | yes |  |
+| `closedBy` | "user" \| "admin" \| null | yes |  |
+| `user` | object | yes |  |
+| `user.id` | string | yes | e.g. `usr_12` |
+| `user.displayName` | string | yes | e.g. `Asha` |
+| `user.status` | "active" \| "suspended" \| "blocked" \| "deleted" \| null | yes |  |
+| `user.isHost` | boolean | yes | e.g. `false` |
+| `waitingForReply` | boolean | yes | Open, and the user wrote last: the team owes a reply; e.g. `true` |
+| `closedByAdmin` | [AdminRef](#adminref) \| null | yes | When an admin closed it |
+
+### AdminTicketMessage
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `tmsg_31` |
+| `sender` | "user" \| "admin" | yes |  |
+| `senderName` | string \| null | yes | "SJoy Support" for team replies (what the user sees) |
+| `text` | string | yes | e.g. `My coins did not arrive` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `admin` | [AdminRef](#adminref) \| null | yes | Which admin wrote a team reply; null for the user |
+
+### AdminTicketView
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `ticket` | [AdminTicket](#adminticket) | yes |  |
+| `user` | [AdminUser](#adminuser) \| null | yes | The user, with phone and balances |
+| `messages` | [AdminTicketMessage](#adminticketmessage)[] | yes | The last 200 messages, oldest first |
+| `hasOlder` | boolean | yes | true when the ticket has more than 200 messages; e.g. `false` |
 
 ### AdminAccountWithPassword
 

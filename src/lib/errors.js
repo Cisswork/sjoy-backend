@@ -16,6 +16,8 @@ export const insufficientCoins = (m = 'Not enough coins. Please recharge.') =>
 export const userBlocked = (m = 'You cannot interact with this user') => new AppError(403, 'USER_BLOCKED', m);
 export const hostNotApproved = (m = 'Host verification is not approved') =>
   new AppError(403, 'HOST_NOT_APPROVED', m);
+export const termsNotAccepted = () =>
+  new AppError(400, 'TERMS_NOT_ACCEPTED', 'Please accept the Terms & Conditions and Privacy Policy to sign up');
 export const ageNotConfirmed = () => new AppError(403, 'AGE_NOT_CONFIRMED', 'Please confirm you are 18 or older');
 export const profileIncomplete = () => new AppError(403, 'PROFILE_INCOMPLETE', 'Please add a display name first');
 export const alreadyInCall = (m = 'You are already in a call') => new AppError(409, 'ALREADY_IN_CALL', m);

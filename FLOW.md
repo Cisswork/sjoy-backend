@@ -1,6 +1,6 @@
 # SJoy: how the whole platform works
 
-**Updated:** 17 Dec 2026
+**Updated:** 18 Dec 2026
 **For:** the Flutter team, QA, the admin panel team and the project owner.
 **Scope:** what each feature does end to end: which API the app calls, what the server does, which socket event or push notification goes out, and where the admin panel sees it. Field-level details are in `API-app.md` (apps) and `API.md` (everything, including the admin API).
 
@@ -42,9 +42,11 @@ A user becomes a host in the same app: they apply, and an admin approves.
 
 ```
 POST /auth/otp/send   { countryIso, dialCode, phone }      → code sent (valid 5 minutes)
-POST /auth/otp/verify { countryIso, dialCode, phone, code } → accessToken (1 hour) + refreshToken (30 days) + account
+POST /auth/otp/verify { countryIso, dialCode, phone, code, acceptTerms } → accessToken (1 hour) + refreshToken (30 days) + account
 On a 401: POST /auth/refresh once, then retry. Logout: POST /auth/logout (also removes this phone's push token).
 ```
+
+**Terms at sign-up:** the login screen has an "I agree to the Terms & Conditions and Privacy Policy" checkbox. A new number must send `acceptTerms: true`, or verify answers `TERMS_NOT_ACCEPTED` (the code stays valid, so the user ticks the box and taps again). Existing accounts log in without it. The account records which Terms version it accepted and when.
 
 After the first login:
 1. `PATCH /me`: display name (required before calls, rooms and gifts), bio (up to 160 characters), gender.
@@ -54,7 +56,8 @@ After the first login:
 
 **Other account APIs**
 - `GET /me`: account, coin balance, VIP status. It also works for suspended or blocked accounts, so the app can show that screen.
-- `GET /config`: call rates, VIP price, room fee, legal links (terms, privacy, guidelines, support email).
+- `GET /config`: call rates, VIP price, room fee, support email, and the legal page links with their versions (section 14a).
+- `POST /me/terms-acceptance`: when `GET /me` has `mustAcceptTerms: true` (SJoy published new Terms), the app shows the Terms with an "I agree" button that calls this.
 - `GET /me/settings` / `PATCH /me/settings`: push switches for the account (`pushEnabled`, `messagePreview`). The same on every phone of the account.
 - `GET /notifications`: the in-app notification list with `unreadCount` (details in section 16).
 - `GET /me/activity`: the open call and live room, if any. Call it on app start, on resume and after the socket reconnects, so a call or room the app lost track of can be shown again or ended.
@@ -67,12 +70,13 @@ After the first login:
 ## 4. Becoming a host
 
 ```
-App:   POST /host/verification (multipart): age, full name, ID document, age proof
+App:   POST /host/verification (multipart): age, full name, ID document, age proof, agreementAccepted
        → status "pending"; documents stored privately (never public URLs)
 Admin: Hosts & KYC page → view documents → Approve or Reject (with a reason)
 App:   socket host.verification + push (host.approved / host.rejected); refresh GET /host/verification and GET /me
 ```
 
+- **Host Agreement:** the form shows the Host Agreement (link from `GET /config`) with an "I agree" checkbox; without it the application is refused. When SJoy publishes a new version, `GET /host/verification` has `mustAcceptAgreement: true` and the host accepts it with `POST /host/agreement-acceptance`. Admins see the accepted version on the application.
 - Only one application can be under review at a time. A rejected user can apply again.
 - The host's age on their card is the age they typed in the application plus the full years since then.
 - **Availability:** `PATCH /host/availability { online | offline }`. The server shows **busy** while the host is in a ringing or active call, or a live room. Everyone connected gets `host.availability` when it changes.
@@ -266,7 +270,41 @@ Host: push payout.paid / payout.rejected
   - **suspended** or **blocked:** the account is stopped at once, open calls and rooms end, and the user gets an `account.status` push
 - Each reporter gets a "report reviewed" push. It never says what happened to the other person.
 - **Age gate:** 18+ confirmation in the app; hosts must also be 18+ in their application.
-- **Legal links:** set in admin Settings (Terms, Privacy, Guidelines, support email) and returned by `GET /config`.
+- **Legal pages:** Terms, Privacy Policy, Community Guidelines, Host Agreement and Delete account (section 14a).
+
+---
+
+## 14a. Legal pages and Help & Support
+
+**Legal pages.** Five pages, written by a Super Admin in the panel (Legal pages) and served as web pages for the app's WebView:
+
+| Page | Link in `GET /config` | Where the app shows it | Accepted? |
+| --- | --- | --- | --- |
+| Terms & Conditions | `termsUrl` | Login checkbox, Settings | Yes, at sign-up (`termsVersion`) |
+| Privacy Policy | `privacyUrl` | Login checkbox, Settings | With the Terms |
+| Community Guidelines | `guidelinesUrl` | Settings, report screen | No |
+| Host Agreement | `hostAgreementUrl` | Host application form | Yes, when applying (`hostAgreementVersion`) |
+| Delete account | `deleteAccountUrl` | Settings, and the Play Store "account deletion" link | No |
+
+- The links are `https://sjoybackend.cyberimpulses.com/pages/<slug>`: plain HTML, light and dark mode, no login, no scripts. `GET /pages` and `GET /pages/{slug}` give the same content as JSON for a native screen.
+- The text is Markdown in the editor. `{{supportEmail}}` becomes the support email from Settings.
+- A small fix keeps the version. **Publish as a new version** (Terms and Host Agreement only) asks everyone again: `mustAcceptTerms` in `GET /me`, `mustAcceptAgreement` in `GET /host/verification`. The server does not block anyone who has not accepted yet; the app shows the screen.
+- The starting texts are drafts. The client (or a lawyer) must check them before launch.
+
+**Help & Support.** A user or host opens a ticket in the app and chats with the SJoy team in it.
+
+```
+App:   POST /support/tickets { subject, category, message } → ticket "open"
+Admin: Help & support page (badge = tickets waiting for a reply) → reply
+App:   socket support.message + push support.reply (also in the notification list) → user writes back
+Admin or user: close → "closed". A new message from either side opens it again.
+```
+
+- Topics: account, payment, calls, host, safety, other. At most 3 open tickets per account.
+- The user sees team replies from "SJoy Support"; the panel shows which admin wrote each one.
+- Suspended and blocked accounts can use it too, so they can ask why.
+- App APIs: `GET /support/tickets`, `GET /support/tickets/{id}`, `GET/POST /support/tickets/{id}/messages`, `POST /support/tickets/{id}/read`, `POST /support/tickets/{id}/close`.
+- Text only for now (no photos).
 
 ---
 
@@ -283,16 +321,18 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 | Payments | Coin and VIP orders, filter by status/type, search by order id, Razorpay order/payment id, or buyer. Paid total |
 | Payouts | Requests with UPI/bank details, mark paid or reject |
 | Reports | List with reason and status, detail with evidence, close with an outcome. "A problem with the app" filter shows reports sent from the app Settings |
-| Settings | Voice/video rates, host share %, VIP name/price/days/benefits, room entry fee, listener limit, VIP seats, legal links. Coin packages and gifts (add, edit, hide) |
+| Help & support | Tickets from users and hosts (waiting for a reply first), chat thread, reply, close/reopen, filter by topic, search |
+| Settings | Voice/video rates, host share %, VIP name/price/days/benefits, room entry fee, listener limit, VIP seats, support email. Coin packages and gifts (add, edit, hide) |
+| Legal pages | Edit Terms, Privacy Policy, Community Guidelines, Host Agreement and Delete account, with preview; publish a new Terms / Host Agreement version (Super Admin) |
 | Admins | Add admins, change role, disable, reset password (Super Admin only) |
 | Audit log | Every admin action, with before/after (Super Admin only) |
 
 | Admin role | Can do |
 | --- | --- |
-| Super Admin | Everything |
-| Finance | Payments, payouts, settings (view), coins and VIP changes |
-| Moderator | Users' status, host approval and documents, reports, live calls/rooms, room free/paid |
-| Support | View only: dashboard, users, hosts, reports, payments, payouts |
+| Super Admin | Everything, including the legal pages |
+| Finance | Payments, payouts, settings (view), coins and VIP changes, support tickets |
+| Moderator | Users' status, host approval and documents, reports, live calls/rooms, room free/paid, support tickets |
+| Support | Reply to and close support tickets; otherwise view only: dashboard, users, hosts, reports, payments, payouts |
 
 ---
 
@@ -312,6 +352,8 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 | `account.status` | User | Suspended, blocked or active again | `general` |
 | `account.warning` | User | Warning after a report | `general` |
 | `report.reviewed` | Reporter | Their report was closed | `general` |
+| `support.reply` | User / host | SJoy Support replied in a ticket (`ticketId`) | `general` |
+| `support.closed` | User / host | SJoy Support closed a ticket (`ticketId`) | `general` |
 
 Push goes only to phones that are logged in and saved a token. Logout removes the token. iOS also needs an APNs key in Firebase.
 
@@ -351,7 +393,7 @@ Everything in the proposal's functional scope (sections 4–8) is built in the b
 | 4.5 Random match: rule-based queue, accept/decline/skip/end, blocked and suspended excluded | Done for the user side. The host does not accept/decline (see below) |
 | 5 VIP: one plan, badge, priority room access, status and validity, admin control | Done |
 | 6 Coins, ledger, rates, host share, earnings, payouts, paid entry, gifts, room revenue share | Done. Payment gateway: Razorpay |
-| 7 Reports, suspend/block, report list, age gate, legal links | Done |
+| 7 Reports, suspend/block, report list, age gate, legal links | Done. Legal pages are written in the admin panel; Terms accepted at sign-up, Host Agreement when applying; Help & Support tickets |
 | 8 Admin panel modules | Done. Call history is per user (User detail); there is no single list of all calls |
 | 11 Roles, server-side validation, no double charges, audit log, room capacity, data retention | Done. Message retention period not decided |
 
@@ -375,8 +417,8 @@ Everything in the proposal's functional scope (sections 4–8) is built in the b
 | APNs key in Firebase | iPhone push | Client / Flutter |
 | Agora production plan | Capacity (the PDF baseline is 50 concurrent calls) and cost | Client |
 | Server `.env` checks | `DISCONNECT_GRACE_SECONDS=60` (not 0), `TRUST_PROXY=1` behind the proxy | Server |
-| Legal texts | Terms, Privacy, Guidelines links in admin Settings | Client |
-| Flutter | Incoming-call full-screen (CallKit / Android call screen), call controls, Razorpay Checkout, notification permission and channels, `GET /me/activity` on resume | Flutter team |
+| Legal texts | Check and correct the draft Terms, Privacy Policy, Guidelines, Host Agreement and Delete account pages (admin → Legal pages). Set the support email in Settings | Client |
+| Flutter | Incoming-call full-screen (CallKit / Android call screen), call controls, Razorpay Checkout, notification permission and channels, `GET /me/activity` on resume, Terms checkbox (`acceptTerms`) and Host Agreement checkbox (`agreementAccepted`), Help & Support screens | Flutter team |
 
 **Possible improvements:**
 - If a call screen closes but both apps stay connected and nobody calls `/end`, billing continues until the coins run out. Agora channel webhooks, or a small heartbeat from the app, would end such calls automatically.
@@ -396,4 +438,5 @@ Everything in the proposal's functional scope (sections 4–8) is built in the b
 | `CHANGES-stuck-busy.md` | Cut button in every state, `GET /me/activity`, empty rooms |
 | `CHANGES-rooms.md` | Voice rooms, matched to the Flutter rooms spec |
 | `CHANGES-flutter-gaps.md` | Blocked list, notification list, push settings, Settings problem report, VIP seats error |
+| `CHANGES-legal-support.md` | Legal pages (WebView), Terms and Host Agreement acceptance, Help & Support tickets |
 | `/docs` on the server | Swagger UI (development server) |

@@ -23,12 +23,24 @@ import { isBlockedEitherWay } from './blocks.js';
 import { notifyUser } from './notifications.js';
 import { emitToUser } from './realtime.js';
 import { GENDERS } from './genders.js';
+import { hostAgreementVersion } from './legal.js';
 
 // ---------- Verification ----------
 
 // The ID documents are never sent back: they stay in private storage for the admin review.
-function serializeVerification(v) {
-  if (!v) return { status: 'none', age: null, fullName: null, gender: null, rejectReason: null, submittedAt: null, reviewedAt: null };
+// agreement*: the Host Agreement this account accepted (when applying, or again later);
+// mustAcceptAgreement: a pending or approved host has not accepted the current version (a newer one is
+// out, or they applied before the agreement existed) -> POST /host/agreement-acceptance. Without an
+// application, or after a rejection, the next application form accepts it.
+const HOST_SIDE = ['pending', 'approved'];
+function serializeVerification(v, u) {
+  const agreement = {
+    agreementVersion: u?.host_agreement_version ?? null,
+    agreementAcceptedAt: iso(u?.host_agreement_accepted_at),
+    currentAgreementVersion: hostAgreementVersion(),
+    mustAcceptAgreement: !!v && HOST_SIDE.includes(v.status) && (u?.host_agreement_version ?? 0) < hostAgreementVersion(),
+  };
+  if (!v) return { status: 'none', age: null, fullName: null, gender: null, rejectReason: null, submittedAt: null, reviewedAt: null, ...agreement };
   return {
     status: v.status,
     age: v.age,
@@ -37,8 +49,16 @@ function serializeVerification(v) {
     rejectReason: v.status === 'rejected' ? v.reject_reason : null,
     submittedAt: iso(v.submitted_at),
     reviewedAt: iso(v.reviewed_at),
+    ...agreement,
   };
 }
+
+const agreementColumns = ['host_agreement_version', 'host_agreement_accepted_at'];
+const verificationOf = async (userId) =>
+  serializeVerification(await latestVerification(db, userId), await db('users').where({ id: userId }).first(agreementColumns));
+
+// A multipart form sends text: "true" (or a JSON true) means the box was ticked.
+const ticked = (v) => v === true || v === 'true' || v === '1' || v === 'on';
 
 const latestVerification = (q, userId) => q('host_verifications').where({ user_id: userId }).orderBy('id', 'desc').first();
 
@@ -57,6 +77,8 @@ const applySchema = z.object({
     (v) => (v === '' || v === null ? undefined : v),
     z.enum(GENDERS, `gender must be ${GENDERS.join(', ')}`).optional(),
   ),
+  // "I agree to the Host Agreement". Must be ticked.
+  agreementAccepted: z.any().refine(ticked, 'Please accept the Host Agreement to apply'),
 });
 
 // Who may apply: active (checked by the route), not already pending or approved, with a display
@@ -104,19 +126,38 @@ export async function applyAsHost(user, body, files) {
         age_proof_file: ageProofFile,
         status: 'pending',
         submitted_at: now,
+        agreement_version: hostAgreementVersion(),
+        agreement_accepted_at: now,
       });
-      await trx('users').where({ id: user.id }).update({ host_verification: 'pending', updated_at: now });
+      await trx('users').where({ id: user.id }).update({
+        host_verification: 'pending',
+        host_agreement_version: hostAgreementVersion(),
+        host_agreement_accepted_at: now,
+        updated_at: now,
+      });
     });
   } catch (err) {
     // No orphaned ID documents on disk when the application is not saved.
     await Promise.all(stored.map((f) => fs.rm(path.join(env.privateDir, f), { force: true }).catch(() => {})));
     throw err;
   }
-  return serializeVerification(await latestVerification(db, user.id));
+  return verificationOf(user.id);
 }
 
 export async function getVerification(user) {
-  return serializeVerification(await latestVerification(db, user.id));
+  return verificationOf(user.id);
+}
+
+// POST /host/agreement-acceptance: accepts the current Host Agreement again (after an admin
+// published a new version). For accounts that applied; accepting the same version changes nothing.
+export async function acceptHostAgreement(user, body) {
+  parse(z.object({ accepted: z.literal(true, 'accepted must be true') }), body);
+  if (!HOST_SIDE.includes(user.host_verification)) throw invalidState('Accept the Host Agreement in the host application');
+  if ((user.host_agreement_version ?? 0) < hostAgreementVersion()) {
+    const now = new Date();
+    await db('users').where({ id: user.id }).update({ host_agreement_version: hostAgreementVersion(), host_agreement_accepted_at: now, updated_at: now });
+  }
+  return verificationOf(user.id);
 }
 
 // Admin decision on the pending application (admin panel and dev routes).

@@ -17,7 +17,7 @@ import {
   setUserVip,
 } from '../services/admin/users.js';
 import { listHostApplications, getHostApplication, approveHost, rejectHost, kycDocument } from '../services/admin/hosts.js';
-import { listAudit } from '../services/admin/audit.js';
+import { listAudit, audit } from '../services/admin/audit.js';
 import { listPayouts, getPayout, markPayoutPaid, rejectPayout } from '../services/admin/payouts.js';
 import { listPayments } from '../services/admin/payments.js';
 import {
@@ -34,6 +34,8 @@ import { listAdmins, createAdmin, updateAdmin, setAdminStatus, resetAdminPasswor
 import { listReports, getReport, reviewReport } from '../services/admin/reports.js';
 import { liveNow, endCallByAdmin, endRoomByAdmin, setRoomEntryByAdmin } from '../services/admin/live.js';
 import { adjustCoins } from '../services/admin/coins.js';
+import { adminListPages, adminGetPage, adminSavePage } from '../services/legal.js';
+import { adminListTickets, adminGetTicket, adminReply, adminCloseTicket, adminReopenTicket } from '../services/support.js';
 
 const router = Router();
 
@@ -142,6 +144,27 @@ router.post('/rooms/:id/end', allow('live.end'), async (req, res) => res.json(aw
 router.post('/rooms/:id/entry', allow('rooms.entry'), async (req, res) =>
   res.json(await setRoomEntryByAdmin(req.ctx, req.params.id, req.body)),
 );
+
+// Legal pages. Saving writes page.update to the audit log (in the same transaction).
+router.get('/pages', allow('legal.view'), async (req, res) => res.json(await adminListPages()));
+router.get('/pages/:slug', allow('legal.view'), async (req, res) => res.json(await adminGetPage(req.params.slug)));
+router.put('/pages/:slug', allow('legal.edit'), perAdmin(30, MINUTE), async (req, res) =>
+  res.json(
+    await adminSavePage(req.params.slug, req.body, {
+      adminId: req.ctx.admin.id,
+      audit: (trx, details) => audit(trx, req.ctx, 'page.update', { targetType: 'page', details: { page: req.params.slug, ...details } }),
+    }),
+  ),
+);
+
+// Help & Support tickets.
+router.get('/support/tickets', allow('support.view'), async (req, res) => res.json(await adminListTickets(req.query)));
+router.get('/support/tickets/:id', allow('support.view'), async (req, res) => res.json(await adminGetTicket(req.params.id)));
+router.post('/support/tickets/:id/messages', allow('support.reply'), perAdmin(60, MINUTE), async (req, res) =>
+  res.json(await adminReply(req.ctx, req.params.id, req.body)),
+);
+router.post('/support/tickets/:id/close', allow('support.reply'), async (req, res) => res.json(await adminCloseTicket(req.ctx, req.params.id)));
+router.post('/support/tickets/:id/reopen', allow('support.reply'), async (req, res) => res.json(await adminReopenTicket(req.ctx, req.params.id)));
 
 router.get('/audit-logs', allow('audit.view'), async (req, res) => res.json(await listAudit(req.query)));
 

@@ -16,6 +16,8 @@ export const PREFIX = Object.freeze({
   admin: 'adm',
   audit: 'aud',
   notification: 'ntf',
+  ticket: 'tkt',
+  supportMessage: 'tmsg',
 });
 
 export function toId(prefix, n) {

@@ -25,6 +25,8 @@ export const LISTED_TYPES = Object.freeze([
   'account.status',
   'account.warning',
   'report.reviewed',
+  'support.reply',
+  'support.closed',
   'test',
 ]);
 const LISTED = new Set(LISTED_TYPES);

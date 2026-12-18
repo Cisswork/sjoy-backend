@@ -18,6 +18,7 @@ import { endUserActivity } from '../services/presence.js';
 import { disconnectUser } from '../services/realtime.js';
 import { purgeDeletedPhones } from '../services/profile.js';
 import { notifyUser, cleanupNotifications } from '../services/notifications.js';
+import { legalLinks } from '../services/legal.js';
 
 const router = Router();
 
@@ -126,7 +127,7 @@ router.patch('/config', async (req, res) => {
   await updateSettings(patch);
   const after = await getSettings();
   await announceRoomSettings(before, after);
-  res.json(publicConfig(after));
+  res.json(publicConfig(after, legalLinks()));
 });
 
 export default router;

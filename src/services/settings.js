@@ -14,10 +14,8 @@ const DEFAULTS = Object.freeze({
   roomListenerLimit: null,
   // Of those, the last seats only VIP members can take (VIP priority access). Used only with a limit.
   roomVipSeats: 0,
-  // Pages the app links to (sign-up consent, settings). null until the client gives them.
-  termsUrl: null,
-  privacyUrl: null,
-  guidelinesUrl: null,
+  // Where users write for help; also shown on the legal pages. The pages themselves are written
+  // under Legal pages in the panel (services/legal.js).
   supportEmail: null,
 });
 
@@ -47,7 +45,8 @@ export async function updateSettings(patch, q = db) {
   }
 }
 
-export function publicConfig(s) {
+// links: the legal page URLs and versions (legalLinks() in services/legal.js).
+export function publicConfig(s, links = {}) {
   return {
     voiceCoinsPerMinute: s.voiceCoinsPerMinute,
     videoCoinsPerMinute: s.videoCoinsPerMinute,
@@ -60,9 +59,7 @@ export function publicConfig(s) {
     roomEntryFeeCoins: s.roomEntryFeeCoins,
     roomListenerLimit: s.roomListenerLimit,
     roomVipSeats: roomVipSeats(s),
-    termsUrl: s.termsUrl,
-    privacyUrl: s.privacyUrl,
-    guidelinesUrl: s.guidelinesUrl,
+    ...links,
     supportEmail: s.supportEmail,
   };
 }

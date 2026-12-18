@@ -15,6 +15,7 @@ import { recomputeAvailability } from './availability.js';
 import { endUserActivity } from './presence.js';
 import { disconnectUser } from './realtime.js';
 import { phoneFingerprint } from '../lib/secretBox.js';
+import { termsVersion } from './legal.js';
 
 async function freshAccount(userId) {
   return account(await db('users').where({ id: userId }).first());
@@ -62,6 +63,18 @@ export async function confirmAge(user, body) {
     await db('users')
       .where({ id: user.id })
       .update({ age_confirmed: true, age_confirmed_at: user.age_confirmed_at ?? now, updated_at: now });
+  }
+  return freshAccount(user.id);
+}
+
+// POST /me/terms-acceptance: accepts the current Terms & Conditions (with the Privacy Policy).
+// For accounts made before sign-up asked for it, and after an admin publishes a new version.
+// Accepting the version you already accepted keeps the first time.
+export async function acceptTerms(user, body) {
+  parse(z.object({ accepted: z.literal(true, 'accepted must be true') }), body);
+  if ((user.terms_version ?? 0) < termsVersion()) {
+    const now = new Date();
+    await db('users').where({ id: user.id }).update({ terms_version: termsVersion(), terms_accepted_at: now, updated_at: now });
   }
   return freshAccount(user.id);
 }

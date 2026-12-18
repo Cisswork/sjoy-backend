@@ -9,6 +9,7 @@ import {
   setDevice,
   removeDevice,
   deleteAccount,
+  acceptTerms,
   getUserSettings,
   updateUserSettings,
 } from '../services/profile.js';
@@ -31,6 +32,9 @@ router.get('/activity', requireAuth, async (req, res) => {
   res.json({ call, room: seat?.room ?? null, roomRole: seat?.role ?? null });
 });
 router.post('/age-confirmation', requireActive, async (req, res) => res.json(await confirmAge(req.user, req.body)));
+// Accepts the current Terms & Conditions (with the Privacy Policy). Any status, so the
+// acceptance screen never gets stuck.
+router.post('/terms-acceptance', requireAuth, async (req, res) => res.json(await acceptTerms(req.user, req.body)));
 // Push settings of the account (all its devices).
 router.get('/settings', requireAuth, async (req, res) => res.json(await getUserSettings(req.user)));
 router.patch('/settings', requireActive, perUser(30, MINUTE), async (req, res) => res.json(await updateUserSettings(req.user, req.body)));
