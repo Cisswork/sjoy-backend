@@ -649,8 +649,11 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   const pe = await MOD.post(`/rooms/${room.body.id}/entry`, { isPaid: true });
   check('moderator makes the room paid', pe.body.room?.isPaid === true && pe.body.room.listenerCount === 1, pe.body);
   check('room members got room.updated', !!(await sR0.waitFor('room.updated', (p) => p.roomId === room.body.id && p.isPaid === true && p.entryFee === 30)));
-  sR0.socket.close();
   check('app sees the fee', (await api('GET', `/rooms/${room.body.id}`, { token: U.token })).body.entryFee === 30);
+  await SA.patch('/settings', { roomEntryFeeCoins: 35 });
+  check('fee change in settings: paid room got room.updated', !!(await sR0.waitFor('room.updated', (p) => p.roomId === room.body.id && p.entryFee === 35)));
+  sR0.socket.close();
+  check('app sees the new fee', (await api('GET', `/rooms/${room.body.id}`, { token: U.token })).body.entryFee === 35);
   check('listener already inside was not charged', (await api('GET', '/me', { token: R1.token })).body.coinBalance === r1Coins);
   check('already paid -> 409', code(await MOD.post(`/rooms/${room.body.id}/entry`, { isPaid: true })) === 'INVALID_STATE');
   const fe = await SA.post(`/rooms/${room.body.id}/entry`, { isPaid: false });
@@ -681,7 +684,7 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   await sleep(300);
   const er = await MOD.post(`/rooms/${room.body.id}/end`, { reason: 'Hate speech' });
   check('moderator ends the room', er.body.room?.status === 'ended', er.body);
-  check('listener got room.ended with reason admin', !!(await sR.waitFor('room.ended', (p) => p.roomId === room.body.id && p.reason === 'admin')));
+  check('listener got room.ended with reason admin_closed', !!(await sR.waitFor('room.ended', (p) => p.roomId === room.body.id && p.reason === 'admin_closed')));
   sR.socket.close();
   check('room gone from live', !(await SA.get('/live')).body.rooms.some((r) => r.id === room.body.id));
   check('end room again -> 409', code(await MOD.post(`/rooms/${room.body.id}/end`, { reason: 'again' })) === 'INVALID_STATE');

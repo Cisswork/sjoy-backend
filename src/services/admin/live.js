@@ -6,10 +6,10 @@ import { z, parse } from '../../lib/validate.js';
 import { parseId, toId, PREFIX } from '../../lib/ids.js';
 import { withTx } from '../../lib/tx.js';
 import { loadUsers } from '../serializers.js';
-import { getSettings, roomFee } from '../settings.js';
+import { getSettings } from '../settings.js';
 import { emitToVoiceRoom } from '../realtime.js';
 import { forceEndCall } from '../calls.js';
-import { forceEndRoom } from '../rooms.js';
+import { forceEndRoom, roomUpdate } from '../rooms.js';
 import { adminCallSummary, adminRoom } from './serializers.js';
 import { audit } from './audit.js';
 
@@ -77,7 +77,7 @@ export async function endCallByAdmin(ctx, idParam, body) {
   return { call: adminCallSummary(c, await loadUsers(db, [c.caller_id, c.callee_id])) };
 }
 
-// POST /admin/rooms/:id/end. Everyone gets room.ended with reason "admin". No refund of entry fees.
+// POST /admin/rooms/:id/end. Everyone gets room.ended with reason "admin_closed". No refund of entry fees.
 export async function endRoomByAdmin(ctx, idParam, body) {
   const id = parseId(PREFIX.room, idParam);
   if (!id) throw notFound('Room not found');
@@ -86,7 +86,7 @@ export async function endRoomByAdmin(ctx, idParam, body) {
   // Count before ending: ending the room takes everyone out.
   const inside = await db('room_participants').where({ room_id: id }).whereNull('left_at').count({ n: '*' }).first();
   const ended = await forceEndRoom(id, {
-    reason: 'admin',
+    reason: 'admin_closed',
     inTx: (trx, room) =>
       audit(trx, ctx, 'room.end', {
         targetType: 'room',
@@ -126,8 +126,7 @@ export async function setRoomEntryByAdmin(ctx, idParam, body) {
     return { ...r, is_paid: isPaid };
   });
 
-  const entryFee = roomFee(room, settings);
-  emitToVoiceRoom(id, 'room.updated', { roomId: toId(PREFIX.room, id), isPaid: entryFee > 0, entryFee });
+  emitToVoiceRoom(id, 'room.updated', roomUpdate(room, settings));
   const inside = await db('room_participants').where({ room_id: id }).whereNull('left_at').count({ n: '*' }).first();
   return { room: adminRoom(room, await loadUsers(db, [room.host_id]), Number(inside?.n ?? 0)) };
 }

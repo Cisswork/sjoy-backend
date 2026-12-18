@@ -2,19 +2,21 @@
 // Paid rooms use the one global fee (roomEntryFeeCoins). Each join of a paid room charges once.
 // With a listener limit (roomListenerLimit), the last roomVipSeats seats are only for VIP members.
 // Rooms of a host blocked either way are hidden and cannot be joined.
+// room.ended reason: host_ended (host or the host's account deletion), admin_closed (SJoy),
+// host_left (host app offline for DISCONNECT_GRACE_SECONDS), empty (nobody listened ROOM_EMPTY_MINUTES).
 import { db } from '../db/knex.js';
 import { env } from '../config/env.js';
 import { validation, forbidden, notFound, alreadyInCall, roomEnded, invalidState, roomFull, userBlocked } from '../lib/errors.js';
 import { z, parse } from '../lib/validate.js';
 import { parseId, toId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
-import { requireReady, requireName } from '../lib/guards.js';
+import { requireReady } from '../lib/guards.js';
 import { pageParams, finishPage, cursorId } from '../lib/pagination.js';
 import { getSettings, roomFee, splitShare, roomSeatLimit, roomVipSeats } from './settings.js';
 import { lockUser, debitCoins, creditEarnings } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
 import { hasOpenCall } from './calls.js';
-import { peer, loadUsers, isVipActive } from './serializers.js';
+import { peer, loadUsers, isVipActive, iso } from './serializers.js';
 import { isBlockedEitherWay } from './blocks.js';
 import { emitToVoiceRoom, joinVoiceRoom, leaveVoiceRoom, closeVoiceRoom } from './realtime.js';
 import { rtcCredentials } from './rtc.js';
@@ -32,7 +34,35 @@ function serializeRoom(room, host, listenerCount, settings) {
     listenerLimit: roomSeatLimit(settings, true),
     vipSeats: roomVipSeats(settings),
     host: peer(host),
+    createdAt: iso(room.created_at),
+    endedAt: iso(room.ended_at),
   };
+}
+
+// room.updated: what a listener sees about joining has changed (paid/free, fee, seats).
+export function roomUpdate(room, settings) {
+  const fee = roomFee(room, settings);
+  return {
+    roomId: toId('room', room.id),
+    isPaid: fee > 0,
+    entryFee: fee,
+    listenerLimit: roomSeatLimit(settings, true),
+    vipSeats: roomVipSeats(settings),
+  };
+}
+
+const ROOM_SETTING_KEYS = ['roomEntryFeeCoins', 'roomListenerLimit', 'roomVipSeats'];
+
+// After a settings change: tell every live room whose join terms changed. A new fee only
+// matters to paid rooms; a new seat limit to all of them.
+export async function announceRoomSettings(before, after) {
+  const changed = ROOM_SETTING_KEYS.filter((k) => before[k] !== after[k]);
+  if (!changed.length) return 0;
+  const q = db('rooms').where({ status: 'live' });
+  if (!changed.some((k) => k !== 'roomEntryFeeCoins')) q.where({ is_paid: true });
+  const rooms = await q.select('id', 'is_paid');
+  for (const room of rooms) emitToVoiceRoom(room.id, 'room.updated', roomUpdate(room, after));
+  return rooms.length;
 }
 
 async function listenerCounts(q, roomIds) {
@@ -109,11 +139,12 @@ export async function listRooms(user, query) {
 
 export async function getRoom(user, idParam) {
   const id = roomIdFrom(idParam);
-  const room = await db('rooms').where({ id }).first('id', 'host_id');
+  const room = await db('rooms').where({ id }).first('id', 'host_id', 'status');
   // Blocked either way looks the same as missing, like the host list.
   if (!room || (room.host_id !== user.id && (await isBlockedEitherWay(db, user.id, room.host_id)))) {
     throw notFound('Room not found');
   }
+  if (room.status !== 'live') throw notFound('This room has ended');
   return roomDetail(id);
 }
 
@@ -124,7 +155,7 @@ export async function createRoom(user, body) {
     z.object({ name: z.string().trim().min(1, 'Room name is required').max(32, 'Room name can be at most 32 characters') }),
     body,
   );
-  requireName(user);
+  requireReady(user);
   const roomId = await withTx(async (trx) => {
     await lockUser(trx, user.id);
     if (await trx('rooms').where({ host_id: user.id, status: 'live' }).first('id')) {
@@ -175,9 +206,8 @@ async function closeRoom(trx, room) {
   await recomputeAvailability(trx, room.host_id);
 }
 
-// reason is only sent when SJoy (an admin) ended the room: 'admin'.
-function announceEnded(roomId, reason = null) {
-  emitToVoiceRoom(roomId, 'room.ended', { roomId: toId('room', roomId), ...(reason ? { reason } : {}) });
+function announceEnded(roomId, reason) {
+  emitToVoiceRoom(roomId, 'room.ended', { roomId: toId('room', roomId), reason });
   closeVoiceRoom(roomId);
 }
 
@@ -190,7 +220,7 @@ export async function endRoom(user, idParam) {
     await closeRoom(trx, room);
     return true;
   });
-  if (changed) announceEnded(roomId);
+  if (changed) announceEnded(roomId, 'host_ended');
   return roomObject(roomId);
 }
 
@@ -231,7 +261,8 @@ export async function joinRoom(user, idParam) {
     const me = await lockUser(trx, user.id);
     if (room.status !== 'live') throw roomEnded();
     if (room.host_id === user.id) throw forbidden('You are the host of this room');
-    if (await currentParticipation(trx, roomId, user.id)) return { joined: false, left: [] };
+    // Already inside: nothing changes and nothing is charged.
+    if (await currentParticipation(trx, roomId, user.id)) return { joined: false, left: [], charged: 0, balance: me.coin_balance };
     const removed = await trx('room_participants').where({ room_id: roomId, user_id: user.id, removed: true }).first('id');
     if (removed) throw forbidden('The host removed you from this room');
     if (await isBlockedEitherWay(trx, user.id, room.host_id)) throw userBlocked('You cannot join this room');
@@ -256,9 +287,10 @@ export async function joinRoom(user, idParam) {
       platform_share: platform,
       joined_at: new Date(),
     });
+    let balance = me.coin_balance;
     if (fee > 0) {
       // Saved first, then charged. If the debit fails the whole join rolls back.
-      await debitCoins(trx, user.id, fee, {
+      balance = await debitCoins(trx, user.id, fee, {
         type: 'room_entry',
         title: `Room entry: ${room.name}`,
         refType: 'room_join',
@@ -273,7 +305,7 @@ export async function joinRoom(user, idParam) {
         key: `room_join:${pid}:earn`,
       });
     }
-    return { joined: true, left };
+    return { joined: true, left, charged: fee, balance };
   });
 
   if (result.joined) {
@@ -286,7 +318,7 @@ export async function joinRoom(user, idParam) {
       listenerCount: await listenerCount(db, roomId),
     });
   }
-  return roomDetail(roomId);
+  return { ...(await roomDetail(roomId)), coinsCharged: result.charged, coinBalance: result.balance };
 }
 
 export async function leaveRoom(user, idParam) {
@@ -302,7 +334,8 @@ export async function leaveRoom(user, idParam) {
   return { ok: true };
 }
 
-// Agora connection details for a voice room. Host publishes, listeners only subscribe.
+// Agora connection details for a voice room. role "host" publishes (broadcaster); "audience"
+// (listeners) gets a subscriber token: it cannot publish once Agora co-host authentication is on.
 export async function roomRtc(user, idParam) {
   const roomId = roomIdFrom(idParam);
   const room = await db('rooms').where({ id: roomId }).first();
@@ -310,9 +343,8 @@ export async function roomRtc(user, idParam) {
   if (room.status !== 'live') throw roomEnded();
   const isHost = room.host_id === user.id;
   if (!isHost && !(await currentParticipation(db, roomId, user.id))) throw forbidden('Join the room first');
-  const role = isHost ? 'publisher' : 'subscriber';
-  const { expiresAt, ...rest } = rtcCredentials(toId('room', roomId), toId('usr', user.id), role);
-  return { ...rest, role, expiresAt };
+  const { expiresAt, ...rest } = rtcCredentials(toId('room', roomId), toId('usr', user.id), isHost ? 'publisher' : 'subscriber');
+  return { ...rest, role: isHost ? 'host' : 'audience', expiresAt };
 }
 
 // ---------- Gifts ----------
@@ -322,14 +354,14 @@ export async function listGifts() {
   return { items: rows.map(serializeGift) };
 }
 
-const serializeGift = (g) => ({ id: toId('gft', g.id), name: g.name, icon: g.icon, priceCoins: g.price_coins });
+const serializeGift = (g) => ({ id: toId('gft', g.id), name: g.name, icon: g.icon, priceCoins: g.price_coins, isActive: !!g.is_active });
 
 export async function sendGift(user, idParam, body) {
   const roomId = roomIdFrom(idParam);
   const { giftId } = parse(z.object({ giftId: z.string().min(1, 'giftId is required') }), body);
   const gid = parseId('gft', giftId);
   if (!gid) throw validation('giftId is invalid');
-  requireReady(user, { needName: false });
+  requireReady(user);
   const settings = await getSettings();
 
   const result = await withTx(async (trx) => {
@@ -338,7 +370,7 @@ export async function sendGift(user, idParam, body) {
     if (room.status !== 'live') throw roomEnded();
     if (!(await currentParticipation(trx, roomId, user.id))) throw forbidden('Only listeners inside this room can send gifts');
     const gift = await trx('gifts').where({ id: gid, is_active: true }).first();
-    if (!gift) throw notFound('Gift not found');
+    if (!gift) throw validation('This gift is not available');
 
     const { host, platform } = splitShare(gift.price_coins, settings.hostSharePercent);
     const [sendId] = await trx('gift_sends').insert({
@@ -365,7 +397,7 @@ export async function sendGift(user, idParam, body) {
       refId: sendId,
       key: `gift:${sendId}:earn`,
     });
-    return { gift, balance, hostId: room.host_id };
+    return { gift, balance, hostId: room.host_id, hostEarnings: host };
   });
 
   const gift = serializeGift(result.gift);
@@ -376,7 +408,7 @@ export async function sendGift(user, idParam, body) {
     sender: peer(sender),
     hostId: toId('usr', result.hostId),
   });
-  return { gift, coinsCharged: result.gift.price_coins, coinBalance: result.balance };
+  return { gift, coinsCharged: result.gift.price_coins, coinBalance: result.balance, hostEarningsCredited: result.hostEarnings };
 }
 
 // ---------- System ----------
@@ -433,18 +465,19 @@ export async function closeEmptyRooms(now = new Date()) {
   return closed;
 }
 
-// Socket gone for too long: leave rooms as listener, end rooms as host.
-export async function dropUserFromRooms(userId) {
+// Leave rooms as listener and end rooms as host: socket gone for too long (host_left), suspended or
+// blocked by an admin (admin_closed), or the account deleted (host_ended).
+export async function dropUserFromRooms(userId, reason = 'host_left') {
   const left = await withTx((trx) => leaveRoomsOf(trx, userId));
   await announceLeft(left, userId);
   const live = await db('rooms').where({ host_id: userId, status: 'live' }).pluck('id');
-  for (const roomId of live) await forceEndRoom(roomId);
+  for (const roomId of live) await forceEndRoom(roomId, { reason });
 }
 
 // Ends a live room from the server side (host gone, empty, or an admin). No refund of entry fees.
 // onlyIf(trx, room) can still say no once the room is locked; inTx(trx, room) runs in the same
 // transaction (admin audit). Returns false when nothing ended.
-export async function forceEndRoom(roomId, { inTx, onlyIf, reason = null } = {}) {
+export async function forceEndRoom(roomId, { inTx, onlyIf, reason = 'host_ended' } = {}) {
   const changed = await withTx(async (trx) => {
     const room = await lockRoom(trx, roomId);
     if (!room || room.status !== 'live') return false;
@@ -465,6 +498,8 @@ export async function setRoomPaid(roomId, isPaid) {
   }
   const room = await db('rooms').where({ id: roomId }).first();
   if (!room) throw notFound('Room not found');
+  if (room.status !== 'live') throw roomEnded();
   await db('rooms').where({ id: roomId }).update({ is_paid: !!isPaid });
+  emitToVoiceRoom(roomId, 'room.updated', roomUpdate({ ...room, is_paid: !!isPaid }, settings));
   return roomObject(roomId);
 }

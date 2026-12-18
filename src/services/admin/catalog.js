@@ -8,6 +8,7 @@ import { withTx } from '../../lib/tx.js';
 import { iso } from '../serializers.js';
 import { getSettings, updateSettings } from '../settings.js';
 import { audit } from './audit.js';
+import { announceRoomSettings } from '../rooms.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -100,13 +101,16 @@ export async function adminSettings() {
 export async function patchSettings(ctx, body) {
   const patch = parse(settingsSchema, body);
   if (!Object.keys(patch).length) throw validation('Send at least one setting');
-  await withTx(async (trx) => {
+  const old = await withTx(async (trx) => {
     const current = await getSettings(trx);
     const { before, after } = diff(current, patch);
     checkTogether({ ...current, ...after });
     await updateSettings(after, trx);
     await audit(trx, ctx, 'settings.update', { details: { before, after } });
+    return current;
   });
+  // Live rooms whose fee or seats changed get room.updated.
+  await announceRoomSettings(old, await getSettings());
   return adminSettings();
 }
 

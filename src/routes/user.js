@@ -105,10 +105,11 @@ router.post('/rooms/:id/join', limit.room, async (req, res) => res.json(await jo
 router.post('/rooms/:id/leave', async (req, res) => res.json(await leaveRoom(req.user, req.params.id)));
 router.post('/rooms/:id/rtc', async (req, res) => res.json(await roomRtc(req.user, req.params.id)));
 router.post('/rooms/:id/gifts', limit.gift, async (req, res) => res.json(await sendGift(req.user, req.params.id, req.body)));
-router.post('/rooms/:id/listeners/:userId/remove', requireHost, async (req, res) =>
+router.post('/rooms/:id/listeners/:userId/remove', async (req, res) =>
   res.json(await removeListener(req.user, req.params.id, req.params.userId)),
 );
-router.post('/rooms/:id/end', requireHost, async (req, res) => res.json(await endRoom(req.user, req.params.id)));
+// No requireHost: only the room's own host gets past hostRoom (FORBIDDEN for anyone else).
+router.post('/rooms/:id/end', async (req, res) => res.json(await endRoom(req.user, req.params.id)));
 
 // Gifts, coins, wallet, VIP
 router.get('/gifts', async (req, res) => res.json(await listGifts()));

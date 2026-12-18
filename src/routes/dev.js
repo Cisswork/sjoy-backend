@@ -11,7 +11,7 @@ import { parseId } from '../lib/ids.js';
 import { account } from '../services/serializers.js';
 import { reviewHost } from '../services/hosts.js';
 import { markOrderPaid, markOrderFailed, expirePendingOrders, syncRazorpayOrders } from '../services/payments.js';
-import { setRoomPaid, closeEmptyRooms } from '../services/rooms.js';
+import { setRoomPaid, closeEmptyRooms, announceRoomSettings } from '../services/rooms.js';
 import { settlePayout } from '../services/earnings.js';
 import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
 import { endUserActivity } from '../services/presence.js';
@@ -115,8 +115,11 @@ const settingsSchema = z
 router.patch('/config', async (req, res) => {
   const patch = parse(settingsSchema, req.body);
   if (!Object.keys(patch).length) throw validation('Send at least one setting');
+  const before = await getSettings();
   await updateSettings(patch);
-  res.json(publicConfig(await getSettings()));
+  const after = await getSettings();
+  await announceRoomSettings(before, after);
+  res.json(publicConfig(after));
 });
 
 export default router;

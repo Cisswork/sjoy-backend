@@ -166,14 +166,15 @@ User: POST /match/skip  → the next host     POST /match/decline / /match/cance
 ```
 Host:     POST /rooms { name } → live room, host shows busy. One live room per host.
 Users:    GET /rooms → live rooms (name, host, listener count, entry fee, seat limit)
-          POST /rooms/{id}/join → paid room: the fee is charged on every join
-          POST /rooms/{id}/rtc → Agora: host = publisher (speaks), listeners = subscribers (no mic)
+          POST /rooms/{id}/join → paid room: the fee is charged on every join (returns coinsCharged, coinBalance)
+          POST /rooms/{id}/rtc → Agora: role "host" (speaks), listeners role "audience" (no mic)
           POST /rooms/{id}/leave
 Host:     POST /rooms/{id}/listeners/{userId}/remove → that user cannot rejoin this room
           POST /rooms/{id}/end → everyone gets room.ended
 ```
 
-- **Socket events:** `room.listener_joined`, `room.listener_left`, `room.gift`, `room.updated` (made free or paid), and `room.ended` (reason `admin` or `empty`).
+- **Socket events:** `room.listener_joined`, `room.listener_left`, `room.gift`, `room.updated` (made free or paid, or the fee or seats changed in Settings), and `room.ended` (reason `host_ended`, `admin_closed`, `host_left` or `empty`).
+- **Gifts:** only listeners inside the room, to that room's host. The response says `hostEarningsCredited`.
 - **Paid entry:** the admin turns a live room paid or free, using one standard fee (Settings). The fee is charged only when the join succeeds, and the host earns their share.
 - **Seat limit and VIP seats:** the admin sets a listener limit. The last N seats are only for VIP members, and VIP listeners are shown first.
 - **Empty room:** a room with no listener for 30 minutes ends by itself, so a host is not left busy.

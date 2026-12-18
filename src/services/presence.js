@@ -47,7 +47,7 @@ export async function endUserActivity(userId, { admin = false, deleted = false }
     if (!admin && !deleted && c.status === 'ringing' && c.caller_id !== userId) continue;
     await forceEndCall(c.id, admin ? 'admin' : 'hangup');
   }
-  await dropUserFromRooms(userId);
+  await dropUserFromRooms(userId, admin ? 'admin_closed' : deleted ? 'host_ended' : 'host_left');
   await cancelSearchesFor(userId);
 }
 

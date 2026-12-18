@@ -39,8 +39,8 @@ On app start, on resume and after the socket reconnects, call `GET /me/activity`
 | `match.accepted` | `{ call: Call, rtc: Rtc }` | Host: a random-match user accepted you; the call is already active |
 | `room.listener_joined` | `{ roomId, listener: Peer, listenerCount }` | Room members |
 | `room.listener_left` | `{ roomId, userId, listenerCount, removed }` | Room members; removed = true when the host removed them |
-| `room.ended` | `{ roomId, reason? }` | Room members; reason is "admin" when SJoy ended the room, "empty" when nobody listened for 30 minutes |
-| `room.updated` | `{ roomId, isPaid, entryFee }` | Room members: an admin made the room free or paid (only people who join later pay) |
+| `room.ended` | `{ roomId, reason }` | Room members; reason: "host_ended" (the host ended it or deleted the account), "admin_closed" (SJoy), "host_left" (host app offline), "empty" (nobody listened for 30 minutes). Treat an unknown reason like host_ended |
+| `room.updated` | `{ roomId, isPaid, entryFee, listenerLimit, vipSeats }` | Room members: an admin made the room free or paid, or changed the entry fee or seats in settings (only people who join later pay) |
 | `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
 | `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
 | `host.verification` | `{ status, rejectReason? }` | You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me |
@@ -745,7 +745,9 @@ What is still open for you: your ringing or active call, and the live room you h
       "displayName": "Maya",
       "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
       "isVip": false
-    }
+    },
+    "createdAt": "2026-12-18T10:00:00.000Z",
+    "endedAt": null
   },
   "roomRole": "host"
 }
@@ -1950,7 +1952,9 @@ Newest first. Rooms of a host blocked either way are hidden.
         "displayName": "Maya",
         "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
         "isVip": false
-      }
+      },
+      "createdAt": "2026-12-18T10:00:00.000Z",
+      "endedAt": null
     }
   ],
   "nextCursor": null
@@ -1961,7 +1965,7 @@ Newest first. Rooms of a host blocked either way are hidden.
 
 ### POST /v1/rooms — Start a room (host)
 
-One live room per host; the host shows busy until it ends. Only the host speaks. A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty".
+Starts live and free (entryFee 0); only an admin makes a room paid. One live room per host, and not while in a call (ALREADY_IN_CALL); the host shows busy until it ends. Only the host speaks. Your sockets join the room channel by themselves. A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty".
 
 **Auth:** Bearer token, active account with an approved host application.
 
@@ -1996,15 +2000,17 @@ One live room per host; the host shows busy until it ends. Only the host speaks.
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
     "isVip": false
-  }
+  },
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "endedAt": null
 }
 ```
 
-**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `ALREADY_IN_CALL` (409), `TOO_MANY_REQUESTS` (429)
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `ALREADY_IN_CALL` (409), `TOO_MANY_REQUESTS` (429)
 
 ### GET /v1/rooms/{id} — Room with listeners
 
-Show entryFee and free seats before joining. NOT_FOUND when the host and you blocked each other.
+Show entryFee and free seats before joining. NOT_FOUND when the room has ended or the host and you blocked each other.
 
 **Auth:** Bearer token, active account.
 
@@ -2032,6 +2038,8 @@ Show entryFee and free seats before joining. NOT_FOUND when the host and you blo
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
     "isVip": false
   },
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "endedAt": null,
   "listeners": [
     {
       "id": "usr_5",
@@ -2047,7 +2055,7 @@ Show entryFee and free seats before joining. NOT_FOUND when the host and you blo
 
 ### POST /v1/rooms/{id}/join — Join as listener
 
-Paid rooms charge entryFee on every join (no refund when the room ends). A listener is in one room at a time: joining leaves the other room. Joining again while inside does nothing. Someone removed by the host cannot rejoin. With a listener limit, ROOM_FULL when there is no seat; VIP members can also take the vipSeats kept for them (VIP priority access). USER_BLOCKED when the host and you blocked each other.
+Paid rooms charge entryFee on every join, after the seat is saved; if the charge fails you are not in the room. No refund when you leave or the room ends. Leave and join again = charged again. Joining again while inside charges nothing (coinsCharged 0). A listener is in one room at a time: joining leaves the other room. Your sockets join the room channel by themselves. Someone removed by the host cannot rejoin (FORBIDDEN), and the host cannot join their own room (FORBIDDEN). With a listener limit, ROOM_FULL when there is no seat; VIP members can also take the vipSeats kept for them (VIP priority access). USER_BLOCKED when the host and you blocked each other.
 
 **Auth:** Bearer token, active account.
 
@@ -2059,7 +2067,7 @@ Paid rooms charge entryFee on every join (no refund when the room ends). A liste
 | --- | --- | --- | --- |
 | `id` | string | yes | Room id; e.g. `room_1` |
 
-**Response 200** — [RoomDetail](#roomdetail)
+**Response 200** — [RoomJoined](#roomjoined)
 
 ```json
 {
@@ -2077,6 +2085,8 @@ Paid rooms charge entryFee on every join (no refund when the room ends). A liste
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
     "isVip": false
   },
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "endedAt": null,
   "listeners": [
     {
       "id": "usr_5",
@@ -2084,7 +2094,9 @@ Paid rooms charge entryFee on every join (no refund when the room ends). A liste
       "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
       "isVip": false
     }
-  ]
+  ],
+  "coinsCharged": 20,
+  "coinBalance": 180
 }
 ```
 
@@ -2112,7 +2124,7 @@ Paid rooms charge entryFee on every join (no refund when the room ends). A liste
 
 ### POST /v1/rooms/{id}/rtc — Room audio connection details
 
-Agora details for this room (see RoomRtc). Host gets publisher, listeners (inside the room) subscriber. Ask again to renew the token before it expires.
+Agora details for this room (see RoomRtc). The host gets role "host" (broadcaster), listeners inside the room get "audience" (subscribe only). Ask again to renew the token before it expires.
 
 **Auth:** Bearer token, active account.
 
@@ -2131,7 +2143,7 @@ Agora details for this room (see RoomRtc). Host gets publisher, listeners (insid
   "channel": "room_3",
   "token": "007eJxTYJgVsS...",
   "uid": "usr_12",
-  "role": "subscriber",
+  "role": "audience",
   "expiresAt": "2026-12-11T07:30:00.000Z"
 }
 ```
@@ -2140,7 +2152,7 @@ Agora details for this room (see RoomRtc). Host gets publisher, listeners (insid
 
 ### POST /v1/rooms/{id}/gifts — Send a gift to the host
 
-Only listeners inside the room. Everyone in the room gets `room.gift`.
+Only listeners inside the room (the host cannot gift; FORBIDDEN). Always one gift, to this room's host. Coins and the host share move in one step. VALIDATION when the gift is unknown or hidden. Everyone in the room gets `room.gift`.
 
 **Auth:** Bearer token, active account.
 
@@ -2172,18 +2184,22 @@ Only listeners inside the room. Everyone in the room gets `room.gift`.
     "id": "gft_1",
     "name": "Rose",
     "icon": "🌹",
-    "priceCoins": 10
+    "priceCoins": 10,
+    "isActive": true
   },
   "coinsCharged": 10,
-  "coinBalance": 230
+  "coinBalance": 170,
+  "hostEarningsCredited": 4
 }
 ```
 
-**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `AGE_NOT_CONFIRMED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `TOO_MANY_REQUESTS` (429)
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/rooms/{id}/listeners/{userId}/remove — Remove a listener (room host)
 
-**Auth:** Bearer token, active account with an approved host application.
+Only this room's host (FORBIDDEN for anyone else). The removed listener cannot join this room again. Everyone in the room gets `room.listener_left` with removed true.
+
+**Auth:** Bearer token, active account.
 
 **Path parameters**
 
@@ -2201,13 +2217,13 @@ Only listeners inside the room. Everyone in the room gets `room.gift`.
 }
 ```
 
-**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409)
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409)
 
 ### POST /v1/rooms/{id}/end — End the room (room host)
 
-Everyone gets `room.ended`. Entry fees are not refunded.
+Only this room's host (FORBIDDEN for anyone else). Everyone gets `room.ended` with reason "host_ended" and is taken out. Entry fees are not refunded. Ending an ended room just returns it.
 
-**Auth:** Bearer token, active account with an approved host application.
+**Auth:** Bearer token, active account.
 
 **Path parameters**
 
@@ -2232,11 +2248,13 @@ Everyone gets `room.ended`. Entry fees are not refunded.
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
     "isVip": false
-  }
+  },
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "endedAt": null
 }
 ```
 
-**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `NOT_FOUND` (404)
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
 
 ### GET /v1/gifts — Gift catalogue
 
@@ -2251,7 +2269,8 @@ Everyone gets `room.ended`. Entry fees are not refunded.
       "id": "gft_1",
       "name": "Rose",
       "icon": "🌹",
-      "priceCoins": 10
+      "priceCoins": 10,
+      "isActive": true
     }
   ]
 }
@@ -2941,7 +2960,9 @@ Paid needs roomEntryFeeCoins set (PATCH /dev/config).
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
     "isVip": false
-  }
+  },
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "endedAt": null
 }
 ```
 
@@ -3491,7 +3512,7 @@ Voice/video connection details (Agora). Join with `joinChannelWithUserAccount(to
 
 ### RoomRtc
 
-Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel profile. Agora only blocks a listener from talking if co-host authentication is turned on for the project, so the app must keep the listener mic off.
+Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel profile. Channel = the room id, uid = your user id string (joinChannelWithUserAccount). An audience token has no publish rights; Agora enforces that only when co-host authentication is turned on for the project, so the app must also keep the listener mic off.
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -3500,7 +3521,7 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `channel` | string | yes | e.g. `room_3` |
 | `token` | string | yes | e.g. `007eJxTYJgVsS...` |
 | `uid` | string | yes | e.g. `usr_12` |
-| `role` | "publisher" \| "subscriber" | yes | publisher = the host: join as broadcaster. subscriber = listener: join as audience, mic off. |
+| `role` | "host" \| "audience" | yes | host = the room host: join as broadcaster (publishes the mic). audience = listener: join as audience, never publish. |
 | `expiresAt` | string | yes | e.g. `2026-12-11T07:30:00.000Z` |
 
 ### MatchOffered
@@ -3538,6 +3559,8 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `listenerLimit` | integer \| null | yes | Most listeners the room can hold; null = no limit |
 | `vipSeats` | integer | yes | Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats; e.g. `0` |
 | `host` | [Peer](#peer) | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-18T10:00:00.000Z` |
+| `endedAt` | string \| null | yes | null while live |
 
 ### RoomDetail
 
@@ -3552,7 +3575,28 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `listenerLimit` | integer \| null | yes | Most listeners the room can hold; null = no limit |
 | `vipSeats` | integer | yes | Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats; e.g. `0` |
 | `host` | [Peer](#peer) | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-18T10:00:00.000Z` |
+| `endedAt` | string \| null | yes | null while live |
 | `listeners` | [Peer](#peer)[] | yes | VIP members first, then in the order they joined |
+
+### RoomJoined
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `room_3` |
+| `name` | string | yes | e.g. `Night talk` |
+| `status` | "live" \| "ended" | yes |  |
+| `isPaid` | boolean | yes | e.g. `false` |
+| `entryFee` | integer | yes | Coins charged on each join; 0 = free; e.g. `0` |
+| `listenerCount` | integer | yes | e.g. `4` |
+| `listenerLimit` | integer \| null | yes | Most listeners the room can hold; null = no limit |
+| `vipSeats` | integer | yes | Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats; e.g. `0` |
+| `host` | [Peer](#peer) | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-18T10:00:00.000Z` |
+| `endedAt` | string \| null | yes | null while live |
+| `listeners` | [Peer](#peer)[] | yes | VIP members first, then in the order they joined |
+| `coinsCharged` | integer | yes | Coins this request took: the entry fee, or 0 (free room, or you were already inside); e.g. `20` |
+| `coinBalance` | integer | yes | Your coin balance after the join; e.g. `180` |
 
 ### Gift
 
@@ -3562,6 +3606,7 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `name` | string | yes | e.g. `Rose` |
 | `icon` | string | yes | e.g. `🌹` |
 | `priceCoins` | integer | yes | e.g. `10` |
+| `isActive` | boolean | yes | Always true here: hidden gifts are not listed; e.g. `true` |
 
 ### GiftSent
 
@@ -3569,7 +3614,8 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | --- | --- | --- | --- |
 | `gift` | [Gift](#gift) | yes |  |
 | `coinsCharged` | integer | yes | e.g. `10` |
-| `coinBalance` | integer | yes | e.g. `230` |
+| `coinBalance` | integer | yes | e.g. `170` |
+| `hostEarningsCredited` | integer | yes | The host's share (hostSharePercent of the price, rounded); e.g. `4` |
 
 ### CoinPackage
 

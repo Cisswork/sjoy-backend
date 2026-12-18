@@ -243,15 +243,16 @@ const schemas = {
       channel: str('room_3'),
       token: str(TOKEN_EXAMPLE),
       uid: id('usr', 12),
-      role: oneOfStr(['publisher', 'subscriber'], 'subscriber', {
-        description: 'publisher = the host: join as broadcaster. subscriber = listener: join as audience, mic off.',
+      role: oneOfStr(['host', 'audience'], 'audience', {
+        description: 'host = the room host: join as broadcaster (publishes the mic). audience = listener: join as audience, never publish.',
       }),
       expiresAt: time('2026-12-11T07:30:00.000Z'),
     },
     {
       description:
         'Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel profile. ' +
-        'Agora only blocks a listener from talking if co-host authentication is turned on for the project, so the app must keep the listener mic off.',
+        'Channel = the room id, uid = your user id string (joinChannelWithUserAccount). An audience token has no publish rights; Agora enforces that only when ' +
+        'co-host authentication is turned on for the project, so the app must also keep the listener mic off.',
     },
   ),
 
@@ -275,10 +276,26 @@ const schemas = {
     listenerLimit: intOrNull(null, { description: 'Most listeners the room can hold; null = no limit' }),
     vipSeats: int(0, { description: 'Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats' }),
     host: S('Peer'),
+    createdAt: time('2026-12-18T10:00:00.000Z'),
+    endedAt: timeOrNull(null, { description: 'null while live' }),
   }),
   RoomDetail: { allOf: [S('Room'), obj({ listeners: arr(S('Peer'), { description: 'VIP members first, then in the order they joined' }) })] },
-  Gift: obj({ id: id('gft', 1), name: str('Rose'), icon: str('🌹'), priceCoins: int(10) }),
-  GiftSent: obj({ gift: S('Gift'), coinsCharged: int(10), coinBalance: int(230) }),
+  RoomJoined: {
+    allOf: [
+      S('RoomDetail'),
+      obj({
+        coinsCharged: int(20, { description: 'Coins this request took: the entry fee, or 0 (free room, or you were already inside)' }),
+        coinBalance: int(180, { description: 'Your coin balance after the join' }),
+      }),
+    ],
+  },
+  Gift: obj({ id: id('gft', 1), name: str('Rose'), icon: str('🌹'), priceCoins: int(10), isActive: bool(true, { description: 'Always true here: hidden gifts are not listed' }) }),
+  GiftSent: obj({
+    gift: S('Gift'),
+    coinsCharged: int(10),
+    coinBalance: int(170),
+    hostEarningsCredited: int(4, { description: "The host's share (hostSharePercent of the price, rounded)" }),
+  }),
 
   CoinPackage: obj({ id: id('pkg', 2), coins: int(250), priceInr: int(99), isPopular: bool(true) }),
   Order: obj({
@@ -954,29 +971,31 @@ const paths = {
       tag: T.rooms,
       summary: 'Start a room (host)',
       description:
-        'One live room per host; the host shows busy until it ends. Only the host speaks. ' +
+        'Starts live and free (entryFee 0); only an admin makes a room paid. One live room per host, and not while in a call (ALREADY_IN_CALL); ' +
+        'the host shows busy until it ends. Only the host speaks. Your sockets join the room channel by themselves. ' +
         'A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty".',
       auth: 'host',
       body: obj({ name: str('Night talk', { minLength: 1, maxLength: 32 }) }),
       response: S('Room'),
-      errors: ['VALIDATION', 'PROFILE_INCOMPLETE', 'ALREADY_IN_CALL'],
+      errors: ['VALIDATION', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'ALREADY_IN_CALL'],
       limit: '30 per minute (with join)',
     }),
   },
   '/rooms/{id}': {
-    get: op({ tag: T.rooms, summary: 'Room with listeners', description: 'Show entryFee and free seats before joining. NOT_FOUND when the host and you blocked each other.', path: [pathId('room', 'Room')], response: S('RoomDetail'), errors: ['NOT_FOUND'] }),
+    get: op({ tag: T.rooms, summary: 'Room with listeners', description: 'Show entryFee and free seats before joining. NOT_FOUND when the room has ended or the host and you blocked each other.', path: [pathId('room', 'Room')], response: S('RoomDetail'), errors: ['NOT_FOUND'] }),
   },
   '/rooms/{id}/join': {
     post: op({
       tag: T.rooms,
       summary: 'Join as listener',
       description:
-        'Paid rooms charge entryFee on every join (no refund when the room ends). A listener is in one room at a time: joining leaves the other room. ' +
-        'Joining again while inside does nothing. Someone removed by the host cannot rejoin. ' +
+        'Paid rooms charge entryFee on every join, after the seat is saved; if the charge fails you are not in the room. No refund when you leave or the room ends. ' +
+        'Leave and join again = charged again. Joining again while inside charges nothing (coinsCharged 0). A listener is in one room at a time: joining leaves the other room. ' +
+        'Your sockets join the room channel by themselves. Someone removed by the host cannot rejoin (FORBIDDEN), and the host cannot join their own room (FORBIDDEN). ' +
         'With a listener limit, ROOM_FULL when there is no seat; VIP members can also take the vipSeats kept for them (VIP priority access). ' +
         'USER_BLOCKED when the host and you blocked each other.',
       path: [pathId('room', 'Room')],
-      response: S('RoomDetail'),
+      response: S('RoomJoined'),
       errors: ['NOT_FOUND', 'ROOM_ENDED', 'ROOM_FULL', 'FORBIDDEN', 'USER_BLOCKED', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS'],
       limit: '30 per minute (with create)',
     }),
@@ -985,17 +1004,19 @@ const paths = {
     post: op({ tag: T.rooms, summary: 'Leave the room', path: [pathId('room', 'Room')], response: S('Ok'), errors: ['NOT_FOUND'] }),
   },
   '/rooms/{id}/rtc': {
-    post: op({ tag: T.rooms, summary: 'Room audio connection details', description: 'Agora details for this room (see RoomRtc). Host gets publisher, listeners (inside the room) subscriber. Ask again to renew the token before it expires.', path: [pathId('room', 'Room')], response: S('RoomRtc'), errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN'] }),
+    post: op({ tag: T.rooms, summary: 'Room audio connection details', description: 'Agora details for this room (see RoomRtc). The host gets role "host" (broadcaster), listeners inside the room get "audience" (subscribe only). Ask again to renew the token before it expires.', path: [pathId('room', 'Room')], response: S('RoomRtc'), errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN'] }),
   },
   '/rooms/{id}/gifts': {
     post: op({
       tag: T.rooms,
       summary: 'Send a gift to the host',
-      description: 'Only listeners inside the room. Everyone in the room gets `room.gift`.',
+      description:
+        'Only listeners inside the room (the host cannot gift; FORBIDDEN). Always one gift, to this room\'s host. Coins and the host share move in one step. ' +
+        'VALIDATION when the gift is unknown or hidden. Everyone in the room gets `room.gift`.',
       path: [pathId('room', 'Room')],
       body: obj({ giftId: id('gft', 1) }),
       response: S('GiftSent'),
-      errors: ['VALIDATION', 'NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'AGE_NOT_CONFIRMED', 'INSUFFICIENT_COINS'],
+      errors: ['VALIDATION', 'NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS'],
       limit: '60 per minute',
     }),
   },
@@ -1003,14 +1024,14 @@ const paths = {
     post: op({
       tag: T.rooms,
       summary: 'Remove a listener (room host)',
-      auth: 'host',
+      description: 'Only this room\'s host (FORBIDDEN for anyone else). The removed listener cannot join this room again. Everyone in the room gets `room.listener_left` with removed true.',
       path: [pathId('room', 'Room'), pathId('usr', 'Listener user', 'userId')],
       response: obj({ ok: bool(true), listenerCount: int(3) }),
       errors: ['NOT_FOUND', 'FORBIDDEN', 'ROOM_ENDED'],
     }),
   },
   '/rooms/{id}/end': {
-    post: op({ tag: T.rooms, summary: 'End the room (room host)', description: 'Everyone gets `room.ended`. Entry fees are not refunded.', auth: 'host', path: [pathId('room', 'Room')], response: S('Room'), errors: ['NOT_FOUND', 'FORBIDDEN'] }),
+    post: op({ tag: T.rooms, summary: 'End the room (room host)', description: 'Only this room\'s host (FORBIDDEN for anyone else). Everyone gets `room.ended` with reason "host_ended" and is taken out. Entry fees are not refunded. Ending an ended room just returns it.', path: [pathId('room', 'Room')], response: S('Room'), errors: ['NOT_FOUND', 'FORBIDDEN'] }),
   },
   '/gifts': {
     get: op({ tag: T.rooms, summary: 'Gift catalogue', response: obj({ items: arr(S('Gift')) }) }),
@@ -1320,8 +1341,8 @@ export const SOCKET_EVENTS = [
   ['match.accepted', '{ call: Call, rtc: Rtc }', 'Host: a random-match user accepted you; the call is already active'],
   ['room.listener_joined', '{ roomId, listener: Peer, listenerCount }', 'Room members'],
   ['room.listener_left', '{ roomId, userId, listenerCount, removed }', 'Room members; removed = true when the host removed them'],
-  ['room.ended', '{ roomId, reason? }', 'Room members; reason is "admin" when SJoy ended the room, "empty" when nobody listened for 30 minutes'],
-  ['room.updated', '{ roomId, isPaid, entryFee }', 'Room members: an admin made the room free or paid (only people who join later pay)'],
+  ['room.ended', '{ roomId, reason }', 'Room members; reason: "host_ended" (the host ended it or deleted the account), "admin_closed" (SJoy), "host_left" (host app offline), "empty" (nobody listened for 30 minutes). Treat an unknown reason like host_ended'],
+  ['room.updated', '{ roomId, isPaid, entryFee, listenerLimit, vipSeats }', 'Room members: an admin made the room free or paid, or changed the entry fee or seats in settings (only people who join later pay)'],
   ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
   ['account.warning', '{ message }', 'You: a warning from SJoy after a report (show it to the user)'],
   ['host.verification', '{ status, rejectReason? }', 'You: your host application was approved or rejected (rejectReason when rejected); refresh GET /host/verification and GET /me'],

@@ -585,7 +585,7 @@ export function adminSpec(h) {
         tag: T.adminUsers,
         summary: 'Suspend, block or reactivate',
         description:
-          'Suspend or block ends their calls (end reason "admin"), their room and match search, takes a host offline and drops their sockets. ' +
+          'Suspend or block ends their calls (end reason "admin"), their room (room.ended reason "admin_closed") and match search, takes a host offline and drops their sockets. ' +
           'The app then gets ACCOUNT_SUSPENDED / ACCOUNT_BLOCKED. A reason (3+ characters) is required except for active. Sends a push. ' +
           'A deleted account cannot be changed (INVALID_STATE).',
         roles: roles('users.status'),
@@ -799,7 +799,8 @@ export function adminSpec(h) {
         summary: 'Change prices and settings',
         description:
           'Send only what changes. Calls, room entries, gifts and orders already started keep their price; the app reads the new values from GET /config. ' +
-          'Only real changes are saved and written to the audit log ({ before, after }); 400 "Nothing changed" otherwise.',
+          'Only real changes are saved and written to the audit log ({ before, after }); 400 "Nothing changed" otherwise. ' +
+          'A change to roomEntryFeeCoins (paid rooms), roomListenerLimit or roomVipSeats (all rooms) sends room.updated to the live rooms it affects.',
         roles: roles('settings.edit'),
         body: settingsBody,
         response: S('AdminSettings'),
@@ -990,7 +991,7 @@ export function adminSpec(h) {
       post: A({
         tag: T.adminLive,
         summary: 'End a voice room',
-        description: 'Everyone in it gets room.ended with reason "admin". Entry fees are not refunded.',
+        description: 'Everyone in it gets room.ended with reason "admin_closed". Entry fees are not refunded.',
         roles: roles('live.end'),
         path: [pathId('room', 'Room')],
         body: obj({ reason: str('Hate speech in the room', { minLength: 3, maxLength: 300, description: 'For the audit log' }) }),
