@@ -95,7 +95,7 @@ async function loadContext(ctx, r) {
     base.id = toId(PREFIX.conversation, r.context_id);
     if (!can(ctx.admin.role, 'reports.review')) return { ...base, note: 'Only Super Admin and Moderator can read the chat.' };
     const conv = await db('conversations').where({ id: r.context_id }).first();
-    if (!conv) return { ...base, note: 'This chat does not exist.' };
+    if (!conv) return { ...base, note: 'This chat no longer exists. Chats are erased 180 days after one of the two accounts is deleted.' };
     // The app sends the chat id; only show it when the reporter is really in that chat.
     if (![conv.user_a_id, conv.user_b_id].includes(r.reporter_id)) return { ...base, note: 'The reporter is not in this chat, so it is not shown.' };
     const rows = await db('messages')

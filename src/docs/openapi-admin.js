@@ -75,6 +75,9 @@ export function adminSpec(h) {
         phone: strOrNull('9876543210', { description: 'For a deleted account, the number it had; null once it was removed, 180 days after the deletion' }),
         status: oneOfStr(['active', 'suspended', 'blocked', 'deleted'], 'active', { description: 'deleted = the owner deleted the account in the app (cannot be changed)' }),
         deletedAt: timeOrNull(null, { description: 'When the owner deleted the account' }),
+        erasedAt: timeOrNull(null, {
+          description: 'When the data kept for 180 days after the deletion (number, chats, voice notes, KYC files, payout details, support tickets) was erased',
+        }),
         isVip: bool(false),
         vipExpiresAt: timeOrNull(),
         hostVerification: oneOfStr(['none', 'pending', 'approved', 'rejected']),
@@ -293,7 +296,8 @@ export function adminSpec(h) {
           agreementAcceptedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
           documents: {
             type: ['array', 'null'],
-            description: 'null when your role may not see ID documents. Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document}',
+            description:
+              'null when your role may not see ID documents; [] once they were erased (180 days after the account was deleted). Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document}',
             items: obj({
               kind: oneOfStr(['identity', 'age-proof']),
               label: str('Identity document'),
@@ -379,10 +383,11 @@ export function adminSpec(h) {
         type: ['object', 'null'],
         description:
           'Where to send the money: { vpa } for UPI, { accountName, accountNumber, ifsc } for bank. ' +
-          'null when your role may not see it (detailsHidden) or it cannot be decrypted on this server.',
+          'null when your role may not see it (detailsHidden), it was erased (detailsErased) or it cannot be decrypted on this server.',
         example: { vpa: 'asha@okaxis' },
       },
       detailsHidden: bool(false, { description: 'true when your role may not see the details' }),
+      detailsErased: bool(false, { description: 'true when they were erased, 180 days after the host deleted the account' }),
       history: arr(S('AdminPayout'), { description: "The host's other payout requests, newest first (up to 10)" }),
     }),
     AdminPayment: {

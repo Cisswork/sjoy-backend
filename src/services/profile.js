@@ -14,7 +14,6 @@ import { lockUser } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
 import { endUserActivity } from './presence.js';
 import { disconnectUser } from './realtime.js';
-import { phoneFingerprint } from '../lib/secretBox.js';
 import { termsVersion } from './legal.js';
 
 async function freshAccount(userId) {
@@ -181,10 +180,11 @@ export async function updateUserSettings(user, body) {
 
 // ---------- Account deletion ----------
 
-// DELETE /me. The account stops working at once and its profile is cleared. Kept, because the
-// law and the books need them: coin and earnings ledgers, payments, payouts, calls, reports,
-// host application records, and the phone number (deleted_phone) for the retention period.
-// Coins and unpaid earnings are lost.
+// DELETE /me, and the deletion without the app (accountDeletion.js). The account stops working at
+// once and its profile is cleared. Kept, because the law and the books need them: coin and
+// earnings ledgers, payments, payouts, calls, reports, host application records, and for 180 days
+// the phone number (deleted_phone), chats, KYC documents, payout details and support tickets;
+// then eraseDeletedAccounts (accountErase.js) removes those. Coins and unpaid earnings are lost.
 // An active account frees its number, so the same number can sign up again as a new account.
 // A suspended or blocked account keeps its number taken, so deleting cannot undo a ban.
 export async function deleteAccount(user) {
@@ -231,38 +231,4 @@ export async function deleteAccount(user) {
     await fs.unlink(path.join(env.uploadsDir, before.avatar_url)).catch(() => {});
   }
   return { ok: true };
-}
-
-// The IT Rules 2021 ask for registration details to be kept 180 days after an account is closed.
-export const DELETED_PHONE_KEEP_DAYS = 180;
-const PURGE_BATCH = 500;
-
-// Removes the phone number of accounts deleted more than DELETED_PHONE_KEEP_DAYS ago. A number
-// that stayed taken (suspended or blocked account) is swapped for its fingerprint, so it still
-// cannot sign up again. Safe to run again: done accounts no longer match. Returns how many.
-export async function purgeDeletedPhones(now = new Date()) {
-  const cutoff = new Date(now.getTime() - DELETED_PHONE_KEEP_DAYS * 86_400_000);
-  let purged = 0;
-  for (;;) {
-    const rows = await db('users')
-      .where({ status: 'deleted' })
-      .where('deleted_at', '<=', cutoff)
-      .where((w) => w.whereNotNull('deleted_phone').orWhere('phone', 'not like', 'x%'))
-      .orderBy('id')
-      .limit(PURGE_BATCH)
-      .select('id', 'dial_code', 'phone');
-    for (const u of rows) {
-      const reserved = !u.phone.startsWith('x');
-      await db('users')
-        .where({ id: u.id, status: 'deleted' })
-        .update({
-          deleted_phone: null,
-          ...(reserved ? { phone: `x${u.id}`, reserved_phone_hash: phoneFingerprint(u.dial_code, u.phone) } : {}),
-          // The real time, also when a test runs it as of a later date.
-          updated_at: new Date(),
-        });
-    }
-    purged += rows.length;
-    if (rows.length < PURGE_BATCH) return purged;
-  }
 }

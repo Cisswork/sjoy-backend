@@ -5,7 +5,7 @@ import { mediaUrl } from '../../lib/files.js';
 import { iso, isVipActive } from '../serializers.js';
 
 // A deleted account frees its number, so the panel shows the number it had (deleted_phone).
-// 180 days after the deletion the number is removed (purgeDeletedPhones): then null.
+// 180 days after the deletion the number is removed (eraseDeletedAccounts): then null.
 export function adminPhone(u) {
   if (u.status !== 'deleted') return u.phone;
   if (u.deleted_phone) return u.deleted_phone;
@@ -22,6 +22,8 @@ export function adminUser(u) {
     phone: adminPhone(u),
     status: u.status,
     deletedAt: iso(u.deleted_at),
+    // When the kept data (number, chats, KYC files, payout details, tickets) was erased, 180 days later.
+    erasedAt: iso(u.erased_at),
     isVip: isVipActive(u),
     vipExpiresAt: iso(u.vip_expires_at),
     hostVerification: u.host_verification,

@@ -701,7 +701,8 @@ const paths = {
       description:
         'Permanent. Works for suspended and blocked accounts too (app-store rule). Ask the user to confirm first and warn that coins and unpaid earnings are lost. ' +
         'At once: every session is logged out, the profile (name, bio, photo, gender) is cleared, calls, the room and a match search end, and the host leaves the host list. ' +
-        'Money, call and report records are kept as the law requires; the phone number is kept with the deleted account for 180 days, then removed. ' +
+        'Money, call and report records are kept as the law requires, without the name. For 180 days (IT Rules 2021) the phone number, chats, voice notes, KYC documents, payout details and support tickets are kept; ' +
+        'then they are erased (chats also leave the other person\'s list). Without the app: POST /account-deletion/code, or the web page /account/delete. ' +
         'An active account frees its phone number at once, so it can sign up again as a new account; ' +
         'a suspended or blocked account keeps its number blocked, also after the 180 days (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.',
       auth: 'any',
@@ -743,6 +744,40 @@ const paths = {
       body: obj({ confirmed: { type: 'boolean', const: true, example: true } }),
       response: S('Account'),
       errors: ['VALIDATION'],
+    }),
+  },
+  '/account-deletion/code': {
+    post: op({
+      tag: T.me,
+      summary: 'Account deletion without the app: send a code',
+      description:
+        'For deleting an account without logging in (the web page `/account/delete` uses the same flow; Play Store asks for one). ' +
+        'Sends a 6-digit deletion code by SMS. The answer is the same whether or not the number has an account, so it tells nobody who uses SJoy; ' +
+        'a code is sent only when there is an account to delete. A deletion code cannot log in, and a login code cannot delete. ' +
+        'Shares the 5-codes-per-hour limit of the number with login.',
+      auth: 'none',
+      body: obj(phoneFields),
+      response: obj({ sent: bool(true), expiresInSeconds: int(300) }),
+      errors: ['VALIDATION', 'SMS_NOT_CONFIGURED'],
+      limit: '20 per hour per IP, plus 5 codes per hour per number',
+    }),
+  },
+  '/account-deletion/confirm': {
+    post: op({
+      tag: T.me,
+      summary: 'Account deletion without the app: delete',
+      description:
+        'Deletes the account of the number, exactly like DELETE /me (also suspended and blocked accounts). ' +
+        'Checked before the code is used up: a pending payout gives PAYOUT_PENDING and the same code works again once it is settled.',
+      auth: 'none',
+      body: obj({
+        ...phoneFields,
+        code: str('123456', { description: '6 digits, from POST /account-deletion/code' }),
+        confirm: { type: 'boolean', const: true, example: true, description: 'The user confirmed: the account is deleted now, coins and unpaid earnings are lost' },
+      }),
+      response: obj({ ok: { type: 'boolean', const: true, example: true }, deletedAt: time('2026-12-18T12:30:00.000Z') }),
+      errors: ['VALIDATION', 'OTP_INVALID', 'OTP_EXPIRED', 'NOT_FOUND', 'PAYOUT_PENDING'],
+      limit: '60 per 15 minutes per IP',
     }),
   },
   '/me/terms-acceptance': {
@@ -1605,16 +1640,16 @@ const paths = {
       errors: ['VALIDATION'],
     }),
   },
-  '/dev/jobs/purge-deleted-phones': {
+  '/dev/jobs/erase-deleted-accounts': {
     post: op({
       tag: T.dev,
-      summary: 'Run the deleted-phone clean-up',
+      summary: 'Run the 180-day erase of deleted accounts',
       description:
-        'The hourly job that removes the phone number of accounts deleted more than 180 days ago. ' +
-        'asOf runs it as if it were that time, to test it without waiting.',
+        'The hourly job that erases what was kept of accounts deleted more than 180 days ago: phone number, chats and voice notes, ' +
+        'KYC files and names, payout details, support tickets, blocks and old logins. asOf runs it as if it were that time, to test it without waiting.',
       auth: 'dev',
       body: obj({ asOf: str('2027-07-01T00:00:00Z', { format: 'date-time' }) }, { optional: ['asOf'] }),
-      response: obj({ purged: int(1, { description: 'Accounts cleaned up in this run' }) }),
+      response: obj({ erased: int(1, { description: 'Accounts erased in this run' }) }),
       errors: ['VALIDATION'],
     }),
   },
@@ -1713,6 +1748,9 @@ Backend for voice/video calls with hosts, random video match, chat with voice no
 The access token lasts 1 hour; on a 401 call \`POST /auth/refresh\` once and retry. Then \`PATCH /me\` (display name) and
 \`POST /me/age-confirmation\`, which calls, match, rooms and gifts need. A new account must tick the Terms box: send \`acceptTerms: true\`
 with the code (TERMS_NOT_ACCEPTED otherwise).
+
+**Account deletion:** \`DELETE /me\` in the app. Without the app: \`POST /account-deletion/code\` + \`/account-deletion/confirm\`
+(SMS code), or the web page \`/account/delete\` (linked from the Delete account page).
 
 **Legal pages** (Terms, Privacy Policy, Community Guidelines, Host Agreement, Delete account) are web pages SJoy edits in the admin
 panel: open the \`*Url\` links from \`GET /config\` in a WebView. When SJoy publishes new Terms, \`GET /me\` has \`mustAcceptTerms: true\`:

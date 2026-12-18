@@ -12,6 +12,9 @@ The access token lasts 1 hour; on a 401 call `POST /auth/refresh` once and retry
 `POST /me/age-confirmation`, which calls, match, rooms and gifts need. A new account must tick the Terms box: send `acceptTerms: true`
 with the code (TERMS_NOT_ACCEPTED otherwise).
 
+**Account deletion:** `DELETE /me` in the app. Without the app: `POST /account-deletion/code` + `/account-deletion/confirm`
+(SMS code), or the web page `/account/delete` (linked from the Delete account page).
+
 **Legal pages** (Terms, Privacy Policy, Community Guidelines, Host Agreement, Delete account) are web pages SJoy edits in the admin
 panel: open the `*Url` links from `GET /config` in a WebView. When SJoy publishes new Terms, `GET /me` has `mustAcceptTerms: true`:
 show the Terms with an "I agree" button (`POST /me/terms-acceptance`). Hosts: the same with `mustAcceptAgreement` in
@@ -116,6 +119,8 @@ is written to the audit log.
 | DELETE | [`/v1/me`](#delete-v1me--delete-my-account) | Delete my account |
 | POST | [`/v1/me/avatar`](#post-v1meavatar--upload-profile-photo) | Upload profile photo |
 | POST | [`/v1/me/age-confirmation`](#post-v1meage-confirmation--confirm-18) | Confirm 18+ |
+| POST | [`/v1/account-deletion/code`](#post-v1account-deletioncode--account-deletion-without-the-app-send-a-code) | Account deletion without the app: send a code |
+| POST | [`/v1/account-deletion/confirm`](#post-v1account-deletionconfirm--account-deletion-without-the-app-delete) | Account deletion without the app: delete |
 | POST | [`/v1/me/terms-acceptance`](#post-v1meterms-acceptance--accept-the-current-terms) | Accept the current Terms |
 | PUT | [`/v1/me/device`](#put-v1medevice--save-push-fcm-token) | Save push (FCM) token |
 | DELETE | [`/v1/me/device`](#delete-v1medevice--stop-push-to-this-device) | Stop push to this device |
@@ -397,7 +402,7 @@ is written to the audit log.
 | POST | [`/v1/dev/jobs/close-empty-rooms`](#post-v1devjobsclose-empty-rooms--run-the-empty-room-clean-up) | Run the empty-room clean-up |
 | POST | [`/v1/dev/jobs/cleanup-notifications`](#post-v1devjobscleanup-notifications--run-the-notification-clean-up) | Run the notification clean-up |
 | POST | [`/v1/dev/jobs/expire-pending-orders`](#post-v1devjobsexpire-pending-orders--run-the-unpaid-order-clean-up) | Run the unpaid-order clean-up |
-| POST | [`/v1/dev/jobs/purge-deleted-phones`](#post-v1devjobspurge-deleted-phones--run-the-deleted-phone-clean-up) | Run the deleted-phone clean-up |
+| POST | [`/v1/dev/jobs/erase-deleted-accounts`](#post-v1devjobserase-deleted-accounts--run-the-180-day-erase-of-deleted-accounts) | Run the 180-day erase of deleted accounts |
 | PATCH | [`/v1/dev/config`](#patch-v1devconfig--change-rates-and-settings) | Change rates and settings |
 
 ## Error codes
@@ -741,7 +746,7 @@ Send only the fields to change. A display name is needed before calls, match, ro
 
 ### DELETE /v1/me — Delete my account
 
-Permanent. Works for suspended and blocked accounts too (app-store rule). Ask the user to confirm first and warn that coins and unpaid earnings are lost. At once: every session is logged out, the profile (name, bio, photo, gender) is cleared, calls, the room and a match search end, and the host leaves the host list. Money, call and report records are kept as the law requires; the phone number is kept with the deleted account for 180 days, then removed. An active account frees its phone number at once, so it can sign up again as a new account; a suspended or blocked account keeps its number blocked, also after the 180 days (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.
+Permanent. Works for suspended and blocked accounts too (app-store rule). Ask the user to confirm first and warn that coins and unpaid earnings are lost. At once: every session is logged out, the profile (name, bio, photo, gender) is cleared, calls, the room and a match search end, and the host leaves the host list. Money, call and report records are kept as the law requires, without the name. For 180 days (IT Rules 2021) the phone number, chats, voice notes, KYC documents, payout details and support tickets are kept; then they are erased (chats also leave the other person's list). Without the app: POST /account-deletion/code, or the web page /account/delete. An active account frees its phone number at once, so it can sign up again as a new account; a suspended or blocked account keeps its number blocked, also after the 180 days (logging in with it gives ACCOUNT_DELETED). Not possible while a payout request is waiting.
 
 **Auth:** Bearer token. Works for suspended and blocked accounts too.
 
@@ -846,6 +851,80 @@ Needed once before calls, random match, joining rooms, sending gifts and the hos
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403)
+
+### POST /v1/account-deletion/code — Account deletion without the app: send a code
+
+For deleting an account without logging in (the web page `/account/delete` uses the same flow; Play Store asks for one). Sends a 6-digit deletion code by SMS. The answer is the same whether or not the number has an account, so it tells nobody who uses SJoy; a code is sent only when there is an account to delete. A deletion code cannot log in, and a login code cannot delete. Shares the 5-codes-per-hour limit of the number with login.
+
+**Auth:** Public.
+
+**Rate limit:** 20 per hour per IP, plus 5 codes per hour per number.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `countryIso` | string | yes | ISO country code, 2 letters; e.g. `IN` |
+| `dialCode` | string | yes | Country calling code, digits only (a number is also accepted). Must match countryIso; e.g. `91` |
+| `phone` | string | yes | Digits only, no leading 0. India: 10 digits starting 6-9. Others: 6-15 digits; e.g. `9876543210` |
+
+```json
+{
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "sent": true,
+  "expiresInSeconds": 300
+}
+```
+
+**Errors:** `VALIDATION` (400), `TOO_MANY_REQUESTS` (429), `SMS_NOT_CONFIGURED` (503)
+
+### POST /v1/account-deletion/confirm — Account deletion without the app: delete
+
+Deletes the account of the number, exactly like DELETE /me (also suspended and blocked accounts). Checked before the code is used up: a pending payout gives PAYOUT_PENDING and the same code works again once it is settled.
+
+**Auth:** Public.
+
+**Rate limit:** 60 per 15 minutes per IP.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `countryIso` | string | yes | ISO country code, 2 letters; e.g. `IN` |
+| `dialCode` | string | yes | Country calling code, digits only (a number is also accepted). Must match countryIso; e.g. `91` |
+| `phone` | string | yes | Digits only, no leading 0. India: 10 digits starting 6-9. Others: 6-15 digits; e.g. `9876543210` |
+| `code` | string | yes | 6 digits, from POST /account-deletion/code; e.g. `123456` |
+| `confirm` | "true" | yes | The user confirmed: the account is deleted now, coins and unpaid earnings are lost |
+
+```json
+{
+  "countryIso": "IN",
+  "dialCode": "91",
+  "phone": "9876543210",
+  "code": "123456",
+  "confirm": true
+}
+```
+
+**Response 200**
+
+```json
+{
+  "ok": true,
+  "deletedAt": "2026-12-18T12:30:00.000Z"
+}
+```
+
+**Errors:** `VALIDATION` (400), `OTP_INVALID` (401), `OTP_EXPIRED` (401), `NOT_FOUND` (404), `PAYOUT_PENDING` (409), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/me/terms-acceptance — Accept the current Terms
 
@@ -3792,6 +3871,7 @@ Newest first. `q` finds a usr_ id, phone digits (with or without the country cod
       "phone": "9876543210",
       "status": "active",
       "deletedAt": null,
+      "erasedAt": null,
       "isVip": false,
       "vipExpiresAt": null,
       "hostVerification": "none",
@@ -3835,6 +3915,7 @@ Newest first. `q` finds a usr_ id, phone digits (with or without the country cod
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -4202,6 +4283,7 @@ Suspend or block ends their calls (end reason "admin"), their room (room.ended r
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -4291,6 +4373,7 @@ For refunds and fixing mistakes. The user sees a wallet row ("Refund", "Coins ad
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -4368,6 +4451,7 @@ activate adds days to a running membership, or starts one now (default days: vip
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -4445,6 +4529,7 @@ Users who applied, with their latest application. Pending comes oldest first (a 
       "phone": "9876543210",
       "status": "active",
       "deletedAt": null,
+      "erasedAt": null,
       "isVip": false,
       "vipExpiresAt": null,
       "hostVerification": "none",
@@ -4499,6 +4584,7 @@ Users who applied, with their latest application. Pending comes oldest first (a 
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -4600,6 +4686,7 @@ The user becomes a host (offline until they go online). Sends a push.
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -4713,6 +4800,7 @@ The app shows the reason; the user can apply again. Sends a push.
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -4857,6 +4945,7 @@ Waiting requests come oldest first (a queue); the others newest first. `q` finds
         "phone": "9876543210",
         "status": "active",
         "deletedAt": null,
+        "erasedAt": null,
         "isVip": false,
         "vipExpiresAt": null,
         "hostVerification": "none",
@@ -4920,6 +5009,7 @@ The UPI / bank details only for Super Admin and Finance; every time they are sho
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -4932,6 +5022,7 @@ The UPI / bank details only for Super Admin and Finance; every time they are sho
     "vpa": "asha@okaxis"
   },
   "detailsHidden": false,
+  "detailsErased": false,
   "history": [
     {
       "id": "pay_9",
@@ -5811,6 +5902,7 @@ Reporter, the person reported (status, report counts, other reports) and where i
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -5828,6 +5920,7 @@ Reporter, the person reported (status, report counts, other reports) and where i
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -6136,6 +6229,7 @@ Opening it marks the user's messages read for the team.
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -6233,6 +6327,7 @@ The user sees it from "SJoy Support" (never the admin name): socket support.mess
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -6316,6 +6411,7 @@ The user gets support.ticket, a push and a list row (support.closed). They can s
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -6399,6 +6495,7 @@ The user gets support.ticket. Audit: support.reopen.
     "phone": "9876543210",
     "status": "active",
     "deletedAt": null,
+    "erasedAt": null,
     "isVip": false,
     "vipExpiresAt": null,
     "hostVerification": "none",
@@ -7306,9 +7403,9 @@ The hourly job that fails orders still pending after 24 hours. asOf runs it as i
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
 
-### POST /v1/dev/jobs/purge-deleted-phones — Run the deleted-phone clean-up
+### POST /v1/dev/jobs/erase-deleted-accounts — Run the 180-day erase of deleted accounts
 
-The hourly job that removes the phone number of accounts deleted more than 180 days ago. asOf runs it as if it were that time, to test it without waiting.
+The hourly job that erases what was kept of accounts deleted more than 180 days ago: phone number, chats and voice notes, KYC files and names, payout details, support tickets, blocks and old logins. asOf runs it as if it were that time, to test it without waiting.
 
 **Auth:** Development server only. Header `x-dev-key`.
 
@@ -7328,7 +7425,7 @@ The hourly job that removes the phone number of accounts deleted more than 180 d
 
 ```json
 {
-  "purged": 1
+  "erased": 1
 }
 ```
 
@@ -7980,6 +8077,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `phone` | string \| null | yes | For a deleted account, the number it had; null once it was removed, 180 days after the deletion; e.g. `9876543210` |
 | `status` | "active" \| "suspended" \| "blocked" \| "deleted" | yes | deleted = the owner deleted the account in the app (cannot be changed) |
 | `deletedAt` | string \| null | yes | When the owner deleted the account |
+| `erasedAt` | string \| null | yes | When the data kept for 180 days after the deletion (number, chats, voice notes, KYC files, payout details, support tickets) was erased |
 | `isVip` | boolean | yes | e.g. `false` |
 | `vipExpiresAt` | string \| null | yes |  |
 | `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
@@ -8000,6 +8098,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `phone` | string \| null | yes | For a deleted account, the number it had; null once it was removed, 180 days after the deletion; e.g. `9876543210` |
 | `status` | "active" \| "suspended" \| "blocked" \| "deleted" | yes | deleted = the owner deleted the account in the app (cannot be changed) |
 | `deletedAt` | string \| null | yes | When the owner deleted the account |
+| `erasedAt` | string \| null | yes | When the data kept for 180 days after the deletion (number, chats, voice notes, KYC files, payout details, support tickets) was erased |
 | `isVip` | boolean | yes | e.g. `false` |
 | `vipExpiresAt` | string \| null | yes |  |
 | `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
@@ -8265,7 +8364,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `gender` | "female" \| "male" \| "other" \| null | yes | From the application; null when not given |
 | `agreementVersion` | integer \| null | yes | Host Agreement version accepted with this application; null for applications from before the agreement; e.g. `1` |
 | `agreementAcceptedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
-| `documents` | object[] \| null | yes | null when your role may not see ID documents. Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document} |
+| `documents` | object[] \| null | yes | null when your role may not see ID documents; [] once they were erased (180 days after the account was deleted). Open one with GET /admin/hosts/{id}/kyc/{kycId}/{document} |
 
 ### HostQueueItem
 
@@ -8279,6 +8378,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `phone` | string \| null | yes | For a deleted account, the number it had; null once it was removed, 180 days after the deletion; e.g. `9876543210` |
 | `status` | "active" \| "suspended" \| "blocked" \| "deleted" | yes | deleted = the owner deleted the account in the app (cannot be changed) |
 | `deletedAt` | string \| null | yes | When the owner deleted the account |
+| `erasedAt` | string \| null | yes | When the data kept for 180 days after the deletion (number, chats, voice notes, KYC files, payout details, support tickets) was erased |
 | `isVip` | boolean | yes | e.g. `false` |
 | `vipExpiresAt` | string \| null | yes |  |
 | `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
@@ -8419,8 +8519,9 @@ DaySummary figures added up over the period
 | --- | --- | --- | --- |
 | `payout` | [AdminPayout](#adminpayout) | yes |  |
 | `host` | [AdminUser](#adminuser) | yes |  |
-| `details` | object \| null | yes | Where to send the money: { vpa } for UPI, { accountName, accountNumber, ifsc } for bank. null when your role may not see it (detailsHidden) or it cannot be decrypted on this server. |
+| `details` | object \| null | yes | Where to send the money: { vpa } for UPI, { accountName, accountNumber, ifsc } for bank. null when your role may not see it (detailsHidden), it was erased (detailsErased) or it cannot be decrypted on this server. |
 | `detailsHidden` | boolean | yes | true when your role may not see the details; e.g. `false` |
+| `detailsErased` | boolean | yes | true when they were erased, 180 days after the host deleted the account; e.g. `false` |
 | `history` | [AdminPayout](#adminpayout)[] | yes | The host's other payout requests, newest first (up to 10) |
 
 ### AdminPayment

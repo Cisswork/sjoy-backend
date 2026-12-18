@@ -1,10 +1,10 @@
-# SJoy: legal pages, Terms / Host Agreement acceptance, Help & Support
+# SJoy: legal pages, Terms / Host Agreement acceptance, Help & Support, account deletion
 
-**For:** the Flutter team (sections 1–5), admins and the person deploying (sections 6–8)
+**For:** the Flutter team (sections 1–6), admins and the person deploying (sections 7–9)
 **Date:** 18 Dec 2026
-**Applies to:** sjoy-backend (one database migration), admin panel (new pages: Legal pages, Help & support)
+**Applies to:** sjoy-backend (two database migrations), admin panel (new pages: Legal pages, Help & support)
 
-Everything below is built and tested (app smoke test 401/401, admin smoke test 381/381). Field details are also in `API-app.md` and in Swagger at `/docs`.
+Everything below is built and tested (app smoke test 426/426, admin smoke test 397/397). Field details are also in `API-app.md` and in Swagger at `/docs`.
 
 ---
 
@@ -217,7 +217,55 @@ Both push types are also saved in the notification list (`GET /notifications`), 
 
 ---
 
-## 6. Admin panel
+## 6. Account deletion without the app, and the 180-day erase
+
+**In the app nothing changes:** `DELETE /me` is still the button behind Settings → Delete account.
+
+**Without the app** (the Play Store asks for a way to delete an account on the web):
+- The Delete account page (`deleteAccountUrl`) now starts with a **Delete my account** button.
+- The button opens `https://sjoybackend.cyberimpulses.com/account/delete`: mobile number → SMS code → tick "I understand" → deleted. Plain HTML that works in any browser or WebView.
+- The same flow as an API, if you want your own screen (optional):
+
+```http
+POST /v1/account-deletion/code
+{ "countryIso": "IN", "dialCode": "91", "phone": "9876543210" }
+→ { "sent": true, "expiresInSeconds": 300 }
+
+POST /v1/account-deletion/confirm
+{ "countryIso": "IN", "dialCode": "91", "phone": "9876543210", "code": "123456", "confirm": true }
+→ { "ok": true, "deletedAt": "2026-12-18T12:30:00.000Z" }
+```
+
+**Rules:**
+- No login needed. The account is deleted exactly like `DELETE /me`. Suspended and blocked accounts can delete too.
+- The code answer is the same for every number, so nobody can test who uses SJoy. A code is sent only to a number that has an account.
+- A deletion code cannot log in, and a login code cannot delete.
+- Errors:
+  - `OTP_INVALID` / `OTP_EXPIRED`: wrong or old code.
+  - `PAYOUT_PENDING`: a payout request is still waiting. The code is not used up, so the same code works once the payout is settled.
+  - `VALIDATION`: `confirm` is missing.
+  - `TOO_MANY_REQUESTS`: too many tries.
+
+**What happens after a deletion** (in the app or on the web):
+
+| When | What |
+| --- | --- |
+| At once | Logged out everywhere. Profile cleared (the name shows as "Deleted user"). Favourites and notifications deleted. Calls and rooms end. Coins and unpaid earnings are lost |
+| Days 1–180 | Kept, because the IT Rules 2021 require it: phone number, chats and voice notes (the other person still sees them, from "Deleted user"), KYC documents, payout UPI/bank details, support tickets |
+| After 180 days | The hourly job erases all of that. Chats with the account also leave the other person's chat list. For a suspended or blocked account only a keyed fingerprint of the number stays, so the number still cannot sign up |
+| Kept longer | Coin and earnings ledgers, payments, payout amounts, calls, rooms, gifts and reports, without a name or number |
+
+**Admin panel** after the erase:
+- the user page shows when the data was erased;
+- the host page says the ID documents were erased;
+- the payout page says the UPI/bank details were erased;
+- a report whose chat was erased says so.
+
+The draft Privacy Policy, Delete account and Terms texts describe all this. The new migration updates those three pages only where no admin has saved them yet.
+
+---
+
+## 7. Admin panel
 
 **Legal pages** (System → Legal pages):
 - The five pages, each with an editor (Markdown with a help box), a preview, and a link to the live page.
@@ -243,23 +291,24 @@ Both push types are also saved in the notification list (`GET /notifications`), 
 
 ---
 
-## 7. Deploy
+## 8. Deploy
 
 **Backend** (`~/htdocs/sjoy-backend`):
 
 ```bash
 git pull
 npm ci                 # no new packages; safe to run anyway
-npm run db:migrate     # 20261218100000_legal_support.js
+npm run db:migrate     # 20261218100000_legal_support.js, 20261218120000_account_deletion.js
 pm2 restart sjoy-backend
 ```
 
 The server refuses to start without the migration ("Run: npm run db:migrate").
 
-The migration:
-- creates the `legal_pages` table with the starting texts;
-- creates `support_tickets` and `support_messages`;
-- adds the Terms and Host Agreement acceptance columns to `users` and `host_verifications`.
+The migrations:
+- create the `legal_pages` table with the starting texts;
+- create `support_tickets` and `support_messages`;
+- add the Terms and Host Agreement acceptance columns to `users` and `host_verifications`;
+- add `otp_codes.purpose` (login or delete codes) and `users.erased_at`.
 
 Existing users get `terms_version = NULL` (never accepted).
 
@@ -275,13 +324,15 @@ pm2 restart sjoy-admin
 **After the deploy:**
 1. **Prices & settings → Support email:** set it. The Delete account and Privacy pages show it.
 2. **Legal pages:** read all five pages and correct them. The starting texts are drafts written for SJoy, covering 18+, coins and no refunds, Razorpay, Agora (calls not recorded), the IT Rules 2021 (180-day retention) and the deletion steps. They are not legal advice: the client or a lawyer must check them before launch. Fix typos without "Publish as version", so nobody is asked again.
-3. Open `https://sjoybackend.cyberimpulses.com/pages/delete-account` in a browser. This public link can go in the Play Console "Data deletion" field.
+3. Open `https://sjoybackend.cyberimpulses.com/pages/delete-account` in a browser. Put this link in the Play Console "Delete account URL" field: it explains the deletion and has the **Delete my account** button.
+4. The SMS provider is not connected yet. Until it is, the production server cannot send the deletion code either (`SMS_NOT_CONFIGURED`). The page shows that message.
 
 ---
 
-## 8. Open decisions
+## 9. Open decisions
 
 1. **Existing users and hosts:** after this release they all have `mustAcceptTerms: true` (hosts also `mustAcceptAgreement: true`). Once the app update ships, they see the accept screen once. Is that wanted? The other option is to mark them as accepted in the migration.
 2. **Accept screen:** should the app force it (no way past without "I agree"), or allow "later"? The server does not enforce either.
 3. **Support photos:** text only now. Screenshots (for example of a payment) can be added later.
 4. **Max 3 open tickets** and the **six topics:** change them if the client wants something else.
+5. **Chats after 180 days:** they are erased for both people (the other person loses that chat too). The other option is to erase only the deleted person's own messages.

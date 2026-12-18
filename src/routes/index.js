@@ -3,6 +3,7 @@ import { env } from '../config/env.js';
 import { getSettings, publicConfig } from '../services/settings.js';
 import { legalLinks, listPages, getPage } from '../services/legal.js';
 import supportRoutes from './support.js';
+import accountDeletionRoutes from './accountDeletion.js';
 import authRoutes from './auth.js';
 import meRoutes from './me.js';
 import hostRoutes from './host.js';
@@ -29,6 +30,7 @@ export function apiRouter() {
   r.use('/admin', adminRoutes);
   r.use('/webhooks', webhookRoutes);
   r.use('/support', supportRoutes);
+  r.use('/account-deletion', accountDeletionRoutes);
   if (env.devRoutesKey) r.use('/dev', devRoutes);
   r.use(userRoutes);
   return r;

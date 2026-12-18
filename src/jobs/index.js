@@ -6,7 +6,7 @@ import { sweepDisconnected } from '../services/presence.js';
 import { closeEmptyRooms } from '../services/rooms.js';
 import { cleanupTick } from '../services/auth.js';
 import { adminCleanupTick } from '../services/admin/auth.js';
-import { purgeDeletedPhones } from '../services/profile.js';
+import { eraseDeletedAccounts } from '../services/accountErase.js';
 import { expirePendingOrders, syncRazorpayOrders } from '../services/payments.js';
 import { cleanupDevices } from '../services/push.js';
 import { cleanupNotifications } from '../services/notifications.js';
@@ -48,7 +48,7 @@ export function startJobs() {
     every(CLEANUP_MS, 'cleanup', async () => {
       await cleanupTick();
       await adminCleanupTick();
-      await purgeDeletedPhones();
+      await eraseDeletedAccounts();
       await expirePendingOrders();
       await cleanupDevices();
       await cleanupNotifications();

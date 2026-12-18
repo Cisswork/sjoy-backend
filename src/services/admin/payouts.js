@@ -103,14 +103,19 @@ export async function getPayout(ctx, idParam) {
   const row = await findPayout(id);
   const canSee = can(ctx.admin.role, 'payouts.manage');
   let details = null;
+  let detailsErased = false;
   if (canSee) {
     const { details: stored } = await db('payout_requests').where({ id }).first('details');
-    details = readDetails(stored);
-    await audit(db, ctx, 'payout.details_view', {
-      targetType: 'payout',
-      targetId: id,
-      details: { host: toId(PREFIX.user, row.p_host_id) },
-    });
+    // Erased 180 days after the host deleted the account.
+    detailsErased = stored === '';
+    details = detailsErased ? null : readDetails(stored);
+    if (!detailsErased) {
+      await audit(db, ctx, 'payout.details_view', {
+        targetType: 'payout',
+        targetId: id,
+        details: { host: toId(PREFIX.user, row.p_host_id) },
+      });
+    }
   }
   const history = await baseQuery()
     .where('p.host_id', row.p_host_id)
@@ -123,6 +128,7 @@ export async function getPayout(ctx, idParam) {
     host: adminUser(row),
     details,
     detailsHidden: !canSee,
+    detailsErased,
     history: history.map(serializePayout),
   };
 }

@@ -900,6 +900,67 @@ async function main() {
   await api('POST', `/dev/users/${TS.id}/status`, { dev: true, body: { status: 'active' } });
   check('support needs login', (await api('GET', '/support/tickets')).status === 401);
 
+  section('Delete account without the app');
+  const dc = (b) => api('POST', '/account-deletion/code', { body: b });
+  const dconf = (b) => api('POST', '/account-deletion/confirm', { body: b });
+  const WRONG = OTP === '000000' ? '111111' : '000000';
+  const noAcc = { countryIso: 'IN', dialCode: '91', phone: randPhone() };
+  const nc = await dc(noAcc);
+  check('code for a number without an account: the same answer', nc.status === 200 && nc.body.sent === true && nc.body.expiresInSeconds === 300, nc.body);
+  check('...but there is nothing to confirm', code(await dconf({ ...noAcc, code: OTP, confirm: true })) === 'OTP_INVALID');
+  check('bad number -> 400', code(await dc({ countryIso: 'IN', dialCode: '91', phone: '123' })) === 'VALIDATION');
+  const DA = await readyUser('Dee');
+  const daP = { countryIso: 'IN', dialCode: '91', phone: DA.phone };
+  await api('POST', '/auth/otp/send', { body: daP });
+  check('a login code cannot delete the account', code(await dconf({ ...daP, code: OTP, confirm: true })) === 'OTP_INVALID');
+  const daLogin = await api('POST', '/auth/otp/verify', { body: { ...daP, code: OTP } });
+  check('(the login code still logs in)', daLogin.status === 200);
+  check('deletion code sent', (await dc(daP)).body.sent === true);
+  check('a deletion code cannot log in', code(await api('POST', '/auth/otp/verify', { body: { ...daP, code: OTP } })) === 'OTP_INVALID');
+  check('confirm is required', code(await dconf({ ...daP, code: OTP })) === 'VALIDATION' && code(await dconf({ ...daP, code: OTP, confirm: false })) === 'VALIDATION');
+  check('wrong code -> OTP_INVALID', code(await dconf({ ...daP, code: WRONG, confirm: true })) === 'OTP_INVALID');
+  const daDone = await dconf({ ...daP, code: OTP, confirm: true });
+  check('account deleted with the code', daDone.status === 200 && daDone.body.ok === true && !!Date.parse(daDone.body.deletedAt), daDone.body);
+  check('its logins stop working', (await api('GET', '/me', { token: DA.token })).status === 401 && (await api('GET', '/me', { token: daLogin.body.accessToken })).status === 401);
+  check('the same code cannot be used again', code(await dconf({ ...daP, code: OTP, confirm: true })) === 'OTP_INVALID');
+  const daBack = await login(DA.phone);
+  check('the number signs up again as a new account', daBack.isNewUser === true && daBack.id !== DA.id);
+
+  const DS = await readyUser('Sus Dee');
+  const dsP = { countryIso: 'IN', dialCode: '91', phone: DS.phone };
+  await api('POST', `/dev/users/${DS.id}/status`, { dev: true, body: { status: 'suspended' } });
+  await dc(dsP);
+  check('a suspended account can delete too', (await dconf({ ...dsP, code: OTP, confirm: true })).body.ok === true);
+  check('...and no new code is sent for it', (await dc(dsP)).body.sent === true && code(await dconf({ ...dsP, code: OTP, confirm: true })) === 'OTP_INVALID');
+  await api('POST', '/auth/otp/send', { body: dsP });
+  check('its number stays blocked', code(await api('POST', '/auth/otp/verify', { body: { ...dsP, code: OTP, acceptTerms: true } })) === 'ACCOUNT_DELETED');
+
+  // The web page (no app): number -> code -> confirm, plain HTML forms.
+  const WB = await readyUser('Web Dee');
+  const web = (p, fields) => fetch(`${BASE}/account/delete${p}`, fields ? { method: 'POST', body: new URLSearchParams(fields) } : undefined);
+  const dw0 = await web('');
+  const dw0h = await dw0.text();
+  check(
+    'web page: number form, strict CSP, no scripts',
+    dw0.status === 200 && /form-action 'self'/.test(dw0.headers.get('content-security-policy')) && dw0.headers.get('cache-control') === 'no-store' && dw0h.includes('action="/account/delete/code"') && !dw0h.includes('<script'),
+  );
+  const dw1 = await web('/code', { dialCode: '+91', phone: WB.phone });
+  const dw1h = await dw1.text();
+  check('web: code step', dw1.status === 200 && dw1h.includes(`+91 ${WB.phone}`) && dw1h.includes('name="code"') && dw1h.includes('action="/account/delete/confirm"'));
+  const dwNo = await web('/confirm', { dialCode: '91', phone: WB.phone, code: OTP });
+  check('web: box not ticked -> asks again', dwNo.status === 400 && (await dwNo.text()).includes('Tick the box'));
+  const dwBad = await web('/confirm', { dialCode: '91', phone: WB.phone, code: WRONG, confirm: 'yes' });
+  check('web: wrong code shown on the page', dwBad.status === 401 && (await dwBad.text()).includes('Incorrect code'));
+  const dwOk = await web('/confirm', { dialCode: '91', phone: WB.phone, code: OTP, confirm: 'yes' });
+  check('web: account deleted', dwOk.status === 200 && (await dwOk.text()).includes('Your account is deleted'));
+  check('web: its login stops working', (await api('GET', '/me', { token: WB.token })).status === 401);
+  const dwCc = await web('/code', { dialCode: '999', phone: '9876543210' });
+  check('web: unknown country code', dwCc.status === 400 && (await dwCc.text()).includes('valid country code'));
+  const dwEsc = await web('/code', { dialCode: '91', phone: '<b>1</b>' });
+  check('web: what was typed is escaped', !(await dwEsc.text()).includes('<b>1</b>'));
+  const delPage = await (await fetch(`${BASE}/pages/delete-account`)).text();
+  check('the Delete account page has the button', delPage.includes('href="/account/delete"') && delPage.includes('Delete my account'));
+
   section('Suspension');
   await api('POST', `/dev/users/${C.id}/status`, { dev: true, body: { status: 'suspended' } });
   const cm = await api('GET', '/me', { token: C.token });

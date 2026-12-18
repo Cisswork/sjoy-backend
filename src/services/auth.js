@@ -47,7 +47,7 @@ const phoneSchema = z.object({
 });
 
 // Account key is dialCode + phone. Rules from the API contract.
-function parsePhone(body) {
+export function parsePhone(body) {
   const { countryIso, dialCode, phone } = parse(phoneSchema, body);
   const iso = countryIso.trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(iso) || !isSupportedCountry(iso)) throw validation('Select a valid country');
@@ -63,26 +63,65 @@ function parsePhone(body) {
   return { countryIso: iso, dialCode, phone };
 }
 
-export async function sendOtp(body) {
-  const { dialCode, phone } = parsePhone(body);
-  const now = new Date();
+// Codes have a purpose: 'login' (POST /auth/otp/*) or 'delete' (account deletion without the app).
+// A code only works for its own purpose. The hourly limit per number counts both.
+export async function checkSendLimit(dialCode, phone) {
   const { n } = await db('otp_codes')
     .where({ dial_code: dialCode, phone })
-    .andWhere('created_at', '>', addSeconds(now, -3600))
+    .andWhere('created_at', '>', addSeconds(new Date(), -3600))
     .count({ n: '*' })
     .first();
   if (n >= OTP_MAX_SENDS_PER_HOUR) throw tooManyRequests('Too many codes requested. Try again in an hour.');
+}
 
+export async function issueCode(dialCode, phone, purpose) {
+  const now = new Date();
   const code = env.otpDevCode ?? String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
   await db('otp_codes').insert({
     dial_code: dialCode,
     phone,
+    purpose,
     code_hash: otpHash(dialCode, phone, code),
     expires_at: addSeconds(now, OTP_TTL_SECONDS),
     created_at: now,
   });
-  await sendOtpSms({ dialCode, phone, code });
+  await sendOtpSms({ dialCode, phone, code, purpose });
   return { sent: true, expiresInSeconds: OTP_TTL_SECONDS };
+}
+
+export async function sendOtp(body) {
+  const { dialCode, phone } = parsePhone(body);
+  await checkSendLimit(dialCode, phone);
+  return issueCode(dialCode, phone, 'login');
+}
+
+// Checks a code against the newest one of that purpose for the number, counting the attempt.
+// Returns the code row (not used up yet: call burnCode once everything else is checked).
+export async function matchCode(dialCode, phone, code, purpose) {
+  if (!/^\d{6}$/.test(code)) throw validation('Enter the 6-digit code');
+  const otp = await db('otp_codes').where({ dial_code: dialCode, phone, purpose }).orderBy('id', 'desc').first();
+  const now = new Date();
+  if (!otp || otp.consumed_at) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
+  if (new Date(otp.expires_at) <= now) throw new AppError(401, 'OTP_EXPIRED', 'Code expired. Request a new one.');
+
+  // Count the attempt before comparing, in one statement. Parallel guesses each need their own
+  // row update, so they cannot all slip past the limit by reading the same old count.
+  const counted = await db('otp_codes')
+    .where({ id: otp.id })
+    .andWhere('attempts', '<', OTP_MAX_ATTEMPTS)
+    .increment('attempts', 1);
+  if (!counted) throw tooManyRequests('Too many wrong attempts. Request a new code.');
+
+  const expected = Buffer.from(otp.code_hash, 'hex');
+  const actual = Buffer.from(otpHash(dialCode, phone, code), 'hex');
+  if (!crypto.timingSafeEqual(expected, actual)) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
+  return otp;
+}
+
+// Uses the code up. The WHERE makes a second concurrent request fail.
+export async function burnCode(otp) {
+  const burned = await db('otp_codes').where({ id: otp.id }).whereNull('consumed_at').update({ consumed_at: new Date() });
+  if (!burned) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
 }
 
 export function signAccessToken(userId, sessionId) {
@@ -112,38 +151,20 @@ export async function verifyOtp(body) {
     z.object({ code: digitString('code'), acceptTerms: z.boolean('acceptTerms must be true or false').optional() }),
     body,
   );
-  if (!/^\d{6}$/.test(code)) throw validation('Enter the 6-digit code');
-
-  const otp = await db('otp_codes').where({ dial_code: dialCode, phone }).orderBy('id', 'desc').first();
+  const otp = await matchCode(dialCode, phone, code, 'login');
   const now = new Date();
-  if (!otp || otp.consumed_at) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
-  if (new Date(otp.expires_at) <= now) throw new AppError(401, 'OTP_EXPIRED', 'Code expired. Request a new one.');
-
-  // Count the attempt before comparing, in one statement. Parallel guesses each need their own
-  // row update, so they cannot all slip past the limit by reading the same old count.
-  const counted = await db('otp_codes')
-    .where({ id: otp.id })
-    .andWhere('attempts', '<', OTP_MAX_ATTEMPTS)
-    .increment('attempts', 1);
-  if (!counted) throw tooManyRequests('Too many wrong attempts. Request a new code.');
-
-  const expected = Buffer.from(otp.code_hash, 'hex');
-  const actual = Buffer.from(otpHash(dialCode, phone, code), 'hex');
-  if (!crypto.timingSafeEqual(expected, actual)) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
   // A new account needs the Terms accepted. Asked before the code is burned, so the app can show
   // the checkbox and send the same code again (only after a right code, so no one learns from it
   // whether a number has an account).
   if (!acceptTerms && !(await db('users').where({ dial_code: dialCode, phone }).first('id'))) throw termsNotAccepted();
-  // Burn the code. The WHERE makes a second concurrent verify fail.
-  const burned = await db('otp_codes').where({ id: otp.id }).whereNull('consumed_at').update({ consumed_at: now });
-  if (!burned) throw new AppError(401, 'OTP_INVALID', 'Incorrect code');
+  await burnCode(otp);
 
   let user = await db('users').where({ dial_code: dialCode, phone }).first();
   // true only when this login created the account (sign-up).
   let isNewUser = false;
   if (!user) {
     // A suspended or blocked account that was deleted keeps its number blocked, also after the
-    // number itself was removed (purgeDeletedPhones keeps only this fingerprint).
+    // number itself was removed (eraseDeletedAccounts keeps only this fingerprint).
     if (await db('users').where({ reserved_phone_hash: phoneFingerprint(dialCode, phone) }).first('id')) throw accountDeleted();
     try {
       await withTx(async (trx) => {

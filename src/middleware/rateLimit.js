@@ -10,8 +10,9 @@ const tooMany = (req, res) =>
 
 // Per client IP. Behind nginx / a load balancer set TRUST_PROXY=1, otherwise every user
 // shares the proxy's IP and these limits apply to everyone together.
-export const perIp = (limit, windowMs) =>
-  rateLimit({ windowMs, limit: limit * SCALE, standardHeaders: 'draft-8', legacyHeaders: false, handler: tooMany });
+// handler: what to answer when the limit is hit (web pages answer with HTML).
+export const perIp = (limit, windowMs, handler = tooMany) =>
+  rateLimit({ windowMs, limit: limit * SCALE, standardHeaders: 'draft-8', legacyHeaders: false, handler });
 
 // Per logged-in account. Use after requireActive / requireAuth.
 export const perUser = (limit, windowMs) =>

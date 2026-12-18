@@ -61,7 +61,8 @@ After the first login:
 - `GET /me/settings` / `PATCH /me/settings`: push switches for the account (`pushEnabled`, `messagePreview`). The same on every phone of the account.
 - `GET /notifications`: the in-app notification list with `unreadCount` (details in section 16).
 - `GET /me/activity`: the open call and live room, if any. Call it on app start, on resume and after the socket reconnects, so a call or room the app lost track of can be shown again or ended.
-- `DELETE /me`: account deletion (app-store rule). Personal data is removed at once. The phone number is kept for 180 days, then erased. A banned number stays banned through a keyed fingerprint, never the number itself.
+- `DELETE /me`: account deletion (app-store rule). The profile is removed at once. The phone number, chats, voice notes, KYC documents, payout details and support tickets are kept for 180 days (IT Rules 2021), then erased by the hourly job. Money, call and report records stay without a name. A banned number stays banned through a keyed fingerprint, never the number itself.
+- **Without the app:** the web page `/account/delete` (button on the Delete account page) or `POST /account-deletion/code` + `/account-deletion/confirm`. The number gets an SMS code, then the account is deleted the same way. Deletion codes and login codes are separate.
 
 **Not live yet:** the SMS provider. On the current server every number logs in with a fixed test code. This must change before launch (section 18).
 
@@ -284,7 +285,7 @@ Host: push payout.paid / payout.rejected
 | Privacy Policy | `privacyUrl` | Login checkbox, Settings | With the Terms |
 | Community Guidelines | `guidelinesUrl` | Settings, report screen | No |
 | Host Agreement | `hostAgreementUrl` | Host application form | Yes, when applying (`hostAgreementVersion`) |
-| Delete account | `deleteAccountUrl` | Settings, and the Play Store "account deletion" link | No |
+| Delete account | `deleteAccountUrl` | Settings, and the Play Store "account deletion" link. Has a **Delete my account** button (`/account/delete`, no app needed) | No |
 
 - The links are `https://sjoybackend.cyberimpulses.com/pages/<slug>`: plain HTML, light and dark mode, no login, no scripts. `GET /pages` and `GET /pages/{slug}` give the same content as JSON for a native screen.
 - The text is Markdown in the editor. `{{supportEmail}}` becomes the support email from Settings.
@@ -376,7 +377,7 @@ Every push type above except `chat.message` and `call.incoming` is also saved in
 | 15 seconds | Ends calls and rooms of apps whose socket has been gone for 60 s |
 | 1 minute | Ends voice rooms with no listener for 30 minutes |
 | 5 minutes | Asks Razorpay about unpaid orders from the last 30 minutes |
-| 1 hour | Removes old logins and push tokens; fails orders unpaid for 24 h; erases deleted accounts' phone numbers after 180 days; deletes notifications older than 90 days |
+| 1 hour | Removes old logins and push tokens; fails orders unpaid for 24 h; 180 days after a deletion, erases the phone number, chats, voice notes, KYC files, payout details and support tickets; deletes notifications older than 90 days |
 
 ---
 

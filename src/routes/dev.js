@@ -16,7 +16,7 @@ import { settlePayout } from '../services/earnings.js';
 import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
 import { endUserActivity } from '../services/presence.js';
 import { disconnectUser } from '../services/realtime.js';
-import { purgeDeletedPhones } from '../services/profile.js';
+import { eraseDeletedAccounts } from '../services/accountErase.js';
 import { notifyUser, cleanupNotifications } from '../services/notifications.js';
 import { legalLinks } from '../services/legal.js';
 
@@ -98,7 +98,7 @@ const asOfDate = (body) => {
   const { asOf } = parse(asOfSchema, body ?? {});
   return asOf ? new Date(asOf) : new Date();
 };
-router.post('/jobs/purge-deleted-phones', async (req, res) => res.json({ purged: await purgeDeletedPhones(asOfDate(req.body)) }));
+router.post('/jobs/erase-deleted-accounts', async (req, res) => res.json({ erased: await eraseDeletedAccounts(asOfDate(req.body)) }));
 router.post('/jobs/expire-pending-orders', async (req, res) => res.json({ expired: await expirePendingOrders(asOfDate(req.body)) }));
 router.post('/jobs/sync-razorpay-orders', async (req, res) => res.json({ paid: await syncRazorpayOrders(asOfDate(req.body)) }));
 router.post('/jobs/close-empty-rooms', async (req, res) => res.json({ closed: await closeEmptyRooms(asOfDate(req.body)) }));

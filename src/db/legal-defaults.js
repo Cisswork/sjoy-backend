@@ -48,7 +48,7 @@ You must follow our Community Guidelines. In short:
 - Coins or earnings in an account blocked for breaking the rules may be lost.
 
 ## 8. Deleting your account
-You can delete your account at any time in the app (Settings → Delete account). Coins and unpaid earnings are lost when you delete it. See the Delete Account page for what we keep and for how long.
+You can delete your account at any time, in the app (Settings → Delete account) or on the Delete Your Account page. Coins and unpaid earnings are lost when you delete it. See the Delete Account page for what we keep and for how long.
 
 ## 9. Our responsibility
 - SJoy is provided "as is". We try to keep it working, but we cannot promise it will always be available or free of errors.
@@ -102,8 +102,8 @@ Other users see only your display name, photo, bio and VIP badge. They never see
 ## 4. How long we keep it
 - While your account is open, we keep your information.
 - When you delete your account, your profile is removed at once.
-  - As the IT Rules, 2021 require, we keep your registration details for 180 days.
-  - Payment and wallet records are kept as long as tax and accounting law requires.
+  - As the IT Rules, 2021 require, we keep your mobile number, chats, identity documents and payout details for 180 days. Then we delete them.
+  - Payment and wallet records are kept as long as tax and accounting law requires, without your name or number.
   - Reports and records needed for safety are also kept.
 - Notifications older than 90 days are deleted.
 
@@ -111,7 +111,7 @@ Other users see only your display name, photo, bio and VIP badge. They never see
 - Edit your profile in the app.
 - Turn push notifications or message previews off in Settings.
 - Block people.
-- Delete your account at any time (Settings → Delete account).
+- Delete your account at any time (Settings → Delete account, or on the Delete Your Account page).
 - Ask us about your information through Help & Support or at {{supportEmail}}.
 
 ## 6. Security
@@ -215,17 +215,20 @@ By ticking "I agree to the Host Agreement" when you apply, you accept this agree
     title: 'Delete Your Account',
     content: `You can delete your SJoy account and the personal information linked to it at any time.
 
-## How to delete your account in the app
+## Delete it in the app
 1. Open the SJoy app and log in.
 2. Go to **Settings**.
 3. Tap **Delete account** and confirm.
 
-Your account is deleted at once.
+## Delete it on this page
+Tap **Delete my account** at the top of this page. Enter the mobile number of your account and the code we send to it by SMS. You do not need the app.
 
-## If you cannot open the app
+Either way, your account is deleted at once.
+
+## If neither works
 Write to {{supportEmail}} from any email address. Give the mobile number of your SJoy account (with the country code) and ask for it to be deleted. To protect you, we may ask you to confirm that the number is yours. We delete the account within 7 days.
 
-## What is deleted
+## What is deleted at once
 - Your profile: display name, bio, photo and gender.
 - Your logins and push notification tokens. You are logged out on every phone.
 - Your favourites and notifications.
@@ -234,11 +237,19 @@ Write to {{supportEmail}} from any email address. Give the mobile number of your
 - Coins left in your wallet are lost and are not refunded.
 - **Hosts:** unpaid earnings are lost. If a payout request is still waiting, wait until it is paid or rejected, then delete the account.
 
-## What we keep, and for how long
-- **Your mobile number:** kept for 180 days, as the IT Rules, 2021 require, then removed. During that time you can sign up again with the same number as a new account, unless the old account was suspended or blocked.
-- **Payment and wallet records, payouts and calls:** kept as long as tax and accounting law requires.
+## What is deleted after 180 days
+The IT Rules, 2021 ask us to keep some details for 180 days after an account is deleted. During that time your messages stay in the other person's chat, shown as from "Deleted user". After 180 days we delete:
+- your mobile number;
+- your chats and voice notes (they also leave the other person's chat list);
+- the ID documents of your host application;
+- the UPI or bank details of your payouts;
+- your Help & Support tickets and your block list.
+
+During the 180 days you can sign up again with the same number as a new account, unless the old account was suspended or blocked. For a suspended or blocked account we keep only a coded fingerprint of the number, never the number itself, so that it cannot sign up again.
+
+## What we keep longer
+- **Payment and wallet records, payouts and calls:** kept as long as tax and accounting law requires, without your name or number.
 - **Reports and safety records:** kept so that they can still be reviewed.
-- **Messages you sent:** stay in the other person's chat, shown as from "Deleted user".
 `,
   },
 };

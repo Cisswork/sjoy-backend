@@ -36,13 +36,16 @@ function serializeApplication(v, { withDocuments }) {
     // The Host Agreement version ticked in this application (null: applied before it was asked).
     agreementVersion: v.agreement_version ?? null,
     agreementAcceptedAt: iso(v.agreement_accepted_at),
-    // null when the admin's role may not see ID documents.
+    // null when the admin's role may not see ID documents; [] once they were erased (180 days
+    // after the account was deleted).
     documents: withDocuments
-      ? Object.entries(DOCUMENTS).map(([kind, d]) => ({
+      ? Object.entries(DOCUMENTS)
+          .filter(([, d]) => v[d.column])
+          .map(([kind, d]) => ({
           kind,
           label: d.label,
           fileType: path.extname(v[d.column]).toLowerCase() === '.pdf' ? 'pdf' : 'image',
-        }))
+          }))
       : null,
   };
 }
@@ -175,7 +178,7 @@ export async function kycDocument(ctx, idParam, kycParam, kind) {
   const doc = DOCUMENTS[kind];
   if (!kycId || !doc) throw notFound('Document not found');
   const v = await db('host_verifications').where({ id: kycId, user_id: userId }).first();
-  if (!v) throw notFound('Document not found');
+  if (!v || !v[doc.column]) throw notFound('Document not found');
 
   const base = path.resolve(env.privateDir);
   const file = path.resolve(base, v[doc.column]);

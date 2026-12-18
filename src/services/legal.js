@@ -56,7 +56,7 @@ export const hostAgreementVersion = () => versions['host-agreement'];
 // --- line, **bold**, *italic*, [text](https://… or mailto:…), and {{supportEmail}}
 // (the support email from Settings; "the SJoy support team" while none is set).
 
-const escapeHtml = (s) =>
+export const escapeHtml = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 function inline(text, vars) {
@@ -122,19 +122,19 @@ export function renderMarkdown(md, vars = {}) {
 const fmtDate = (d) =>
   new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
 
-// The full page for a WebView: no scripts, no outside files, readable on a phone, dark mode.
-export function pageDocument(page, bodyHtml) {
-  const title = escapeHtml(page.title);
+// A whole web page for a WebView or a browser: no scripts, no outside files, readable on a phone,
+// dark mode. The legal pages and the account deletion page (/account/delete) use it.
+export function htmlPage(title, inner) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>${title} · SJoy</title>
+<title>${escapeHtml(title)} · SJoy</title>
 <style>
-:root{--bg:#fff;--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--link:#a21caf}
-@media (prefers-color-scheme:dark){:root{--bg:#0f0f17;--fg:#e5e7eb;--muted:#9ca3af;--line:#2a2a3a;--link:#e879f9}}
+:root{--bg:#fff;--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--link:#a21caf;--field:#fff;--danger:#dc2626;--danger-bg:#fef2f2;--ok-bg:#f0fdf4}
+@media (prefers-color-scheme:dark){:root{--bg:#0f0f17;--fg:#e5e7eb;--muted:#9ca3af;--line:#2a2a3a;--link:#e879f9;--field:#181824;--danger:#f87171;--danger-bg:#2a1416;--ok-bg:#10241a}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans",Arial,sans-serif;-webkit-text-size-adjust:100%}
 main{max-width:720px;margin:0 auto;padding:24px 20px 48px}
@@ -148,16 +148,41 @@ ul,ol{margin:0 0 12px;padding-left:1.4em}
 li{margin:4px 0}
 a{color:var(--link);word-break:break-word}
 hr{border:0;border-top:1px solid var(--line);margin:24px 0}
+label{display:block;font-weight:600;font-size:.9rem;margin:0 0 6px}
+input[type=text],input[type=tel]{width:100%;font:inherit;color:var(--fg);background:var(--field);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+input:focus{outline:2px solid var(--link);outline-offset:1px}
+.row{display:flex;gap:10px}.row .cc{flex:0 0 92px}.row .num{flex:1}
+.field{margin:0 0 16px}
+.check{display:flex;gap:10px;align-items:flex-start;font-weight:400;font-size:.95rem}
+.check input{margin-top:5px;width:18px;height:18px;flex:none}
+.btn{display:inline-block;font:inherit;font-weight:600;border:0;border-radius:10px;padding:11px 18px;cursor:pointer;text-decoration:none;background:var(--link);color:#fff}
+.btn.danger{background:var(--danger);color:#fff}
+.btn.plain{background:none;color:var(--link);padding:11px 0}
+.box{border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 20px}
+.error{background:var(--danger-bg);color:var(--danger);border-radius:10px;padding:10px 12px;margin:0 0 16px}
+.done{background:var(--ok-bg);border-radius:14px;padding:16px;margin:0 0 20px}
+.note{color:var(--muted);font-size:.9rem}
+.actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 </style>
 </head>
 <body>
 <main>
-<h1>${title}</h1>
-<p class="meta">Last updated ${escapeHtml(fmtDate(page.updated_at))} · Version ${page.version}</p>
-${bodyHtml}
+${inner}
 </main>
 </body>
 </html>`;
+}
+
+// The Delete account page leads to the page that deletes an account without the app.
+const DELETE_CTA = `<div class="box"><p>Want to delete your account now? You do not need the app.</p><p style="margin:0"><a class="btn danger" href="/account/delete">Delete my account</a></p></div>`;
+
+export function pageDocument(page, bodyHtml) {
+  return htmlPage(
+    page.title,
+    `<h1>${escapeHtml(page.title)}</h1>
+<p class="meta">Last updated ${escapeHtml(fmtDate(page.updated_at))} · Version ${page.version}</p>
+${page.slug === 'delete-account' ? `${DELETE_CTA}\n` : ''}${bodyHtml}`,
+  );
 }
 
 // ---------- Reading ----------

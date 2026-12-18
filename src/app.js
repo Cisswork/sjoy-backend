@@ -7,6 +7,7 @@ import { apiRouter } from './routes/index.js';
 import { docsRouter } from './routes/docs.js';
 import { notFoundHandler, errorHandler } from './middleware/errors.js';
 import { pageHtml } from './services/legal.js';
+import { deleteAccountWeb } from './routes/deleteAccountWeb.js';
 
 export function createApp() {
   const app = express();
@@ -44,6 +45,8 @@ export function createApp() {
       .type('html')
       .send(html);
   });
+  // Delete an account in a browser, without the app (the Delete account page links here).
+  app.use('/account/delete', deleteAccountWeb());
   if (env.apiDocs) app.use('/docs', docsRouter());
   app.use('/v1', apiRouter());
 

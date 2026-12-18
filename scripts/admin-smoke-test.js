@@ -4,6 +4,7 @@
 // Uses the same .env as the server: it creates throwaway admins straight in the database,
 // app accounts through the API, and disables the admins at the end. Never run against production.
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { io } from 'socket.io-client';
@@ -12,6 +13,8 @@ dotenv.config({ path: path.join(path.dirname(fileURLToPath(import.meta.url)), '.
 
 const { db } = await import('../src/db/knex.js');
 const { hashPassword } = await import('../src/lib/password.js');
+const { encryptJson } = await import('../src/lib/secretBox.js');
+const { env } = await import('../src/config/env.js');
 
 const BASE = process.env.SMOKE_BASE_URL ?? `http://localhost:${process.env.PORT ?? 3115}`;
 const DEV_KEY = process.env.DEV_ROUTES_KEY;
@@ -67,6 +70,16 @@ const PNG = Buffer.from(
   'base64',
 );
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+// AAC (ADTS) audio of about `seconds` seconds, for voice notes.
+function adtsAudio(seconds) {
+  const frames = Math.round((seconds * 44100) / 1024);
+  const len = 17;
+  const out = [];
+  for (let i = 0; i < frames; i++) {
+    out.push(Buffer.from([0xff, 0xf1, 0x50, (1 << 6) | ((len >> 11) & 3), (len >> 3) & 0xff, ((len & 7) << 5) | 0x1f, 0xfc]), Buffer.alloc(10));
+  }
+  return Buffer.concat(out);
+}
 const fileForm = (fields, files) => {
   const f = new FormData();
   for (const [k, v] of Object.entries(fields)) f.append(k, String(v));
@@ -772,6 +785,23 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
 
   section('Deleted accounts');
   const Z = await appLogin('Smoke Leaver');
+  // Data that is kept for 180 days after the deletion, then erased.
+  const ZF = await appLogin('Smoke Leaver Friend');
+  const zConv = await api('POST', '/conversations', { token: Z.token, body: { userId: ZF.id } });
+  await api('POST', `/conversations/${zConv.body.id}/messages`, { token: Z.token, body: { type: 'text', text: 'hello from Z' } });
+  const zVoice = await api('POST', `/conversations/${zConv.body.id}/voice-notes`, { token: ZF.token, form: fileForm({}, { file: [adtsAudio(2), 'v.aac', 'audio/aac'] }) });
+  check('leaver: chat with a voice note', zVoice.status === 200 && zVoice.body.type === 'voice', zVoice.body);
+  const zVoiceFile = (await db('messages').where({ conversation_id: numId(zConv.body.id), type: 'voice' }).first('voice_file')).voice_file;
+  const zRep = await api('POST', '/reports', { token: ZF.token, body: { targetType: 'user', targetId: Z.id, contextType: 'chat', contextId: zConv.body.id, reason: 'Spam or scam' } });
+  await api('POST', `/users/${ZF.id}/block`, { token: Z.token });
+  await api('POST', '/support/tickets', { token: Z.token, body: { subject: 'Before I go', category: 'account', message: 'Please delete my data' } });
+  await api('POST', '/host/verification', {
+    token: Z.token,
+    form: fileForm({ age: 25, fullName: 'Zed Real Name', agreementAccepted: 'true' }, { identity: [PNG, 'id.png', 'image/png'], ageProof: [PDF, 'p.pdf', 'application/pdf'] }),
+  });
+  const zKycDir = path.join(env.privateDir, 'kyc', String(numId(Z.id)));
+  const [zPayId] = await db('payout_requests').insert({ host_id: numId(Z.id), coins: 100, method: 'upi', details: encryptJson({ vpa: 'zed@upi' }), status: 'paid', created_at: new Date(), processed_at: new Date() });
+  check('leaver: KYC files on disk', existsSync(zKycDir) && existsSync(path.join(env.privateDir, zVoiceFile)));
   const usersBefore = (await SA.get('/dashboard')).body.totals.users;
   check('the app deletes the account', (await api('DELETE', '/me', { token: Z.token })).body?.ok === true);
   const zd = await SA.get(`/users/${Z.id}`);
@@ -789,13 +819,23 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   const Y = await appLogin('Smoke Banned Leaver');
   await api('POST', `/dev/users/${Y.id}/status`, { dev: true, body: { status: 'suspended' } });
   check('a suspended account deletes', (await api('DELETE', '/me', { token: Y.token })).body?.ok === true);
+  // Deleting waits for a pending payout, and the code is not used up by the refusal.
+  const PP = await appLogin('Smoke Payout Leaver');
+  const [ppId] = await db('payout_requests').insert({ host_id: numId(PP.id), coins: 50, method: 'upi', details: encryptJson({ vpa: 'pp@upi' }), status: 'pending', created_at: new Date() });
+  const ppP = { countryIso: 'IN', dialCode: '91', phone: PP.phone };
+  await api('POST', '/account-deletion/code', { body: ppP });
+  check('deletion without the app waits for a pending payout', code(await api('POST', '/account-deletion/confirm', { body: { ...ppP, code: OTP, confirm: true } })) === 'PAYOUT_PENDING');
+  await db('payout_requests').where({ id: ppId }).update({ status: 'rejected', processed_at: new Date() });
+  check('the same code works once it is settled', (await api('POST', '/account-deletion/confirm', { body: { ...ppP, code: OTP, confirm: true } })).body?.ok === true);
+
   const purge = (days) =>
-    api('POST', '/dev/jobs/purge-deleted-phones', { dev: true, body: { asOf: new Date(Date.now() + days * 86_400_000).toISOString() } });
+    api('POST', '/dev/jobs/erase-deleted-accounts', { dev: true, body: { asOf: new Date(Date.now() + days * 86_400_000).toISOString() } });
   const adminPhone = async (u) => (await SA.get(`/users/${u.id}`)).body.user?.phone;
   const early = await purge(179);
   check('before 180 days the numbers stay', early.status === 200 && (await adminPhone(Z)) === Z.phone && (await adminPhone(Y)) === Y.phone, early.body);
+  check('before 180 days the chat stays', !!(await db('conversations').where({ id: numId(zConv.body.id) }).first('id')) && existsSync(zKycDir));
   const late = await purge(181);
-  check('after 180 days the job removes them', late.status === 200 && late.body.purged >= 2, late.body);
+  check('after 180 days the job erases them', late.status === 200 && late.body.erased >= 3, late.body);
   check('admin sees the number removed', (await adminPhone(Z)) === null && (await adminPhone(Y)) === null);
   check('search by the old number no longer finds it', !(await SA.get(`/users?q=${Z.phone}`)).body.items?.some((x) => x.id === Z.id));
   const [zRow, yRow] = await Promise.all([Z, Y].map((u) => db('users').where({ id: numId(u.id) }).first('phone', 'deleted_phone', 'reserved_phone_hash', 'updated_at')));
@@ -809,8 +849,31 @@ async function phase3({ SA, SUP, MOD, FIN, H, U, call }) {
   await api('POST', '/auth/otp/send', { body: zPhone });
   const zBack = await api('POST', '/auth/otp/verify', { body: { ...zPhone, code: OTP, acceptTerms: true } });
   check('the active one\'s number signs up as a new account', zBack.status === 200 && zBack.body.isNewUser === true && zBack.body.account.id !== Z.id, zBack.body);
-  check('running it again changes nothing', (await purge(181)).body?.purged === 0);
-  check('bad asOf -> 400', code(await api('POST', '/dev/jobs/purge-deleted-phones', { dev: true, body: { asOf: 'soon' } })) === 'VALIDATION');
+  check('running it again changes nothing', (await purge(181)).body?.erased === 0);
+  check('bad asOf -> 400', code(await api('POST', '/dev/jobs/erase-deleted-accounts', { dev: true, body: { asOf: 'soon' } })) === 'VALIDATION');
+
+  const zid = numId(Z.id);
+  check('erase: the chat and its messages are gone', !(await db('conversations').where({ id: numId(zConv.body.id) }).first('id')) && !(await db('messages').where({ conversation_id: numId(zConv.body.id) }).first('id')));
+  check('erase: the voice note file is gone', !existsSync(path.join(env.privateDir, zVoiceFile)));
+  check("erase: it left the friend's chat list", !(await api('GET', '/conversations', { token: ZF.token })).body.items?.some((c) => c.id === zConv.body.id));
+  const zLeft = await Promise.all([
+    db('support_tickets').where({ user_id: zid }).count({ n: '*' }).first(),
+    db('blocks').where({ blocker_id: zid }).orWhere({ blocked_id: zid }).count({ n: '*' }).first(),
+    db('sessions').where({ user_id: zid }).count({ n: '*' }).first(),
+  ]);
+  check('erase: support tickets, blocks and logins are gone', zLeft.every((r) => Number(r.n) === 0), zLeft);
+  const zHv = await db('host_verifications').where({ user_id: zid }).first();
+  check('erase: KYC name and files removed', zHv.full_name === 'Deleted user' && zHv.identity_file === '' && zHv.age_proof_file === '' && !existsSync(zKycDir), zHv);
+  const zPayRow = await db('payout_requests').where({ id: zPayId }).first();
+  check('erase: payout details removed, the amount kept', zPayRow.details === '' && zPayRow.coins === 100 && zPayRow.status === 'paid');
+  check('admin sees when it was erased', !!Date.parse((await SA.get(`/users/${Z.id}`)).body.user?.erasedAt));
+  const zHost = (await SA.get(`/hosts/${Z.id}`)).body;
+  check('admin: no ID documents left', Array.isArray(zHost.application?.documents) && zHost.application.documents.length === 0, zHost.application);
+  check('admin: the document link is 404', (await api('GET', `/admin/hosts/${Z.id}/kyc/${zHost.application.id}/identity`, { token: SA.token, raw: true })).status === 404);
+  const zPay = (await FIN.get(`/payouts/pay_${zPayId}`)).body;
+  check('admin: payout shows the details were erased', zPay.detailsErased === true && zPay.details === null && zPay.payout?.coins === 100, zPay);
+  const zRepView = (await SA.get(`/reports/${zRep.body.id}`)).body;
+  check('admin: the reported chat says it was erased', /erased 180 days/.test(zRepView.context?.note ?? ''), zRepView.context);
 
   section('Push device cleanup');
   const { cleanupDevices } = await import('../src/services/push.js');

@@ -1,4 +1,4 @@
-// 180 days after an account is deleted its phone number is removed (purgeDeletedPhones).
+// 180 days after an account is deleted its phone number is removed (now eraseDeletedAccounts).
 // A suspended or blocked account that was deleted must keep its number from signing up again, so
 // instead of the number it keeps reserved_phone_hash: a keyed fingerprint (HMAC) of it.
 
