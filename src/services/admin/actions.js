@@ -29,4 +29,5 @@ export const AUDIT_ACTIONS = Object.freeze([
   'page.update',
   'support.close',
   'support.reopen',
+  'notification.send',
 ]);

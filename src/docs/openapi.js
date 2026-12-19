@@ -144,7 +144,7 @@ const schemas = {
     {
       id: id('ntf', 41),
       type: oneOfStr(
-        ['call.missed', 'host.approved', 'host.rejected', 'payout.paid', 'payout.rejected', 'wallet.credit', 'vip', 'account.status', 'account.warning', 'report.reviewed', 'support.reply', 'support.closed', 'test'],
+        ['call.missed', 'host.approved', 'host.rejected', 'payout.paid', 'payout.rejected', 'wallet.credit', 'vip', 'account.status', 'account.warning', 'report.reviewed', 'support.reply', 'support.closed', 'announcement', 'test'],
         'call.missed',
         { description: 'Same as the push data.type. Treat an unknown type as "open nothing"' },
       ),
@@ -619,6 +619,7 @@ const T = {
   adminAdmins: 'Admin: admin accounts',
   adminReports: 'Admin: reports',
   adminSupport: 'Admin: help & support',
+  adminNotifications: 'Admin: send notifications',
   adminLegal: 'Admin: legal pages',
   adminLive: 'Admin: live calls and rooms',
   adminAudit: 'Admin: audit log',
@@ -1714,6 +1715,7 @@ export const PUSH_TYPES = [
   ['report.reviewed', '', 'A report you sent was reviewed', 'general'],
   ['support.reply', 'ticketId', 'SJoy Support replied in a Help & Support ticket (open the ticket)', 'general'],
   ['support.closed', 'ticketId', 'SJoy Support closed a ticket', 'general'],
+  ['announcement', '', 'A message from the SJoy team, sent from the admin panel. The title and body are the message: open the notification list', 'general'],
   ['test', '', 'Test push from POST /dev/push/test', 'general'],
 ];
 

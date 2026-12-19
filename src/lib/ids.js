@@ -18,6 +18,7 @@ export const PREFIX = Object.freeze({
   notification: 'ntf',
   ticket: 'tkt',
   supportMessage: 'tmsg',
+  broadcast: 'bc',
 });
 
 export function toId(prefix, n) {

@@ -352,7 +352,7 @@ export function adminSpec(h) {
       id: id('aud', 51),
       action: oneOfStr(AUDIT_ACTIONS, 'user.status'),
       admin: orNull(S('AdminRef')),
-      targetType: { type: ['string', 'null'], enum: ['user', 'admin', 'verification', 'payout', 'package', 'gift', 'report', 'call', 'room', 'ticket', 'page', null], example: 'user' },
+      targetType: { type: ['string', 'null'], enum: ['user', 'admin', 'verification', 'payout', 'package', 'gift', 'report', 'call', 'room', 'ticket', 'page', 'broadcast', null], example: 'user' },
       targetId: strOrNull('usr_12', { description: 'null for page (the slug is in details.page)' }),
       details: {
         type: ['object', 'null'],
@@ -510,6 +510,33 @@ export function adminSpec(h) {
         }),
       ],
     },
+    AdminBroadcast: obj({
+      id: id('bc', 3),
+      audience: oneOfStr(['chosen', 'hosts', 'users', 'everyone'], 'chosen', {
+        description: 'chosen: the accounts the admin picked. hosts: approved hosts. users: accounts that are not hosts. everyone: both. Groups are active accounts only',
+      }),
+      title: str('New gifts are here'),
+      message: str('Send the new Diwali gifts in voice rooms this week.'),
+      status: oneOfStr(['sending', 'sent'], 'sent', { description: 'A group is sent in batches in the background: sending until every account has it' }),
+      recipients: int(2, { description: 'Accounts it is for' }),
+      done: int(2, { description: 'Accounts that have it in their notification list so far' }),
+      push: obj(
+        {
+          sent: int(1, { description: 'At least one of their phones got the push' }),
+          off: int(0, { description: 'Turned notifications off in the app' }),
+          noPhone: int(1, { description: 'No logged-in phone has saved its push token' }),
+          failed: int(0, { description: 'Firebase refused their phones, or the server has no Firebase key' }),
+        },
+        { description: 'Counts accounts, not phones. Every account still has it in the notification list' },
+      ),
+      admin: { ...orNull(S('AdminRef')), description: 'Who sent it' },
+      createdAt: time(),
+      finishedAt: timeOrNull('2026-12-19T10:00:02.000Z', { description: 'null while sending' }),
+    }),
+    AdminBroadcastView: obj({
+      notification: S('AdminBroadcast'),
+      users: arr(S('AdminUser'), { description: 'The chosen accounts (audience chosen); [] for a group' }),
+    }),
     AdminAccountWithPassword: obj({
       admin: S('AdminAccount'),
       password: str('xY3kP9qLm2Rt8vWz', { description: 'Shown only in this response. Give it to the admin privately' }),
@@ -1193,6 +1220,62 @@ export function adminSpec(h) {
         path: [pathId('tkt', 'Ticket')],
         response: S('AdminTicketView'),
         errors: ['NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/notifications/audiences': {
+      get: A({
+        tag: T.adminNotifications,
+        summary: 'Group sizes',
+        description: 'How many active accounts each group has now, for the "Send to" choice. pushReady is false when the server has no working Firebase key (then nobody gets a push, only the list row).',
+        roles: roles('notifications.send'),
+        response: obj({ everyone: int(1250), hosts: int(85), users: int(1165), pushReady: bool(true) }),
+      }),
+    },
+    '/admin/notifications': {
+      get: A({
+        tag: T.adminNotifications,
+        summary: 'Sent notifications',
+        description: 'Newest first.',
+        roles: roles('notifications.send'),
+        query: pageQ(25),
+        response: offsetPageOf(S('AdminBroadcast')),
+        errors: ['VALIDATION'],
+      }),
+      post: A({
+        tag: T.adminNotifications,
+        summary: 'Send a notification',
+        description:
+          'A subject and a message. Every account gets a row in its notification list (type announcement), the socket event notification.new and a push (Android channel general), ' +
+          'following its push setting. The app shows the team as SJoy, never the admin name.\n\n' +
+          '- **chosen**: userIds with 1 to 100 usr_ ids. Suspended and blocked accounts can be chosen; deleted ones cannot. Sent before the answer comes back (status sent, with the push counts).\n' +
+          '- **hosts**, **users**, **everyone**: active accounts only. Needs confirm: true. Answers at once with status sending; the rest goes out in the background (GET /admin/notifications/{id} shows how far it got). ' +
+          'Only one group notification is sent at a time (INVALID_STATE).\n\n' +
+          'Audit: notification.send.',
+        roles: roles('notifications.send'),
+        body: obj(
+          {
+            audience: oneOfStr(['chosen', 'hosts', 'users', 'everyone'], 'chosen'),
+            userIds: arr(str('usr_12'), { description: 'Only for chosen: 1 to 100 ids', maxItems: 100 }),
+            title: str('New gifts are here', { maxLength: 100 }),
+            message: str('Send the new Diwali gifts in voice rooms this week.', { maxLength: 500 }),
+            confirm: bool(true, { description: 'Must be true for a group' }),
+          },
+          { optional: ['userIds', 'confirm'] },
+        ),
+        response: S('AdminBroadcastView'),
+        errors: ['VALIDATION', 'INVALID_STATE'],
+        limit: '30 per hour per admin',
+      }),
+    },
+    '/admin/notifications/{id}': {
+      get: A({
+        tag: T.adminNotifications,
+        summary: 'A sent notification',
+        description: 'With the chosen accounts. Ask again while status is sending to see the progress.',
+        roles: roles('notifications.send'),
+        path: [pathId('bc', 'Notification')],
+        response: S('AdminBroadcastView'),
+        errors: ['NOT_FOUND'],
       }),
     },
     '/admin/audit-logs': {

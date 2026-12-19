@@ -53,13 +53,13 @@ const channelFor = (type) => CHANNELS[type] ?? 'general';
 
 // Devices whose login is still valid. A device of a logged-out or expired session gets nothing
 // (the hourly cleanup removes it).
-function liveTokens(userId, now = new Date()) {
+function liveDevices(userIds, now = new Date()) {
   return db('devices as d')
     .join('sessions as s', 's.id', 'd.session_id')
-    .where('d.user_id', userId)
+    .whereIn('d.user_id', userIds)
     .whereNull('s.revoked_at')
     .where('s.expires_at', '>', now)
-    .pluck('d.token');
+    .select('d.user_id', 'd.token');
 }
 
 // FCM data values must be strings. Empty values (null, undefined) are left out.
@@ -91,45 +91,93 @@ export async function pushToUser(userId, { title, body, data = {}, ttlSeconds = 
     if (prefs && !prefs.message_preview && data.type === 'chat.message') body = 'New message';
     const messaging = await getMessaging();
     result.firebase = !!messaging;
-    const tokens = await liveTokens(userId);
+    const tokens = (await liveDevices([userId])).map((d) => d.token);
     result.devices = tokens.length;
     if (!tokens.length) return result;
     if (!messaging) {
       if (!env.isProd) console.log(`[push:dev] user ${userId}: ${title} - ${body}`);
       return result;
     }
-    const strData = stringData(data);
-    const res = await messaging.sendEachForMulticast({
-      tokens,
-      notification: { title, body },
-      data: strData,
-      android: {
-        priority: 'high',
-        ...(ttlSeconds ? { ttl: ttlSeconds * 1000 } : {}),
-        notification: { channelId: channelFor(data.type), sound: 'default' },
-      },
-      apns: {
-        headers: {
-          'apns-priority': '10',
-          ...(ttlSeconds ? { 'apns-expiration': String(Math.floor(Date.now() / 1000) + ttlSeconds) } : {}),
-        },
-        payload: { aps: { sound: 'default' } },
-      },
-    });
+    const res = await sendToTokens(messaging, tokens, { title, body, data, ttlSeconds }, `user ${userId}`);
     result.sent = res.successCount;
     result.failed = res.failureCount;
-    const dead = res.responses.map((r, i) => (!r.success && isDeadToken(r.error) ? tokens[i] : null)).filter(Boolean);
-    if (dead.length) {
-      await db('devices').whereIn('token', dead).del();
-      result.removed = dead.length;
-    }
-    for (const r of res.responses) {
-      if (!r.success && !isDeadToken(r.error)) console.error(`[push] user ${userId}: ${r.error?.code} ${r.error?.message}`);
-    }
+    result.removed = res.removed;
   } catch (err) {
     console.error('[push] send failed:', err.message);
   }
   return result;
+}
+
+// FCM takes at most 500 tokens in one call.
+const MULTICAST_MAX = 500;
+
+// One multicast call. Deletes the tokens FCM will never deliver to and logs other failures.
+async function sendToTokens(messaging, tokens, { title, body, data = {}, ttlSeconds = null }, who) {
+  const res = await messaging.sendEachForMulticast({
+    tokens,
+    notification: { title, body },
+    data: stringData(data),
+    android: {
+      priority: 'high',
+      ...(ttlSeconds ? { ttl: ttlSeconds * 1000 } : {}),
+      notification: { channelId: channelFor(data.type), sound: 'default' },
+    },
+    apns: {
+      headers: {
+        'apns-priority': '10',
+        ...(ttlSeconds ? { 'apns-expiration': String(Math.floor(Date.now() / 1000) + ttlSeconds) } : {}),
+      },
+      payload: { aps: { sound: 'default' } },
+    },
+  });
+  const dead = res.responses.map((r, i) => (!r.success && isDeadToken(r.error) ? tokens[i] : null)).filter(Boolean);
+  if (dead.length) await db('devices').whereIn('token', dead).del();
+  for (const r of res.responses) {
+    if (!r.success && !isDeadToken(r.error)) console.error(`[push] ${who}: ${r.error?.code} ${r.error?.message}`);
+  }
+  return { successCount: res.successCount, failureCount: res.failureCount, responses: res.responses, removed: dead.length };
+}
+
+// The same push to many accounts (admin notifications), with the same rules as pushToUser.
+// Counts accounts, not phones: pushed (at least one phone took it), pushOff (notifications turned
+// off), noPhone (no logged-in phone with a saved token) and failed (Firebase refused every phone,
+// or the server has no Firebase key). Never throws.
+export async function pushToUsers(userIds, { title, body, data = {} }) {
+  const result = { pushed: 0, pushOff: 0, noPhone: 0, failed: 0 };
+  if (!userIds.length) return result;
+  try {
+    const users = await db('users').whereIn('id', userIds).select('id', 'push_enabled');
+    const on = users.filter((u) => u.push_enabled || ALWAYS_PUSHED.has(data.type)).map((u) => u.id);
+    result.pushOff = users.length - on.length;
+    const devices = on.length ? await liveDevices(on) : [];
+    const withPhone = new Set(devices.map((d) => d.user_id));
+    result.noPhone = on.length - withPhone.size;
+    if (!devices.length) return result;
+    const messaging = await getMessaging();
+    if (!messaging) {
+      if (!env.isProd) console.log(`[push:dev] ${withPhone.size} accounts: ${title} - ${body}`);
+      result.failed = withPhone.size;
+      return result;
+    }
+    const reached = new Set();
+    for (let i = 0; i < devices.length; i += MULTICAST_MAX) {
+      const chunk = devices.slice(i, i + MULTICAST_MAX);
+      const res = await sendToTokens(messaging, chunk.map((d) => d.token), { title, body, data }, `${data.type ?? 'push'} to many`);
+      res.responses.forEach((r, j) => {
+        if (r.success) reached.add(chunk[j].user_id);
+      });
+    }
+    result.pushed = reached.size;
+    result.failed = withPhone.size - reached.size;
+  } catch (err) {
+    console.error('[push] send to many failed:', err.message);
+  }
+  return result;
+}
+
+// Whether the server can send pushes (it has a working Firebase key).
+export async function pushReady() {
+  return !!(await getMessaging());
 }
 
 // Hourly: devices whose session was logged out, expired or already cleaned up.

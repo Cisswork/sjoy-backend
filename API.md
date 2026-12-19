@@ -78,6 +78,7 @@ false shows "New message" instead of the chat text. Every type except `chat.mess
 | `report.reviewed` | - | A report you sent was reviewed | `general` |
 | `support.reply` | `ticketId` | SJoy Support replied in a Help & Support ticket (open the ticket) | `general` |
 | `support.closed` | `ticketId` | SJoy Support closed a ticket | `general` |
+| `announcement` | - | A message from the SJoy team, sent from the admin panel. The title and body are the message: open the notification list | `general` |
 | `test` | - | Test push from POST /dev/push/test | `general` |
 
 **Admin panel API** (`/admin/*`): separate login with email and password (`POST /admin/auth/login`), and its own token
@@ -361,6 +362,15 @@ is written to the audit log.
 | POST | [`/v1/admin/support/tickets/{id}/messages`](#post-v1adminsupportticketsidmessages--reply) | Reply |
 | POST | [`/v1/admin/support/tickets/{id}/close`](#post-v1adminsupportticketsidclose--close-a-ticket) | Close a ticket |
 | POST | [`/v1/admin/support/tickets/{id}/reopen`](#post-v1adminsupportticketsidreopen--reopen-a-ticket) | Reopen a ticket |
+
+**Admin: send notifications**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | [`/v1/admin/notifications/audiences`](#get-v1adminnotificationsaudiences--group-sizes) | Group sizes |
+| GET | [`/v1/admin/notifications`](#get-v1adminnotifications--sent-notifications) | Sent notifications |
+| POST | [`/v1/admin/notifications`](#post-v1adminnotifications--send-a-notification) | Send a notification |
+| GET | [`/v1/admin/notifications/{id}`](#get-v1adminnotificationsid--a-sent-notification) | A sent notification |
 
 **Admin: legal pages**
 
@@ -6528,6 +6538,234 @@ The user gets support.ticket. Audit: support.reopen.
 
 **Errors:** `UNAUTHORIZED` (401), `NOT_FOUND` (404), `INVALID_STATE` (409)
 
+## Admin: send notifications
+
+### GET /v1/admin/notifications/audiences — Group sizes
+
+How many active accounts each group has now, for the "Send to" choice. pushReady is false when the server has no working Firebase key (then nobody gets a push, only the list row).
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Support.
+
+**Response 200**
+
+```json
+{
+  "everyone": 1250,
+  "hosts": 85,
+  "users": 1165,
+  "pushReady": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### GET /v1/admin/notifications — Sent notifications
+
+Newest first.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Support.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 25 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "bc_3",
+      "audience": "chosen",
+      "title": "New gifts are here",
+      "message": "Send the new Diwali gifts in voice rooms this week.",
+      "status": "sent",
+      "recipients": 2,
+      "done": 2,
+      "push": {
+        "sent": 1,
+        "off": 0,
+        "noPhone": 1,
+        "failed": 0
+      },
+      "admin": {
+        "id": "adm_1",
+        "name": "Riya",
+        "email": "owner@example.com"
+      },
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "finishedAt": "2026-12-19T10:00:02.000Z"
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### POST /v1/admin/notifications — Send a notification
+
+A subject and a message. Every account gets a row in its notification list (type announcement), the socket event notification.new and a push (Android channel general), following its push setting. The app shows the team as SJoy, never the admin name.
+
+- **chosen**: userIds with 1 to 100 usr_ ids. Suspended and blocked accounts can be chosen; deleted ones cannot. Sent before the answer comes back (status sent, with the push counts).
+- **hosts**, **users**, **everyone**: active accounts only. Needs confirm: true. Answers at once with status sending; the rest goes out in the background (GET /admin/notifications/{id} shows how far it got). Only one group notification is sent at a time (INVALID_STATE).
+
+Audit: notification.send.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Support.
+
+**Rate limit:** 30 per hour per admin.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `audience` | "chosen" \| "hosts" \| "users" \| "everyone" | yes |  |
+| `userIds` | string[] | no | Only for chosen: 1 to 100 ids |
+| `title` | string | yes | 0-100 characters; e.g. `New gifts are here` |
+| `message` | string | yes | 0-500 characters; e.g. `Send the new Diwali gifts in voice rooms this week.` |
+| `confirm` | boolean | no | Must be true for a group; e.g. `true` |
+
+```json
+{
+  "audience": "chosen",
+  "userIds": [
+    "usr_12"
+  ],
+  "title": "New gifts are here",
+  "message": "Send the new Diwali gifts in voice rooms this week.",
+  "confirm": true
+}
+```
+
+**Response 200** — [AdminBroadcastView](#adminbroadcastview)
+
+```json
+{
+  "notification": {
+    "id": "bc_3",
+    "audience": "chosen",
+    "title": "New gifts are here",
+    "message": "Send the new Diwali gifts in voice rooms this week.",
+    "status": "sent",
+    "recipients": 2,
+    "done": 2,
+    "push": {
+      "sent": 1,
+      "off": 0,
+      "noPhone": 1,
+      "failed": 0
+    },
+    "admin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "finishedAt": "2026-12-19T10:00:02.000Z"
+  },
+  "users": [
+    {
+      "id": "usr_12",
+      "displayName": "Asha",
+      "avatarUrl": "",
+      "countryIso": "IN",
+      "dialCode": "91",
+      "phone": "9876543210",
+      "status": "active",
+      "deletedAt": null,
+      "erasedAt": null,
+      "isVip": false,
+      "vipExpiresAt": null,
+      "hostVerification": "none",
+      "availability": "offline",
+      "coinBalance": 250,
+      "earningsBalance": 0,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/admin/notifications/{id} — A sent notification
+
+With the chosen accounts. Ask again while status is sending to see the progress.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Support.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Notification id; e.g. `bc_1` |
+
+**Response 200** — [AdminBroadcastView](#adminbroadcastview)
+
+```json
+{
+  "notification": {
+    "id": "bc_3",
+    "audience": "chosen",
+    "title": "New gifts are here",
+    "message": "Send the new Diwali gifts in voice rooms this week.",
+    "status": "sent",
+    "recipients": 2,
+    "done": 2,
+    "push": {
+      "sent": 1,
+      "off": 0,
+      "noPhone": 1,
+      "failed": 0
+    },
+    "admin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "finishedAt": "2026-12-19T10:00:02.000Z"
+  },
+  "users": [
+    {
+      "id": "usr_12",
+      "displayName": "Asha",
+      "avatarUrl": "",
+      "countryIso": "IN",
+      "dialCode": "91",
+      "phone": "9876543210",
+      "status": "active",
+      "deletedAt": null,
+      "erasedAt": null,
+      "isVip": false,
+      "vipExpiresAt": null,
+      "hostVerification": "none",
+      "availability": "offline",
+      "coinBalance": 250,
+      "earningsBalance": 0,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
 ## Admin: legal pages
 
 ### GET /v1/admin/pages — Legal pages
@@ -6881,7 +7119,7 @@ Every admin action, newest first.
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" | no |  |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" \| "notification.send" | no |  |
 | `target` | string | no | Id of what was changed: usr_, kyc_, adm_, pay_, pkg_, gft_, rpt_, call_, room_ or tkt_; e.g. `usr_12` |
 | `admin` | string | no | Who did it; e.g. `adm_1` |
 | `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
@@ -7577,7 +7815,7 @@ One row of the in-app notification list.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `ntf_41` |
-| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "support.reply" \| "support.closed" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
+| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "support.reply" \| "support.closed" \| "announcement" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
 | `title` | string | yes | e.g. `Missed voice call` |
 | `body` | string | yes | e.g. `Asha tried to call you` |
 | `createdAt` | string | yes | e.g. `2026-12-18T10:05:00.000Z` |
@@ -8055,14 +8293,14 @@ An admin panel account.
 | `token` | string | yes | Send as Authorization: Bearer <token>; e.g. `sjadm_Qm9yZ2V0LW1lLW5vdC1hLXJlYWwtdG9rZW4` |
 | `expiresAt` | string | yes | 12 hours after login. Also ends after 2 hours without a request; e.g. `2026-12-11T18:30:00.000Z` |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply"[] | yes |  |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply" \| "notifications.send"[] | yes |  |
 
 ### AdminMe
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply"[] | yes | What this role may do; hide the rest in the panel |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply" \| "notifications.send"[] | yes | What this role may do; hide the rest in the panel |
 | `session` | object | yes |  |
 | `session.expiresAt` | string | yes | e.g. `2026-12-11T18:30:00.000Z` |
 | `session.idleMinutes` | integer | yes | e.g. `120` |
@@ -8478,9 +8716,9 @@ DaySummary figures added up over the period
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `aud_51` |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" | yes |  |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" \| "notification.send" | yes |  |
 | `admin` | [AdminRef](#adminref) \| null | yes |  |
-| `targetType` | "user" \| "admin" \| "verification" \| "payout" \| "package" \| "gift" \| "report" \| "call" \| "room" \| "ticket" \| "page" \| null | yes |  |
+| `targetType` | "user" \| "admin" \| "verification" \| "payout" \| "package" \| "gift" \| "report" \| "call" \| "room" \| "ticket" \| "page" \| "broadcast" \| null | yes |  |
 | `targetId` | string \| null | yes | null for page (the slug is in details.page); e.g. `usr_12` |
 | `details` | object \| null | yes | Depends on the action, e.g. { before, after, reason } |
 | `ip` | string | yes | e.g. `203.0.113.7` |
@@ -8688,6 +8926,33 @@ DaySummary figures added up over the period
 | `push` | object | yes |  |
 | `push.status` | "sent" \| "no_device" \| "push_off" \| "not_configured" \| "failed" \| "pending" | yes | sent: Firebase took it for the user's phone. no_device: no logged-in phone has saved its token (PUT /me/device). push_off: the user turned notifications off. not_configured: the server has no Firebase key. failed: Firebase refused the token. pending: no answer from Firebase within 5 s. The reply is saved and in the notification list in every case. |
 | `push.devices` | integer | yes | Phones it was sent to (sent), or tried (failed, not_configured); otherwise 0; e.g. `1` |
+
+### AdminBroadcast
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `bc_3` |
+| `audience` | "chosen" \| "hosts" \| "users" \| "everyone" | yes | chosen: the accounts the admin picked. hosts: approved hosts. users: accounts that are not hosts. everyone: both. Groups are active accounts only |
+| `title` | string | yes | e.g. `New gifts are here` |
+| `message` | string | yes | e.g. `Send the new Diwali gifts in voice rooms this week.` |
+| `status` | "sending" \| "sent" | yes | A group is sent in batches in the background: sending until every account has it |
+| `recipients` | integer | yes | Accounts it is for; e.g. `2` |
+| `done` | integer | yes | Accounts that have it in their notification list so far; e.g. `2` |
+| `push` | object | yes | Counts accounts, not phones. Every account still has it in the notification list |
+| `push.sent` | integer | yes | At least one of their phones got the push; e.g. `1` |
+| `push.off` | integer | yes | Turned notifications off in the app; e.g. `0` |
+| `push.noPhone` | integer | yes | No logged-in phone has saved its push token; e.g. `1` |
+| `push.failed` | integer | yes | Firebase refused their phones, or the server has no Firebase key; e.g. `0` |
+| `admin` | [AdminRef](#adminref) \| null | yes | Who sent it |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `finishedAt` | string \| null | yes | null while sending; e.g. `2026-12-19T10:00:02.000Z` |
+
+### AdminBroadcastView
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `notification` | [AdminBroadcast](#adminbroadcast) | yes |  |
+| `users` | [AdminUser](#adminuser)[] | yes | The chosen accounts (audience chosen); [] for a group |
 
 ### AdminAccountWithPassword
 

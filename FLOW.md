@@ -323,6 +323,7 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 | Payouts | Requests with UPI/bank details, mark paid or reject |
 | Reports | List with reason and status, detail with evidence, close with an outcome. "A problem with the app" filter shows reports sent from the app Settings |
 | Help & support | Tickets from users and hosts (waiting for a reply first), chat thread, reply, close/reopen, filter by topic, search |
+| Notifications | Send a subject and a message to chosen users/hosts (1 to 100) or to a group: all hosts, all users, everyone (Super Admin and Support). List of sent ones with push counts |
 | Settings | Voice/video rates, host share %, VIP name/price/days/benefits, room entry fee, listener limit, VIP seats, support email. Coin packages and gifts (add, edit, hide) |
 | Legal pages | Edit Terms, Privacy Policy, Community Guidelines, Host Agreement and Delete account, with preview; publish a new Terms / Host Agreement version (Super Admin) |
 | Admins | Add admins, change role, disable, reset password (Super Admin only) |
@@ -330,10 +331,10 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 
 | Admin role | Can do |
 | --- | --- |
-| Super Admin | Everything, including the legal pages |
+| Super Admin | Everything, including the legal pages and sending notifications |
 | Finance | Payments, payouts, settings (view), coins and VIP changes, support tickets |
 | Moderator | Users' status, host approval and documents, reports, live calls/rooms, room free/paid, support tickets |
-| Support | Reply to and close support tickets; otherwise view only: dashboard, users, hosts, reports, payments, payouts |
+| Support | Reply to and close support tickets, send notifications; otherwise view only: dashboard, users, hosts, reports, payments, payouts |
 
 ---
 
@@ -355,6 +356,7 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 | `report.reviewed` | Reporter | Their report was closed | `general` |
 | `support.reply` | User / host | SJoy Support replied in a ticket (`ticketId`) | `general` |
 | `support.closed` | User / host | SJoy Support closed a ticket (`ticketId`) | `general` |
+| `announcement` | Chosen users/hosts, or a group | An admin sent a notification from the panel (the title and body are the message) | `general` |
 
 Push goes only to phones that are logged in and saved a token. Logout removes the token. iOS also needs an APNs key in Firebase.
 

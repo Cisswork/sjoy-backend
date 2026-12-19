@@ -2,7 +2,7 @@
 // separate from the app's OTP login. Every change is written to the audit log.
 import { Router } from 'express';
 import { requireAdmin, allow } from '../middleware/adminAuth.js';
-import { perIp, perAdmin, MINUTE } from '../middleware/rateLimit.js';
+import { perIp, perAdmin, MINUTE, HOUR } from '../middleware/rateLimit.js';
 import { login, logout, me, changePassword } from '../services/admin/auth.js';
 import { dashboard } from '../services/admin/dashboard.js';
 import {
@@ -36,6 +36,7 @@ import { liveNow, endCallByAdmin, endRoomByAdmin, setRoomEntryByAdmin } from '..
 import { adjustCoins } from '../services/admin/coins.js';
 import { adminListPages, adminGetPage, adminSavePage } from '../services/legal.js';
 import { adminListTickets, adminGetTicket, adminReply, adminCloseTicket, adminReopenTicket } from '../services/support.js';
+import { audienceCounts, listBroadcasts, getBroadcast, sendBroadcast } from '../services/admin/broadcasts.js';
 
 const router = Router();
 
@@ -165,6 +166,12 @@ router.post('/support/tickets/:id/messages', allow('support.reply'), perAdmin(60
 );
 router.post('/support/tickets/:id/close', allow('support.reply'), async (req, res) => res.json(await adminCloseTicket(req.ctx, req.params.id)));
 router.post('/support/tickets/:id/reopen', allow('support.reply'), async (req, res) => res.json(await adminReopenTicket(req.ctx, req.params.id)));
+
+// Notifications sent from the panel (subject and message) to chosen accounts or a group.
+router.get('/notifications/audiences', allow('notifications.send'), async (req, res) => res.json(await audienceCounts()));
+router.get('/notifications', allow('notifications.send'), async (req, res) => res.json(await listBroadcasts(req.query)));
+router.get('/notifications/:id', allow('notifications.send'), async (req, res) => res.json(await getBroadcast(req.params.id)));
+router.post('/notifications', allow('notifications.send'), perAdmin(30, HOUR), async (req, res) => res.json(await sendBroadcast(req.ctx, req.body)));
 
 router.get('/audit-logs', allow('audit.view'), async (req, res) => res.json(await listAudit(req.query)));
 

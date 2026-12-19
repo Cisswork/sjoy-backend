@@ -998,6 +998,84 @@ async function phase4({ SA, SUP, MOD, FIN }) {
   check('a reply to a closed ticket opens it again', (await api('GET', `/support/tickets/${tk.body.id}`, { token: SU.token })).body.status === 'open');
   check('closed and all lists', (await SA.get(`/support/tickets?status=all&user=${SU.id}`)).body.total === 1 && (await SA.get(`/support/tickets?status=closed&user=${SU.id}`)).body.total === 0);
   sSU.socket.close();
+
+  section('Notifications (admin)');
+  const N1 = await appLogin(`Smoke Notify A ${RUN}`);
+  const N2 = await appLogin(`Smoke Notify B ${RUN}`);
+  const sN1 = connect(N1.token);
+  await sN1.ready;
+  await api('PUT', '/me/device', { token: N1.token, body: { token: `smoke-notify-${RUN}`, platform: 'android' } });
+  await api('PATCH', '/me/settings', { token: N2.token, body: { pushEnabled: false } });
+  const nBody = (extra) => ({ audience: 'chosen', userIds: [N1.id], title: `Hello ${RUN}`, message: 'New gifts are here', ...extra });
+  check('finance cannot send -> 403', (await FIN.post('/notifications', nBody())).status === 403);
+  check('moderator cannot see the list -> 403', (await MOD.get('/notifications')).status === 403);
+  const aud = await SUP.get('/notifications/audiences');
+  check(
+    'group sizes (active accounts) and push readiness',
+    aud.status === 200 && aud.body.everyone === aud.body.hosts + aud.body.users && aud.body.everyone > 0 && aud.body.pushReady === !!env.firebaseServiceAccountPath,
+    aud.body,
+  );
+  const deletedRow = await db('users').where({ status: 'deleted' }).first('id');
+  const bad = [
+    ['no subject', nBody({ title: '  ' })],
+    ['subject too long', nBody({ title: 'x'.repeat(101) })],
+    ['no message', nBody({ message: '' })],
+    ['message too long', nBody({ message: 'x'.repeat(501) })],
+    ['nobody chosen', nBody({ userIds: [] })],
+    ['not a user id', nBody({ userIds: ['abc'] })],
+    ['unknown account', nBody({ userIds: ['usr_99999999'] })],
+    ['more than 100', nBody({ userIds: Array.from({ length: 101 }, (_, i) => `usr_${i + 1}`) })],
+    ['group without confirm', { audience: 'hosts', title: 'Hi', message: 'Hi' }],
+    ['group with userIds', { audience: 'hosts', userIds: [N1.id], title: 'Hi', message: 'Hi', confirm: true }],
+    ['unknown audience', nBody({ audience: 'vips' })],
+    ...(deletedRow ? [['deleted account', nBody({ userIds: [`usr_${deletedRow.id}`] })]] : []),
+  ];
+  for (const [name, body] of bad) check(`${name} -> 400`, code(await SUP.post('/notifications', body)) === 'VALIDATION');
+
+  const s1 = await SUP.post('/notifications', nBody({ userIds: [N2.id, N1.id, N1.id] }));
+  const n1 = s1.body.notification;
+  check(
+    'support sends to 2 chosen people (sent before the answer)',
+    s1.status === 200 && n1?.status === 'sent' && n1.audience === 'chosen' && n1.recipients === 2 && n1.done === 2 && n1.admin?.name === 'Smoke support' && !!n1.finishedAt,
+    s1.body,
+  );
+  check('the chosen people come back, in id order', s1.body.users?.map((u) => u.id).join() === [N1.id, N2.id].sort((a, b) => numId(a) - numId(b)).join(), s1.body.users);
+  // N2 turned push off. N1 has a phone whose token Firebase refuses (or no Firebase key in tests).
+  check('push counts per person', n1?.push.off === 1 && n1.push.failed === 1 && n1.push.noPhone === 0 && n1.push.sent === 0, n1?.push);
+  const live1 = await sN1.waitFor('notification.new', (p) => p.notification.type === 'announcement' && p.notification.title === `Hello ${RUN}`);
+  check('open app gets notification.new', !!live1 && live1.notification.body === 'New gifts are here' && live1.unreadCount >= 1, live1);
+  for (const [who, u] of [['A', N1], ['B (push off)', N2]]) {
+    const top = (await api('GET', '/notifications', { token: u.token })).body.items?.[0];
+    check(`${who} has it in the notification list`, top?.type === 'announcement' && top.title === `Hello ${RUN}` && top.body === 'New gifts are here' && top.readAt === null, top);
+  }
+  check('in the sent list', (await SA.get('/notifications')).body.items?.[0]?.id === n1?.id);
+  const d1 = await SA.get(`/notifications/${n1?.id}`);
+  check('detail with the chosen people', d1.status === 200 && d1.body.users?.length === 2 && d1.body.notification.title === `Hello ${RUN}`, d1.body);
+  check('unknown notification -> 404', (await SA.get('/notifications/bc_99999999')).status === 404 && (await SA.get('/notifications/abc')).status === 404);
+  const nAudit = (await SA.get(`/audit-logs?target=${n1?.id}&action=notification.send`)).body.items?.[0];
+  check('send logged', nAudit?.details?.audience === 'chosen' && nAudit.details.recipients === 2 && nAudit.admin?.name === 'Smoke support', nAudit);
+  check('a suspended account can be chosen', await (async () => {
+    await SA.post(`/users/${N2.id}/status`, { status: 'suspended', reason: 'Smoke notify test' });
+    const r = await SUP.post('/notifications', nBody({ userIds: [N2.id], title: `Suspended ${RUN}` }));
+    await SA.post(`/users/${N2.id}/status`, { status: 'active', reason: 'Smoke notify test done' });
+    return r.status === 200 && r.body.notification.recipients === 1;
+  })());
+
+  const hostsNow = (await SUP.get('/notifications/audiences')).body.hosts;
+  const g = await SA.post('/notifications', { audience: 'hosts', title: `Hosts ${RUN}`, message: 'Hello hosts', confirm: true });
+  check('group send answers at once', g.status === 200 && ['sending', 'sent'].includes(g.body.notification?.status) && g.body.notification.recipients === hostsNow && g.body.users?.length === 0, g.body);
+  let gDone = g.body.notification;
+  for (let i = 0; i < 40 && gDone?.status !== 'sent'; i++) {
+    await sleep(500);
+    gDone = (await SA.get(`/notifications/${g.body.notification.id}`)).body.notification;
+  }
+  const gPush = gDone ? gDone.push.sent + gDone.push.off + gDone.push.noPhone + gDone.push.failed : -1;
+  check('group finishes: every host has it', gDone?.status === 'sent' && gDone.done === hostsNow && gPush === hostsNow, gDone);
+  const gRows = await db('notifications').where({ broadcast_id: numId(g.body.notification.id) });
+  const hostIds = new Set(await db('users').whereIn('id', gRows.map((r) => r.user_id)).where({ host_verification: 'approved', status: 'active' }).pluck('id'));
+  check('only active hosts got the group one, once each', gRows.length === hostsNow && hostIds.size === hostsNow && !gRows.some((r) => r.user_id === numId(N1.id)));
+  check('group send logged', (await SA.get(`/audit-logs?target=${g.body.notification.id}&action=notification.send`)).body.items?.[0]?.details?.audience === 'hosts');
+  sN1.socket.close();
 }
 
 try {

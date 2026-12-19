@@ -27,6 +27,7 @@ export const LISTED_TYPES = Object.freeze([
   'report.reviewed',
   'support.reply',
   'support.closed',
+  'announcement',
   'test',
 ]);
 const LISTED = new Set(LISTED_TYPES);

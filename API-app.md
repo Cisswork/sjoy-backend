@@ -79,6 +79,7 @@ false shows "New message" instead of the chat text. Every type except `chat.mess
 | `report.reviewed` | - | A report you sent was reviewed | `general` |
 | `support.reply` | `ticketId` | SJoy Support replied in a Help & Support ticket (open the ticket) | `general` |
 | `support.closed` | `ticketId` | SJoy Support closed a ticket | `general` |
+| `announcement` | - | A message from the SJoy team, sent from the admin panel. The title and body are the message: open the notification list | `general` |
 | `test` | - | Test push from POST /dev/push/test | `general` |
 
 **Voice/video:** Agora. Connection details come from `POST /calls/{id}/rtc` (and `rtc` in a match result) and `POST /rooms/{id}/rtc`; the `Rtc` schema says how to join and renew the token.
@@ -4147,7 +4148,7 @@ One row of the in-app notification list.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `ntf_41` |
-| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "support.reply" \| "support.closed" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
+| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "support.reply" \| "support.closed" \| "announcement" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
 | `title` | string | yes | e.g. `Missed voice call` |
 | `body` | string | yes | e.g. `Asha tried to call you` |
 | `createdAt` | string | yes | e.g. `2026-12-18T10:05:00.000Z` |

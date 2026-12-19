@@ -47,6 +47,8 @@ const PERMISSIONS = Object.freeze({
   // Help & Support tickets: read, reply, close and reopen.
   'support.view': ALL,
   'support.reply': ALL,
+  // Sending a notification (subject and message) to chosen accounts or to a group, and the list of sent ones.
+  'notifications.send': ['super_admin', 'support'],
 });
 
 export const PERMISSION_NAMES = Object.freeze(Object.keys(PERMISSIONS));

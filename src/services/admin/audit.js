@@ -17,6 +17,7 @@ const TARGET_PREFIX = Object.freeze({
   call: PREFIX.call,
   room: PREFIX.room,
   ticket: PREFIX.ticket,
+  broadcast: PREFIX.broadcast,
 });
 
 export { AUDIT_ACTIONS };

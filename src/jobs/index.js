@@ -11,6 +11,7 @@ import { expirePendingOrders, syncRazorpayOrders } from '../services/payments.js
 import { cleanupDevices } from '../services/push.js';
 import { cleanupNotifications } from '../services/notifications.js';
 import { refreshLegalVersions } from '../services/legal.js';
+import { resumeBroadcasts } from '../services/admin/broadcasts.js';
 
 const TICK_MS = 2000;
 const SWEEP_MS = 15_000;
@@ -44,6 +45,8 @@ export function startJobs() {
     every(ROOMS_MS, 'rooms', () => closeEmptyRooms()),
     // In case the pages were saved through another process.
     every(ROOMS_MS, 'legal', refreshLegalVersions),
+    // Admin notifications to a group that stopped (restart or error) carry on.
+    every(ROOMS_MS, 'broadcasts', resumeBroadcasts),
     every(PAYMENTS_MS, 'payments', () => syncRazorpayOrders()),
     every(CLEANUP_MS, 'cleanup', async () => {
       await cleanupTick();
