@@ -319,20 +319,42 @@ export async function adminGetTicket(idParam) {
   return adminTicketDetail(t);
 }
 
+// How long a reply waits to hear from Firebase, so the panel can say whether the phone got a push.
+const PUSH_WAIT_MS = 5000;
+
+function within(promise, ms) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms, null);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+// What happened to the push of a reply (pushToUser's result), for the admin.
+function pushOutcome(r) {
+  if (!r) return { status: 'pending', devices: 0 };
+  if (!r.pushEnabled) return { status: 'push_off', devices: 0 };
+  if (!r.firebase) return { status: 'not_configured', devices: r.devices };
+  if (!r.devices) return { status: 'no_device', devices: 0 };
+  return { status: r.sent > 0 ? 'sent' : 'failed', devices: r.sent > 0 ? r.sent : r.devices };
+}
+
 // POST /admin/support/tickets/:id/messages: a reply. The user gets it on the socket, as a push
 // and in the notification list. Replying to a closed ticket opens it again.
+// The answer adds `push`: whether a phone got the push, and if not, why.
 export async function adminReply(ctx, idParam, body) {
   const t = await findTicket(idParam);
   const { text } = parse(z.object({ text: textField() }), body);
   const [ticket, msg] = await addMessage(t.id, { sender: 'admin', adminId: ctx.admin.id, text });
   const ticketId = toId(PREFIX.ticket, ticket.id);
   emitToUser(ticket.user_id, 'support.message', { ticketId, message: serializeMessage(msg) });
-  await notifyUser(ticket.user_id, {
+  const { push } = await notifyUser(ticket.user_id, {
     title: 'Reply from SJoy Support',
     body: msg.text.length > 120 ? `${msg.text.slice(0, 120)}…` : msg.text,
     data: { type: 'support.reply', ticketId },
   });
-  return adminTicketDetail(ticket);
+  const [detail, pushed] = await Promise.all([adminTicketDetail(ticket), within(push, PUSH_WAIT_MS)]);
+  return { ...detail, push: pushOutcome(pushed) };
 }
 
 async function setStatus(ctx, idParam, status) {

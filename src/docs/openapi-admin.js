@@ -493,6 +493,23 @@ export function adminSpec(h) {
       messages: arr(S('AdminTicketMessage'), { description: 'The last 200 messages, oldest first' }),
       hasOlder: bool(false, { description: 'true when the ticket has more than 200 messages' }),
     }),
+    AdminTicketReply: {
+      allOf: [
+        S('AdminTicketView'),
+        obj({
+          push: obj({
+            status: oneOfStr(['sent', 'no_device', 'push_off', 'not_configured', 'failed', 'pending'], 'sent', {
+              description:
+                'sent: Firebase took it for the user\'s phone. no_device: no logged-in phone has saved its token (PUT /me/device). ' +
+                'push_off: the user turned notifications off. not_configured: the server has no Firebase key. ' +
+                'failed: Firebase refused the token. pending: no answer from Firebase within 5 s. ' +
+                'The reply is saved and in the notification list in every case.',
+            }),
+            devices: int(1, { description: 'Phones it was sent to (sent), or tried (failed, not_configured); otherwise 0' }),
+          }),
+        }),
+      ],
+    },
     AdminAccountWithPassword: obj({
       admin: S('AdminAccount'),
       password: str('xY3kP9qLm2Rt8vWz', { description: 'Shown only in this response. Give it to the admin privately' }),
@@ -1147,11 +1164,11 @@ export function adminSpec(h) {
         summary: 'Reply',
         description:
           'The user sees it from "SJoy Support" (never the admin name): socket support.message, a push and a row in the notification list (support.reply). ' +
-          'Replying to a closed ticket opens it again.',
+          'Replying to a closed ticket opens it again. `push` says whether the user\'s phone got the push, and if not, why.',
         roles: roles('support.reply'),
         path: [pathId('tkt', 'Ticket')],
         body: obj({ text: str('Sorry! We are checking your payment.', { maxLength: 2000 }) }),
-        response: S('AdminTicketView'),
+        response: S('AdminTicketReply'),
         errors: ['VALIDATION', 'NOT_FOUND'],
         limit: '60 per minute per admin',
       }),

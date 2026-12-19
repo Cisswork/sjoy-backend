@@ -970,6 +970,8 @@ async function phase4({ SA, SUP, MOD, FIN }) {
   check('empty reply -> 400', code(await SUP.post(`/support/tickets/${tk.body.id}/messages`, { text: ' ' })) === 'VALIDATION');
   const rep1 = await SUP.post(`/support/tickets/${tk.body.id}/messages`, { text: 'Sorry! We are checking your payment.' });
   check('support replies', rep1.status === 200 && rep1.body.messages.at(-1)?.sender === 'admin' && rep1.body.messages.at(-1).admin?.name === 'Smoke support' && rep1.body.ticket.waitingForReply === false, rep1.body.messages?.at(-1));
+  // No Firebase key in tests: the server says so. With a key, this user has no phone registered.
+  check('reply says what happened to the push', rep1.body.push?.status === (env.firebaseServiceAccountPath ? 'no_device' : 'not_configured'), rep1.body.push);
   const live = await sSU.waitFor('support.message', (p) => p.ticketId === tk.body.id && p.message.sender === 'admin');
   check('user gets the reply on the socket as "SJoy Support"', live?.message.senderName === 'SJoy Support' && !('admin' in live.message), live);
   const uT = (await api('GET', `/support/tickets/${tk.body.id}`, { token: SU.token })).body;
@@ -990,7 +992,9 @@ async function phase4({ SA, SUP, MOD, FIN }) {
   check('finance reopens it', ro.body.ticket?.status === 'open' && ro.body.ticket.closedAt === null, ro.body.ticket);
   check('reopen logged', (await SA.get(`/audit-logs?target=${tk.body.id}&action=support.reopen`)).body.total === 1);
   await SA.post(`/support/tickets/${tk.body.id}/close`);
-  await SA.post(`/support/tickets/${tk.body.id}/messages`, { text: 'One more thing: your coins are added now.' });
+  await api('PATCH', '/me/settings', { token: SU.token, body: { pushEnabled: false } });
+  const repOff = await SA.post(`/support/tickets/${tk.body.id}/messages`, { text: 'One more thing: your coins are added now.' });
+  check('push turned off: the reply says so, and it is still in the notification list', repOff.body.push?.status === 'push_off' && repOff.body.push.devices === 0 && (await api('GET', '/notifications', { token: SU.token })).body.items?.[0]?.type === 'support.reply', repOff.body.push);
   check('a reply to a closed ticket opens it again', (await api('GET', `/support/tickets/${tk.body.id}`, { token: SU.token })).body.status === 'open');
   check('closed and all lists', (await SA.get(`/support/tickets?status=all&user=${SU.id}`)).body.total === 1 && (await SA.get(`/support/tickets?status=closed&user=${SU.id}`)).body.total === 0);
   sSU.socket.close();

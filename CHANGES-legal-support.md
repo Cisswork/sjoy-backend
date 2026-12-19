@@ -4,7 +4,7 @@
 **Date:** 18 Dec 2026
 **Applies to:** sjoy-backend (two database migrations), admin panel (new pages: Legal pages, Help & support)
 
-Everything below is built and tested (app smoke test 426/426, admin smoke test 397/397). Field details are also in `API-app.md` and in Swagger at `/docs`.
+Everything below is built and tested (app smoke test 426/426, admin smoke test 399/399). Field details are also in `API-app.md` and in Swagger at `/docs`.
 
 ---
 
@@ -215,6 +215,11 @@ A user or host opens a ticket and chats with the SJoy team in it. A ticket is **
 
 Both push types are also saved in the notification list (`GET /notifications`), like the other types.
 
+Every admin reply sends `support.reply`. To make it show on the phone:
+- Call `PUT /me/device` after login, on app start and in `onTokenRefresh`. Without a saved token the server has no phone to push to.
+- While the app is open, Firebase does not show the banner itself (`onMessage`). Show it with a local notification, unless that ticket's chat is already on screen.
+- A tap on the notification (app closed or in the background) opens the ticket from `data.ticketId`.
+
 ---
 
 ## 6. Account deletion without the app, and the 180-day erase
@@ -282,6 +287,7 @@ The draft Privacy Policy, Delete account and Terms texts describe all this. The 
 - The ticket page shows the chat, a reply box, Close / Reopen, and the user card with a link to all of that user's tickets. It refreshes every 15 seconds.
 - Opening a ticket marks the user's messages read for the team.
 - Every admin role can reply, close and reopen (Support, Moderator, Finance, Super Admin). Close and reopen go to the audit log (`support.close`, `support.reopen`).
+- After a reply, the panel says whether the user's phone got the push. If it did not, an amber note says why: no phone registered, notifications off in the app, Firebase not set up, or Firebase refused the token. The reply is still saved and in the user's notification list.
 
 **Other panel changes:**
 - **Prices & settings:** the three link fields (Terms, Privacy, Guidelines) are gone, because the pages are hosted now. Only **Support email** is left. The settings API now refuses the old keys (`termsUrl`, `privacyUrl`, `guidelinesUrl`).

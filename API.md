@@ -6260,7 +6260,7 @@ Opening it marks the user's messages read for the team.
 
 ### POST /v1/admin/support/tickets/{id}/messages — Reply
 
-The user sees it from "SJoy Support" (never the admin name): socket support.message, a push and a row in the notification list (support.reply). Replying to a closed ticket opens it again.
+The user sees it from "SJoy Support" (never the admin name): socket support.message, a push and a row in the notification list (support.reply). Replying to a closed ticket opens it again. `push` says whether the user's phone got the push, and if not, why.
 
 **Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
 
@@ -6286,7 +6286,7 @@ The user sees it from "SJoy Support" (never the admin name): socket support.mess
 }
 ```
 
-**Response 200** — [AdminTicketView](#adminticketview)
+**Response 200** — [AdminTicketReply](#adminticketreply)
 
 ```json
 {
@@ -6350,7 +6350,11 @@ The user sees it from "SJoy Support" (never the admin name): socket support.mess
       }
     }
   ],
-  "hasOlder": false
+  "hasOlder": false,
+  "push": {
+    "status": "sent",
+    "devices": 1
+  }
 }
 ```
 
@@ -8672,6 +8676,18 @@ DaySummary figures added up over the period
 | `user` | [AdminUser](#adminuser) \| null | yes | The user, with phone and balances |
 | `messages` | [AdminTicketMessage](#adminticketmessage)[] | yes | The last 200 messages, oldest first |
 | `hasOlder` | boolean | yes | true when the ticket has more than 200 messages; e.g. `false` |
+
+### AdminTicketReply
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `ticket` | [AdminTicket](#adminticket) | yes |  |
+| `user` | [AdminUser](#adminuser) \| null | yes | The user, with phone and balances |
+| `messages` | [AdminTicketMessage](#adminticketmessage)[] | yes | The last 200 messages, oldest first |
+| `hasOlder` | boolean | yes | true when the ticket has more than 200 messages; e.g. `false` |
+| `push` | object | yes |  |
+| `push.status` | "sent" \| "no_device" \| "push_off" \| "not_configured" \| "failed" \| "pending" | yes | sent: Firebase took it for the user's phone. no_device: no logged-in phone has saved its token (PUT /me/device). push_off: the user turned notifications off. not_configured: the server has no Firebase key. failed: Firebase refused the token. pending: no answer from Firebase within 5 s. The reply is saved and in the notification list in every case. |
+| `push.devices` | integer | yes | Phones it was sent to (sent), or tried (failed, not_configured); otherwise 0; e.g. `1` |
 
 ### AdminAccountWithPassword
 
