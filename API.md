@@ -24,7 +24,7 @@ show the Terms with an "I agree" button (`POST /me/terms-acceptance`). Hosts: th
 without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
 While testing, new accounts may start with free coins (a "Welcome bonus (test)" wallet row); this is off in production.
 
-**Ids** are strings with a prefix: `usr_12`, `cnv_3`, `msg_41`, `call_7`, `off_9`, `room_3`, `gft_1`, `pkg_2`, `ord_15`, `led_30`, `pay_2`, `rpt_4`, `ntf_41`, `tkt_8`, `tmsg_31`.
+**Ids** are strings with a prefix: `usr_12`, `cnv_3`, `msg_41`, `call_7`, `off_9`, `room_3`, `gft_1`, `pkg_2`, `ord_15`, `led_30`, `pay_2`, `rpt_4`, `ntf_41`, `tkt_8`, `tmsg_31`, `med_7`, `rmsg_51`, `bnr_1`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
 
 **Lists** return `{ items, nextCursor }`, newest first. Pass `nextCursor` back as `?cursor=`; `null` means no more pages.
@@ -45,11 +45,17 @@ On app start, on resume and after the socket reconnects, call `GET /me/activity`
 | `call.ended` | `Call` | Both: call ended, cancelled or missed (see status / endReason) |
 | `call.low_balance` | `{ callId, coinBalance, ratePerMinute, endsAt }` | Caller: not enough coins for the next minute; the call ends at endsAt |
 | `match.accepted` | `{ call: Call, rtc: Rtc }` | Host: a random-match user accepted you; the call is already active |
-| `room.listener_joined` | `{ roomId, listener: Peer, listenerCount }` | Room members |
-| `room.listener_left` | `{ roomId, userId, listenerCount, removed }` | Room members; removed = true when the host removed them |
+| `room.listener_joined` | `{ roomId, user: Peer, listener: Peer, listenerCount }` | Room members (user and listener are the same) |
+| `room.listener_left` | `{ roomId, userId, user: Peer, listenerCount, removed }` | Room members; removed = true when the host removed them. A seat they had is freed (room.seats follows) |
 | `room.ended` | `{ roomId, reason }` | Room members; reason: "host_ended" (the host ended it or deleted the account), "admin_closed" (SJoy), "host_left" (host app offline), "empty" (nobody listened for 30 minutes). Treat an unknown reason like host_ended |
-| `room.updated` | `{ roomId, isPaid, entryFee, listenerLimit, vipSeats }` | Room members: an admin made the room free or paid, or changed the entry fee or seats in settings (only people who join later pay) |
-| `room.gift` | `{ roomId, gift: Gift, sender: Peer, hostId }` | Room members |
+| `room.updated` | `{ roomId, isPaid, entryFee, listenerLimit, vipSeats, notice, seatCount }` | Room members: the host changed the notice, an admin made the room free or paid, or settings changed the fee or seats (only people who join later pay) |
+| `room.gift` | `{ roomId, id, gift: Gift, count, totalCoins, fullScreen, sender: Peer, recipient: Peer, hostId, recipientGiftCoins, topGifters: TopGifter[], seats: Seat[] }` | Room members. id = the gift entry in the room chat; hostId = the recipient; fullScreen when totalCoins >= 99 or the gift has an animation |
+| `room.seats` | `{ roomId, seats: Seat[] }` | Room members: someone took, left or lost a seat, or a seat was muted or locked. Replace your seats; if you got or lost a seat, ask POST /rooms/{id}/rtc again |
+| `room.seat_request` | `{ roomId, request: SeatRequest }` | Room host: a listener asks for a seat |
+| `room.seat_request_cancelled` | `{ roomId, userId }` | Room host: a request went away (cancelled, or the listener left) |
+| `room.message` | `{ roomId, message: RoomMessage }` | Room members: a chat message (text or system; gifts and joins come as room.gift and room.listener_joined) |
+| `room.message_deleted` | `{ roomId, messageId }` | Room members: SJoy deleted a chat message; remove it |
+| `room.chat_muted` | `{ roomId, muted }` | You: SJoy muted (or unmuted) you in this room chat |
 | `account.warning` | `{ message }` | You: a warning from SJoy after a report (show it to the user) |
 | `notification.new` | `{ notification: Notification, unreadCount }` | You: a new row in your notification list (update the list and the badge) |
 | `support.message` | `{ ticketId, message: SupportMessage }` | You: a new message in one of your support tickets (a reply from SJoy Support, or your own from another device) |
@@ -79,6 +85,7 @@ false shows "New message" instead of the chat text. Every type except `chat.mess
 | `support.reply` | `ticketId` | SJoy Support replied in a Help & Support ticket (open the ticket) | `general` |
 | `support.closed` | `ticketId` | SJoy Support closed a ticket | `general` |
 | `announcement` | - | A message from the SJoy team, sent from the admin panel. The title and body are the message: open the notification list | `general` |
+| `media.rejected` | `mediaId, kind` | Host: SJoy did not approve a photo or the cover video; the body is the reason (open My photos, GET /host/media) | `general` |
 | `test` | - | Test push from POST /dev/push/test | `general` |
 
 **Admin panel API** (`/admin/*`): separate login with email and password (`POST /admin/auth/login`), and its own token
@@ -140,6 +147,10 @@ is written to the audit log.
 | GET | [`/v1/host/earnings`](#get-v1hostearnings--earnings-balance-and-history) | Earnings balance and history |
 | GET | [`/v1/host/payouts`](#get-v1hostpayouts--my-payout-requests) | My payout requests |
 | POST | [`/v1/host/payouts`](#post-v1hostpayouts--request-a-payout) | Request a payout |
+| GET | [`/v1/host/media`](#get-v1hostmedia--my-photos-and-cover-video) | My photos and cover video |
+| POST | [`/v1/host/media`](#post-v1hostmedia--upload-a-photo-or-the-cover-video) | Upload a photo or the cover video |
+| PUT | [`/v1/host/media/order`](#put-v1hostmediaorder--reorder-photos) | Reorder photos |
+| DELETE | [`/v1/host/media/{id}`](#delete-v1hostmediaid--delete-a-photo-or-video) | Delete a photo or video |
 
 **Hosts list**
 
@@ -180,6 +191,7 @@ is written to the audit log.
 | POST | [`/v1/calls/{id}/cancel`](#post-v1callsidcancel--cancel-caller-while-ringing) | Cancel (caller, while ringing) |
 | POST | [`/v1/calls/{id}/end`](#post-v1callsidend--hang-up--cut-either-side-any-state) | Hang up / cut (either side, any state) |
 | POST | [`/v1/calls/{id}/rtc`](#post-v1callsidrtc--voicevideo-connection-details) | Voice/video connection details |
+| POST | [`/v1/calls/{id}/rating`](#post-v1callsidrating--rate-the-host-caller) | Rate the host (caller) |
 | POST | [`/v1/calls/{id}/accept`](#post-v1callsidaccept--accept-host) | Accept (host) |
 | POST | [`/v1/calls/{id}/reject`](#post-v1callsidreject--reject-host) | Reject (host) |
 
@@ -199,11 +211,21 @@ is written to the audit log.
 | --- | --- | --- |
 | GET | [`/v1/rooms`](#get-v1rooms--live-voice-rooms) | Live voice rooms |
 | POST | [`/v1/rooms`](#post-v1rooms--start-a-room-host) | Start a room (host) |
-| GET | [`/v1/rooms/{id}`](#get-v1roomsid--room-with-listeners) | Room with listeners |
+| GET | [`/v1/rooms/{id}`](#get-v1roomsid--room-with-seats-listeners-and-top-gifters) | Room with seats, listeners and top gifters |
+| PATCH | [`/v1/rooms/{id}`](#patch-v1roomsid--change-the-notice-room-host) | Change the notice (room host) |
 | POST | [`/v1/rooms/{id}/join`](#post-v1roomsidjoin--join-as-listener) | Join as listener |
 | POST | [`/v1/rooms/{id}/leave`](#post-v1roomsidleave--leave-the-room) | Leave the room |
 | POST | [`/v1/rooms/{id}/rtc`](#post-v1roomsidrtc--room-audio-connection-details) | Room audio connection details |
-| POST | [`/v1/rooms/{id}/gifts`](#post-v1roomsidgifts--send-a-gift-to-the-host) | Send a gift to the host |
+| POST | [`/v1/rooms/{id}/gifts`](#post-v1roomsidgifts--send-a-gift) | Send a gift |
+| POST | [`/v1/rooms/{id}/seats/request`](#post-v1roomsidseatsrequest--ask-for-a-stage-seat-listener) | Ask for a stage seat (listener) |
+| POST | [`/v1/rooms/{id}/seats/request/cancel`](#post-v1roomsidseatsrequestcancel--cancel-my-seat-request) | Cancel my seat request |
+| POST | [`/v1/rooms/{id}/seats/approve`](#post-v1roomsidseatsapprove--put-a-listener-on-a-seat-room-host) | Put a listener on a seat (room host) |
+| POST | [`/v1/rooms/{id}/seats/leave`](#post-v1roomsidseatsleave--leave-my-seat-keep-listening) | Leave my seat (keep listening) |
+| POST | [`/v1/rooms/{id}/seats/{seat}/mute`](#post-v1roomsidseatsseatmute--mute-or-unmute-a-seat) | Mute or unmute a seat |
+| POST | [`/v1/rooms/{id}/seats/{seat}/remove`](#post-v1roomsidseatsseatremove--take-a-speaker-off-a-seat-room-host) | Take a speaker off a seat (room host) |
+| POST | [`/v1/rooms/{id}/seats/{seat}/lock`](#post-v1roomsidseatsseatlock--lock-or-unlock-a-seat-room-host) | Lock or unlock a seat (room host) |
+| GET | [`/v1/rooms/{id}/messages`](#get-v1roomsidmessages--room-chat-history) | Room chat history |
+| POST | [`/v1/rooms/{id}/messages`](#post-v1roomsidmessages--send-a-chat-message) | Send a chat message |
 | POST | [`/v1/rooms/{id}/listeners/{userId}/remove`](#post-v1roomsidlistenersuseridremove--remove-a-listener-room-host) | Remove a listener (room host) |
 | POST | [`/v1/rooms/{id}/end`](#post-v1roomsidend--end-the-room-room-host) | End the room (room host) |
 | GET | [`/v1/gifts`](#get-v1gifts--gift-catalogue) | Gift catalogue |
@@ -296,6 +318,7 @@ is written to the audit log.
 | POST | [`/v1/admin/users/{id}/status`](#post-v1adminusersidstatus--suspend-block-or-reactivate) | Suspend, block or reactivate |
 | POST | [`/v1/admin/users/{id}/coins`](#post-v1adminusersidcoins--add-or-remove-coins) | Add or remove coins |
 | POST | [`/v1/admin/users/{id}/vip`](#post-v1adminusersidvip--activate-or-deactivate-vip) | Activate or deactivate VIP |
+| POST | [`/v1/admin/users/{id}/frame`](#post-v1adminusersidframe--give-or-remove-a-picture-frame) | Give or remove a picture frame |
 
 **Admin: hosts and KYC**
 
@@ -305,6 +328,11 @@ is written to the audit log.
 | GET | [`/v1/admin/hosts/{id}`](#get-v1adminhostsid--host-application-detail) | Host application detail |
 | POST | [`/v1/admin/hosts/{id}/approve`](#post-v1adminhostsidapprove--approve-application) | Approve application |
 | POST | [`/v1/admin/hosts/{id}/reject`](#post-v1adminhostsidreject--reject-application) | Reject application |
+| POST | [`/v1/admin/hosts/{id}/boost`](#post-v1adminhostsidboost--boost-a-host) | Boost a host |
+| GET | [`/v1/admin/host-media`](#get-v1adminhost-media--host-photos-and-videos-to-review) | Host photos and videos to review |
+| GET | [`/v1/admin/host-media/counts`](#get-v1adminhost-mediacounts--media-counts-by-status) | Media counts by status |
+| POST | [`/v1/admin/host-media/{id}/approve`](#post-v1adminhost-mediaidapprove--approve-a-photo-or-video) | Approve a photo or video |
+| POST | [`/v1/admin/host-media/{id}/reject`](#post-v1adminhost-mediaidreject--reject-a-photo-or-video) | Reject a photo or video |
 | GET | [`/v1/admin/hosts/{id}/kyc/{kycId}/{document}`](#get-v1adminhostsidkyckyciddocument--id-document-file) | ID document file |
 
 **Admin: payouts**
@@ -334,6 +362,11 @@ is written to the audit log.
 | GET | [`/v1/admin/gifts`](#get-v1admingifts--gifts) | Gifts |
 | POST | [`/v1/admin/gifts`](#post-v1admingifts--add-gift) | Add gift |
 | PATCH | [`/v1/admin/gifts/{id}`](#patch-v1admingiftsid--change-or-hide-gift) | Change or hide gift |
+| GET | [`/v1/admin/banners`](#get-v1adminbanners--home-banners) | Home banners |
+| POST | [`/v1/admin/banners`](#post-v1adminbanners--add-a-banner) | Add a banner |
+| PATCH | [`/v1/admin/banners/{id}`](#patch-v1adminbannersid--change-or-hide-a-banner) | Change or hide a banner |
+| DELETE | [`/v1/admin/banners/{id}`](#delete-v1adminbannersid--delete-a-banner) | Delete a banner |
+| POST | [`/v1/admin/uploads`](#post-v1adminuploads--upload-a-banner-image-gift-icon-or-gift-animation) | Upload a banner image, gift icon or gift animation |
 
 **Admin: admin accounts**
 
@@ -388,6 +421,9 @@ is written to the audit log.
 | POST | [`/v1/admin/calls/{id}/end`](#post-v1admincallsidend--end-a-call) | End a call |
 | POST | [`/v1/admin/rooms/{id}/end`](#post-v1adminroomsidend--end-a-voice-room) | End a voice room |
 | POST | [`/v1/admin/rooms/{id}/entry`](#post-v1adminroomsidentry--make-a-live-room-free-or-paid) | Make a live room free or paid |
+| GET | [`/v1/admin/rooms/{id}/messages`](#get-v1adminroomsidmessages--room-chat-moderation) | Room chat (moderation) |
+| POST | [`/v1/admin/rooms/{id}/messages/{messageId}/delete`](#post-v1adminroomsidmessagesmessageiddelete--delete-a-room-chat-message) | Delete a room chat message |
+| POST | [`/v1/admin/rooms/{id}/chat-mute`](#post-v1adminroomsidchat-mute--mute-or-unmute-someone-in-a-room-chat) | Mute or unmute someone in a room chat |
 
 **Admin: audit log**
 
@@ -410,6 +446,7 @@ is written to the audit log.
 | POST | [`/v1/dev/push/test`](#post-v1devpushtest--send-a-test-push) | Send a test push |
 | POST | [`/v1/dev/jobs/sync-razorpay-orders`](#post-v1devjobssync-razorpay-orders--run-the-razorpay-check) | Run the Razorpay check |
 | POST | [`/v1/dev/jobs/close-empty-rooms`](#post-v1devjobsclose-empty-rooms--run-the-empty-room-clean-up) | Run the empty-room clean-up |
+| POST | [`/v1/dev/jobs/ranking`](#post-v1devjobsranking--recalculate-popularity-and-levels) | Recalculate popularity and levels |
 | POST | [`/v1/dev/jobs/cleanup-notifications`](#post-v1devjobscleanup-notifications--run-the-notification-clean-up) | Run the notification clean-up |
 | POST | [`/v1/dev/jobs/expire-pending-orders`](#post-v1devjobsexpire-pending-orders--run-the-unpaid-order-clean-up) | Run the unpaid-order clean-up |
 | POST | [`/v1/dev/jobs/erase-deleted-accounts`](#post-v1devjobserase-deleted-accounts--run-the-180-day-erase-of-deleted-accounts) | Run the 180-day erase of deleted accounts |
@@ -446,10 +483,18 @@ is written to the audit log.
 | `VIP_SEATS_ONLY` | 409 | Room join: only the seats kept for VIP members are free, and you are not VIP. Offer VIP (GET /vip) |
 | `PAYOUT_PENDING` | 409 | Account deletion: a payout request is still waiting; try again once it is paid or rejected |
 | `OFFER_EXPIRED` | 409 | Match offer expired, was used, or the host left |
+| `MEDIA_LIMIT` | 409 | Host media: hostMaxPhotos photos already (pending and approved count), or a video is already waiting for review |
+| `VIDEO_TOO_LONG` | 400 | Host media: the video is longer than coverVideoMaxSeconds (+1 s) |
+| `UNSUPPORTED_FORMAT` | 400 | Host media: not a JPEG/PNG/WebP photo, or not a video the server can read (MP4, MOV, 3GP, WebM, MKV) |
+| `ALREADY_RATED` | 409 | This call was already rated. Close the rating sheet |
+| `CALL_TOO_SHORT` | 400 | The call was shorter than ratingMinCallSeconds, so it cannot be rated |
+| `CHAT_MUTED` | 403 | SJoy muted this account in this room's chat |
+| `MESSAGE_BLOCKED` | 400 | Room chat: the text has a phone number or a link |
 | `TOO_MANY_REQUESTS` | 429 | Rate limit hit, or 5 wrong OTP attempts |
 | `INTERNAL` | 500 | Server error |
 | `PAYMENT_PROVIDER_ERROR` | 502 | Razorpay could not be reached to start the payment; the order failed, nothing was charged. Try again |
 | `SMS_NOT_CONFIGURED` | 503 | Production only: SMS provider not set up yet |
+| `VIDEO_PROCESSING_UNAVAILABLE` | 503 | Host media: the server has no ffmpeg to process videos (photos still work) |
 
 ## Public
 
@@ -509,7 +554,21 @@ Call rates, host share, VIP price and benefits, room fee, and the links to the l
   "deleteAccountUrl": "https://sjoybackend.cyberimpulses.com/pages/delete-account",
   "termsVersion": 1,
   "hostAgreementVersion": 1,
-  "supportEmail": "support@example.com"
+  "supportEmail": "support@example.com",
+  "newHostDays": 5,
+  "ratingMinCallSeconds": 60,
+  "hostMaxPhotos": 10,
+  "coverVideoMaxSeconds": 15,
+  "roomStageSeats": 15,
+  "banners": [
+    {
+      "id": "bnr_1",
+      "title": "Get 20% extra coins",
+      "subtitle": "Today only",
+      "imageUrl": "https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png",
+      "action": "wallet"
+    }
+  ]
 }
 ```
 
@@ -606,6 +665,11 @@ Creates the account on first login. After 5 wrong codes, request a new code.
     "hostVerification": "none",
     "availability": "offline",
     "coinBalance": 250,
+    "level": 3,
+    "frame": null,
+    "languages": [
+      "Hindi"
+    ],
     "termsAcceptedVersion": 1,
     "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
     "mustAcceptTerms": false,
@@ -692,6 +756,11 @@ Use status to show a suspended/blocked screen.
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "level": 3,
+  "frame": null,
+  "languages": [
+    "Hindi"
+  ],
   "termsAcceptedVersion": 1,
   "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
   "mustAcceptTerms": false,
@@ -715,12 +784,17 @@ Send only the fields to change. A display name is needed before calls, match, ro
 | `displayName` | string | no | Trimmed; cannot be blank; 1-32 characters; e.g. `Asha` |
 | `bio` | string | no | 0-160 characters; e.g. `Hello there` |
 | `gender` | "female" \| "male" \| "other" \| null | no | Optional; send null to clear it |
+| `languages` | string[] \| null | no | Up to 5; the same language twice (any case) is kept once. null or [] clears them |
 
 ```json
 {
   "displayName": "Asha",
   "bio": "Hello there",
-  "gender": "female"
+  "gender": "female",
+  "languages": [
+    "Hindi",
+    "English"
+  ]
 }
 ```
 
@@ -744,6 +818,11 @@ Send only the fields to change. A display name is needed before calls, match, ro
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "level": 3,
+  "frame": null,
+  "languages": [
+    "Hindi"
+  ],
   "termsAcceptedVersion": 1,
   "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
   "mustAcceptTerms": false,
@@ -804,6 +883,11 @@ JPEG or PNG, max 5 MB. The real file type is checked, not the file name.
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "level": 3,
+  "frame": null,
+  "languages": [
+    "Hindi"
+  ],
   "termsAcceptedVersion": 1,
   "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
   "mustAcceptTerms": false,
@@ -852,6 +936,11 @@ Needed once before calls, random match, joining rooms, sending gifts and the hos
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "level": 3,
+  "frame": null,
+  "languages": [
+    "Hindi"
+  ],
   "termsAcceptedVersion": 1,
   "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
   "mustAcceptTerms": false,
@@ -974,6 +1063,11 @@ For an account with mustAcceptTerms true (new Terms were published): show the Te
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "level": 3,
+  "frame": null,
+  "languages": [
+    "Hindi"
+  ],
   "termsAcceptedVersion": 1,
   "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
   "mustAcceptTerms": false,
@@ -1106,7 +1200,22 @@ What is still open for you: your ringing or active call, and the live room you h
       "id": "usr_5",
       "displayName": "Maya",
       "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-      "isVip": false
+      "isVip": false,
+      "level": 3,
+      "frame": null,
+      "rating": 4.6,
+      "ratingCount": 28,
+      "hostApprovedAt": "2026-12-15T09:00:00.000Z",
+      "popularityScore": 63.4,
+      "languages": [
+        "Hindi"
+      ],
+      "isBoosted": false,
+      "photos": [
+        "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg"
+      ],
+      "coverVideoUrl": null,
+      "coverThumbUrl": null
     },
     "durationSeconds": 75,
     "endReason": null,
@@ -1124,11 +1233,15 @@ What is still open for you: your ringing or active call, and the live room you h
     "listenerCount": 4,
     "listenerLimit": null,
     "vipSeats": 0,
+    "notice": "Be kind, no spam",
+    "seatCount": 15,
     "host": {
       "id": "usr_5",
       "displayName": "Maya",
       "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-      "isVip": false
+      "isVip": false,
+      "level": 3,
+      "frame": null
     },
     "createdAt": "2026-12-18T10:00:00.000Z",
     "endedAt": null
@@ -1278,6 +1391,11 @@ Only online or offline. While in a call or live room the server shows busy.
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "level": 3,
+  "frame": null,
+  "languages": [
+    "Hindi"
+  ],
   "termsAcceptedVersion": 1,
   "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
   "mustAcceptTerms": false,
@@ -1411,11 +1529,137 @@ The coins leave the earnings balance at once. If admin rejects, they come back. 
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403)
 
+### GET /v1/host/media — My photos and cover video
+
+Everything you uploaded, also pending and rejected items (with the reason). Photos in your order (main first), then videos. Only approved items show to users.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "med_7",
+      "kind": "photo",
+      "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "status": "pending",
+      "rejectReason": null,
+      "durationSeconds": null,
+      "createdAt": "2026-12-21T09:00:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403)
+
+### POST /v1/host/media — Upload a photo or the cover video
+
+Every upload waits for SJoy to approve it (a rejection comes as a media.rejected push with the reason). Photos: JPG, PNG or WebP up to 10 MB; at most hostMaxPhotos (GET /config), pending ones count, rejected ones do not (MEDIA_LIMIT). New photos go last. Video: MP4, MOV, 3GP, WebM or MKV up to 100 MB and coverVideoMaxSeconds + 1 s (VIDEO_TOO_LONG); the server makes a 720p H.264 MP4 and a poster frame, which takes a few seconds. One video waits at a time (MEDIA_LIMIT); once approved it replaces your old cover video. VIDEO_PROCESSING_UNAVAILABLE: the server cannot process videos right now.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Rate limit:** 30 per hour.
+
+**Body (multipart/form-data)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `kind` | "photo" \| "video" | yes |  |
+| `file` | file | yes | The photo or video |
+
+**Response 200**
+
+```json
+{
+  "item": {
+    "id": "med_7",
+    "kind": "photo",
+    "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+    "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+    "status": "pending",
+    "rejectReason": null,
+    "durationSeconds": null,
+    "createdAt": "2026-12-21T09:00:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `VIDEO_TOO_LONG` (400), `UNSUPPORTED_FORMAT` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `MEDIA_LIMIT` (409), `TOO_MANY_REQUESTS` (429), `VIDEO_PROCESSING_UNAVAILABLE` (503)
+
+### PUT /v1/host/media/order — Reorder photos
+
+Your photo ids in the new order; the first is the main photo. Photos you leave out keep their order after these.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `ids` | string[] | yes |  |
+
+```json
+{
+  "ids": [
+    "med_7"
+  ]
+}
+```
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "med_7",
+      "kind": "photo",
+      "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "status": "pending",
+      "rejectReason": null,
+      "durationSeconds": null,
+      "createdAt": "2026-12-21T09:00:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `NOT_FOUND` (404)
+
+### DELETE /v1/host/media/{id} — Delete a photo or video
+
+Any status. The file is removed.
+
+**Auth:** Bearer token, active account with an approved host application.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Media id; e.g. `med_1` |
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `NOT_FOUND` (404)
+
 ## Hosts list
 
 ### GET /v1/hosts — Browse hosts
 
-Online first, then busy, then offline. Hides yourself and anyone blocked either way. Filters can be combined; an empty value means no filter. The socket event host.availability tells you when a host turns online, busy or offline.
+Without feed: online first, then busy, then offline. Hides yourself and anyone blocked either way. Filters can be combined; an empty value means no filter. The socket event host.availability tells you when a host turns online, busy or offline.
+
+**Tabs (feed):** `live` online now (boosted, then by popularity); `foryou` online first, then busy, then offline, each boosted first and then by popularityScore; `popular` hosts approved more than newHostDays ago, boosted first, then by popularityScore; `new` hosts approved in the last newHostDays days, newest first. The order changes every few minutes, so a feed cursor is a position: a host may appear on two pages; drop duplicates by id.
 
 **Auth:** Bearer token, active account.
 
@@ -1423,6 +1667,7 @@ Online first, then busy, then offline. Hides yourself and anyone blocked either 
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
+| `feed` | "live" \| "foryou" \| "popular" \| "new" | no | A home tab (see above). Leave out for the plain list |
 | `availability` | "online" \| "offline" \| "busy" | no | Only this availability |
 | `gender` | "female" \| "male" \| "other" | no | Only this gender (hosts who did not give one are left out) |
 | `q` | string | no | Search: part of the display name, any case (max 32 characters); 0-32 characters; e.g. `may` |
@@ -1445,7 +1690,22 @@ Online first, then busy, then offline. Hides yourself and anyone blocked either 
       "availability": "online",
       "isVip": false,
       "isHost": true,
-      "isFavorite": false
+      "isFavorite": false,
+      "rating": 4.6,
+      "ratingCount": 28,
+      "hostApprovedAt": "2026-12-15T09:00:00.000Z",
+      "popularityScore": 63.4,
+      "level": 12,
+      "languages": [
+        "Hindi"
+      ],
+      "isBoosted": false,
+      "frame": "queen",
+      "photos": [
+        "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg"
+      ],
+      "coverVideoUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.mp4",
+      "coverThumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.jpg"
     }
   ],
   "nextCursor": null
@@ -1483,7 +1743,22 @@ Newest saved first. Hosts hidden right now (blocked, suspended, no longer a host
       "availability": "online",
       "isVip": false,
       "isHost": true,
-      "isFavorite": false
+      "isFavorite": false,
+      "rating": 4.6,
+      "ratingCount": 28,
+      "hostApprovedAt": "2026-12-15T09:00:00.000Z",
+      "popularityScore": 63.4,
+      "level": 12,
+      "languages": [
+        "Hindi"
+      ],
+      "isBoosted": false,
+      "frame": "queen",
+      "photos": [
+        "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg"
+      ],
+      "coverVideoUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.mp4",
+      "coverThumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.jpg"
     }
   ],
   "nextCursor": null
@@ -1494,7 +1769,7 @@ Newest saved first. Hosts hidden right now (blocked, suspended, no longer a host
 
 ### GET /v1/hosts/{id} — Host profile
 
-The host list item plus totalCalls. Your own host profile works too (preview).
+The host list item (photos, cover video, rating, level...) plus totalCalls. Your own host profile works too (preview).
 
 **Auth:** Bearer token, active account.
 
@@ -1519,6 +1794,21 @@ The host list item plus totalCalls. Your own host profile works too (preview).
   "isVip": false,
   "isHost": true,
   "isFavorite": false,
+  "rating": 4.6,
+  "ratingCount": 28,
+  "hostApprovedAt": "2026-12-15T09:00:00.000Z",
+  "popularityScore": 63.4,
+  "level": 12,
+  "languages": [
+    "Hindi"
+  ],
+  "isBoosted": false,
+  "frame": "queen",
+  "photos": [
+    "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg"
+  ],
+  "coverVideoUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.mp4",
+  "coverThumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.jpg",
   "totalCalls": 120
 }
 ```
@@ -1602,6 +1892,8 @@ Most recent activity first. Chats without messages and blocked chats are not lis
         "displayName": "Maya",
         "avatarUrl": "",
         "isVip": false,
+        "level": 0,
+        "frame": null,
         "availability": "online"
       },
       "lastMessage": {
@@ -1648,6 +1940,8 @@ Returns the existing chat or creates it (lastMessage is null for a new one).
     "displayName": "Maya",
     "avatarUrl": "",
     "isVip": false,
+    "level": 0,
+    "frame": null,
     "availability": "online"
   },
   "lastMessage": {
@@ -1913,7 +2207,22 @@ Calls you made or received, newest first.
         "id": "usr_5",
         "displayName": "Maya",
         "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-        "isVip": false
+        "isVip": false,
+        "level": 3,
+        "frame": null,
+        "rating": 4.6,
+        "ratingCount": 28,
+        "hostApprovedAt": "2026-12-15T09:00:00.000Z",
+        "popularityScore": 63.4,
+        "languages": [
+          "Hindi"
+        ],
+        "isBoosted": false,
+        "photos": [
+          "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg"
+        ],
+        "coverVideoUrl": null,
+        "coverThumbUrl": null
       },
       "durationSeconds": 75,
       "endReason": null,
@@ -1968,7 +2277,20 @@ Billing: minute 1 is charged when the host accepts, then each minute at its star
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "",
-    "isVip": false
+    "isVip": false,
+    "level": 12,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "hostApprovedAt": "2026-12-01T09:00:00.000Z",
+    "popularityScore": 63.4,
+    "languages": [
+      "Hindi"
+    ],
+    "isBoosted": false,
+    "photos": [],
+    "coverVideoUrl": null,
+    "coverThumbUrl": null
   },
   "durationSeconds": 0,
   "endReason": null,
@@ -2005,7 +2327,22 @@ Billing: minute 1 is charged when the host accepts, then each minute at its star
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-    "isVip": false
+    "isVip": false,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "hostApprovedAt": "2026-12-15T09:00:00.000Z",
+    "popularityScore": 63.4,
+    "languages": [
+      "Hindi"
+    ],
+    "isBoosted": false,
+    "photos": [
+      "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg"
+    ],
+    "coverVideoUrl": null,
+    "coverThumbUrl": null
   },
   "durationSeconds": 75,
   "endReason": null,
@@ -2043,7 +2380,20 @@ Billing: minute 1 is charged when the host accepts, then each minute at its star
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "",
-    "isVip": false
+    "isVip": false,
+    "level": 12,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "hostApprovedAt": "2026-12-01T09:00:00.000Z",
+    "popularityScore": 63.4,
+    "languages": [
+      "Hindi"
+    ],
+    "isBoosted": false,
+    "photos": [],
+    "coverVideoUrl": null,
+    "coverThumbUrl": null
   },
   "durationSeconds": 0,
   "endReason": "cancelled",
@@ -2082,7 +2432,20 @@ Use it for every cut button. Active: the call ends (endReason hangup) and both s
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "",
-    "isVip": false
+    "isVip": false,
+    "level": 12,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "hostApprovedAt": "2026-12-01T09:00:00.000Z",
+    "popularityScore": 63.4,
+    "languages": [
+      "Hindi"
+    ],
+    "isBoosted": false,
+    "photos": [],
+    "coverVideoUrl": null,
+    "coverThumbUrl": null
   },
   "durationSeconds": 75,
   "endReason": "hangup",
@@ -2121,6 +2484,48 @@ Agora details for you in this call (see the Rtc schema). Only for an active call
 
 **Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
 
+### POST /v1/calls/{id}/rating — Rate the host (caller)
+
+Once per call, by the caller only (NOT_FOUND for anyone else), after the call ended and if it lasted at least ratingMinCallSeconds (CALL_TOO_SHORT). The host rating (HostItem.rating) updates at once; popularity within 15 minutes.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 20 per minute.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Call id; e.g. `call_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `stars` | integer | yes | 1 to 5; e.g. `4` |
+| `comment` | string | no | 0-300 characters; e.g. `Nice talk` |
+
+```json
+{
+  "stars": 4,
+  "comment": "Nice talk"
+}
+```
+
+**Response 200** — [CallRating](#callrating)
+
+```json
+{
+  "ok": true,
+  "stars": 4,
+  "comment": "Nice talk",
+  "hostRating": 4.5,
+  "hostRatingCount": 29
+}
+```
+
+**Errors:** `VALIDATION` (400), `CALL_TOO_SHORT` (400), `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `INVALID_STATE` (409), `ALREADY_RATED` (409), `TOO_MANY_REQUESTS` (429)
+
 ### POST /v1/calls/{id}/accept — Accept (host)
 
 Charges minute 1 and makes the call active; the caller gets `call.accepted`. 402 means the caller could not pay (the call ends); 409 means it already stopped ringing.
@@ -2148,7 +2553,9 @@ Charges minute 1 and makes the call active; the caller gets `call.accepted`. 402
     "id": "usr_12",
     "displayName": "Asha",
     "avatarUrl": "",
-    "isVip": false
+    "isVip": false,
+    "level": 1,
+    "frame": null
   },
   "durationSeconds": 0,
   "endReason": null,
@@ -2188,7 +2595,9 @@ The caller gets `call.rejected`.
     "id": "usr_12",
     "displayName": "Asha",
     "avatarUrl": "",
-    "isVip": false
+    "isVip": false,
+    "level": 1,
+    "frame": null
   },
   "durationSeconds": 0,
   "endReason": "rejected",
@@ -2222,8 +2631,30 @@ Returns an offer (a random online host, valid 20 s) or `searching`. While search
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
-    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-    "isVip": false
+    "bio": "Let us talk music",
+    "avatarUrl": "",
+    "gender": "female",
+    "age": 24,
+    "countryIso": "IN",
+    "availability": "online",
+    "isVip": false,
+    "isHost": true,
+    "isFavorite": false,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "hostApprovedAt": "2026-12-15T09:00:00.000Z",
+    "popularityScore": 63.4,
+    "level": 12,
+    "languages": [
+      "Hindi"
+    ],
+    "isBoosted": false,
+    "frame": "queen",
+    "photos": [
+      "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg"
+    ],
+    "coverVideoUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.mp4",
+    "coverThumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.jpg"
   },
   "ratePerMinute": 6,
   "expiresInSeconds": 20
@@ -2275,7 +2706,20 @@ Creates an active video call and charges minute 1. The host gets `match.accepted
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "",
-    "isVip": false
+    "isVip": false,
+    "level": 12,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "hostApprovedAt": "2026-12-01T09:00:00.000Z",
+    "popularityScore": 63.4,
+    "languages": [
+      "Hindi"
+    ],
+    "isBoosted": false,
+    "photos": [],
+    "coverVideoUrl": null,
+    "coverThumbUrl": null
   },
   "durationSeconds": 0,
   "endReason": null,
@@ -2326,8 +2770,30 @@ A skipped host is not offered again in this search.
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
-    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-    "isVip": false
+    "bio": "Let us talk music",
+    "avatarUrl": "",
+    "gender": "female",
+    "age": 24,
+    "countryIso": "IN",
+    "availability": "online",
+    "isVip": false,
+    "isHost": true,
+    "isFavorite": false,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "hostApprovedAt": "2026-12-15T09:00:00.000Z",
+    "popularityScore": 63.4,
+    "level": 12,
+    "languages": [
+      "Hindi"
+    ],
+    "isBoosted": false,
+    "frame": "queen",
+    "photos": [
+      "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg"
+    ],
+    "coverVideoUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.mp4",
+    "coverThumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.jpg"
   },
   "ratePerMinute": 6,
   "expiresInSeconds": 20
@@ -2413,11 +2879,15 @@ Newest first. Rooms of a host blocked either way are hidden.
       "listenerCount": 4,
       "listenerLimit": null,
       "vipSeats": 0,
+      "notice": "Be kind, no spam",
+      "seatCount": 15,
       "host": {
         "id": "usr_5",
         "displayName": "Maya",
         "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-        "isVip": false
+        "isVip": false,
+        "level": 3,
+        "frame": null
       },
       "createdAt": "2026-12-18T10:00:00.000Z",
       "endedAt": null
@@ -2431,7 +2901,7 @@ Newest first. Rooms of a host blocked either way are hidden.
 
 ### POST /v1/rooms — Start a room (host)
 
-Starts live and free (entryFee 0); only an admin makes a room paid. One live room per host, and not while in a call (ALREADY_IN_CALL); the host shows busy until it ends. Only the host speaks. Your sockets join the room channel by themselves. A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty".
+Starts live and free (entryFee 0); only an admin makes a room paid. One live room per host, and not while in a call (ALREADY_IN_CALL); the host shows busy until it ends. The host speaks, and listeners the host puts on a stage seat. Your sockets join the room channel by themselves. A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty". A notice with a phone number or a link gives MESSAGE_BLOCKED.
 
 **Auth:** Bearer token, active account with an approved host application.
 
@@ -2442,14 +2912,16 @@ Starts live and free (entryFee 0); only an admin makes a room paid. One live roo
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `name` | string | yes | 1-32 characters; e.g. `Night talk` |
+| `notice` | string \| null | no | Pinned announcement; optional; 0-200 characters; e.g. `Be kind, no spam` |
 
 ```json
 {
-  "name": "Night talk"
+  "name": "Night talk",
+  "notice": "Be kind, no spam"
 }
 ```
 
-**Response 200** — [Room](#room)
+**Response 200** — [RoomDetail](#roomdetail)
 
 ```json
 {
@@ -2461,22 +2933,85 @@ Starts live and free (entryFee 0); only an admin makes a room paid. One live roo
   "listenerCount": 4,
   "listenerLimit": null,
   "vipSeats": 0,
+  "notice": "Be kind, no spam",
+  "seatCount": 15,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-    "isVip": false
+    "isVip": false,
+    "level": 3,
+    "frame": null
   },
   "createdAt": "2026-12-18T10:00:00.000Z",
-  "endedAt": null
+  "endedAt": null,
+  "hostGiftCoins": 320,
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "myRequest": {
+    "seat": 3,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "topGifters": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "coins": 150
+    }
+  ],
+  "listeners": [
+    {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+      "isVip": false,
+      "level": 3,
+      "frame": null
+    }
+  ]
 }
 ```
 
-**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `ALREADY_IN_CALL` (409), `TOO_MANY_REQUESTS` (429)
+**Errors:** `VALIDATION` (400), `MESSAGE_BLOCKED` (400), `UNAUTHORIZED` (401), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `HOST_NOT_APPROVED` (403), `ALREADY_IN_CALL` (409), `TOO_MANY_REQUESTS` (429)
 
-### GET /v1/rooms/{id} — Room with listeners
+### GET /v1/rooms/{id} — Room with seats, listeners and top gifters
 
-Show entryFee and free seats before joining. NOT_FOUND when the room has ended or the host and you blocked each other.
+Show entryFee and free seats before joining. NOT_FOUND when the room has ended or the host and you blocked each other. seatRequests are filled only for the host.
 
 **Auth:** Bearer token, active account.
 
@@ -2498,26 +3033,195 @@ Show entryFee and free seats before joining. NOT_FOUND when the room has ended o
   "listenerCount": 4,
   "listenerLimit": null,
   "vipSeats": 0,
+  "notice": "Be kind, no spam",
+  "seatCount": 15,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-    "isVip": false
+    "isVip": false,
+    "level": 3,
+    "frame": null
   },
   "createdAt": "2026-12-18T10:00:00.000Z",
   "endedAt": null,
+  "hostGiftCoins": 320,
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "myRequest": {
+    "seat": 3,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "topGifters": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "coins": 150
+    }
+  ],
   "listeners": [
     {
       "id": "usr_5",
       "displayName": "Maya",
       "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-      "isVip": false
+      "isVip": false,
+      "level": 3,
+      "frame": null
     }
   ]
 }
 ```
 
 **Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404)
+
+### PATCH /v1/rooms/{id} — Change the notice (room host)
+
+Only this room's host. null or "" clears it. Blocked words show as ***; a phone number or link gives MESSAGE_BLOCKED. Everyone in the room gets `room.updated` with the notice.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 30 per minute.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `notice` | string \| null | yes | 0-200 characters; e.g. `Be kind, no spam` |
+
+```json
+{
+  "notice": "Be kind, no spam"
+}
+```
+
+**Response 200** — [RoomDetail](#roomdetail)
+
+```json
+{
+  "id": "room_3",
+  "name": "Night talk",
+  "status": "live",
+  "isPaid": false,
+  "entryFee": 0,
+  "listenerCount": 4,
+  "listenerLimit": null,
+  "vipSeats": 0,
+  "notice": "Be kind, no spam",
+  "seatCount": 15,
+  "host": {
+    "id": "usr_5",
+    "displayName": "Maya",
+    "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+    "isVip": false,
+    "level": 3,
+    "frame": null
+  },
+  "createdAt": "2026-12-18T10:00:00.000Z",
+  "endedAt": null,
+  "hostGiftCoins": 320,
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "myRequest": {
+    "seat": 3,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "topGifters": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "coins": 150
+    }
+  ],
+  "listeners": [
+    {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+      "isVip": false,
+      "level": 3,
+      "frame": null
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `MESSAGE_BLOCKED` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/rooms/{id}/join — Join as listener
 
@@ -2545,20 +3249,75 @@ Paid rooms charge entryFee on every join, after the seat is saved; if the charge
   "listenerCount": 4,
   "listenerLimit": null,
   "vipSeats": 0,
+  "notice": "Be kind, no spam",
+  "seatCount": 15,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-    "isVip": false
+    "isVip": false,
+    "level": 3,
+    "frame": null
   },
   "createdAt": "2026-12-18T10:00:00.000Z",
   "endedAt": null,
+  "hostGiftCoins": 320,
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ],
+  "myRequest": {
+    "seat": 3,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "topGifters": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "coins": 150
+    }
+  ],
   "listeners": [
     {
       "id": "usr_5",
       "displayName": "Maya",
       "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-      "isVip": false
+      "isVip": false,
+      "level": 3,
+      "frame": null
     }
   ],
   "coinsCharged": 20,
@@ -2590,7 +3349,7 @@ Paid rooms charge entryFee on every join, after the seat is saved; if the charge
 
 ### POST /v1/rooms/{id}/rtc — Room audio connection details
 
-Agora details for this room (see RoomRtc). The host gets role "host" (broadcaster), listeners inside the room get "audience" (subscribe only). Ask again to renew the token before it expires.
+Agora details for this room (see RoomRtc). The host gets role "host", someone on a stage seat "speaker" (both broadcast), other listeners "audience" (subscribe only). Ask again after room.seats moves you on or off a seat, and to renew the token before it expires.
 
 **Auth:** Bearer token, active account.
 
@@ -2609,16 +3368,18 @@ Agora details for this room (see RoomRtc). The host gets role "host" (broadcaste
   "channel": "room_3",
   "token": "007eJxTYJgVsS...",
   "uid": "usr_12",
+  "account": "usr_12",
   "role": "audience",
+  "seat": null,
   "expiresAt": "2026-12-11T07:30:00.000Z"
 }
 ```
 
 **Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409)
 
-### POST /v1/rooms/{id}/gifts — Send a gift to the host
+### POST /v1/rooms/{id}/gifts — Send a gift
 
-Only listeners inside the room (the host cannot gift; FORBIDDEN). Always one gift, to this room's host. Coins and the host share move in one step. VALIDATION when the gift is unknown or hidden. Everyone in the room gets `room.gift`.
+Listeners inside the room and the room host can send. The recipient is the room host (default) or an approved host on a stage seat; nobody else (and not yourself) can receive (VALIDATION). price x count coins are charged and the recipient earns the host share, in one step. VALIDATION when the gift is unknown or hidden. Everyone in the room gets `room.gift` (with topGifters and seats), and the gift shows in the room chat.
 
 **Auth:** Bearer token, active account.
 
@@ -2635,10 +3396,14 @@ Only listeners inside the room (the host cannot gift; FORBIDDEN). Always one gif
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `giftId` | string | yes | e.g. `gft_1` |
+| `recipientId` | string \| null | no | The room host (default) or an approved host on a seat; e.g. `usr_5` |
+| `count` | integer | no | How many; default 1; 1 to 99; e.g. `1` |
 
 ```json
 {
-  "giftId": "gft_1"
+  "giftId": "gft_1",
+  "recipientId": "usr_5",
+  "count": 1
 }
 ```
 
@@ -2650,9 +3415,12 @@ Only listeners inside the room (the host cannot gift; FORBIDDEN). Always one gif
     "id": "gft_1",
     "name": "Rose",
     "icon": "🌹",
+    "animationUrl": null,
     "priceCoins": 10,
+    "fullScreen": false,
     "isActive": true
   },
+  "count": 1,
   "coinsCharged": 10,
   "coinBalance": 170,
   "hostEarningsCredited": 4
@@ -2660,6 +3428,597 @@ Only listeners inside the room (the host cannot gift; FORBIDDEN). Always one gif
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `INSUFFICIENT_COINS` (402), `FORBIDDEN` (403), `AGE_NOT_CONFIRMED` (403), `PROFILE_INCOMPLETE` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/seats/request — Ask for a stage seat (listener)
+
+A listener inside the room asks for a seat (any, or a free unlocked one). Asking again replaces the earlier request. The host gets `room.seat_request`.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (all seat routes).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `seat` | integer \| null | no | A seat number; leave out or null for any; 0 to ∞ |
+
+```json
+{
+  "seat": null
+}
+```
+
+**Response 200** — [SeatsResult](#seatsresult)
+
+```json
+{
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "myRequest": {
+    "seat": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/seats/request/cancel — Cancel my seat request
+
+Fine when there is none. The host gets `room.seat_request_cancelled`.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (all seat routes).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Response 200** — [SeatsResult](#seatsresult)
+
+```json
+{
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "myRequest": {
+    "seat": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/seats/approve — Put a listener on a seat (room host)
+
+Approves a request, or invites a listener straight onto a seat. Seat: the one given (must be free and unlocked), else the one requested if still free, else the first free one. Everyone gets `room.seats`; the speaker's app then asks POST /rooms/{id}/rtc again for a publisher token.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (all seat routes).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `userId` | string | yes | e.g. `usr_12` |
+| `seat` | integer \| null | no | 0 to ∞ |
+
+```json
+{
+  "userId": "usr_12",
+  "seat": null
+}
+```
+
+**Response 200** — [SeatsResult](#seatsresult)
+
+```json
+{
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "myRequest": {
+    "seat": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/seats/leave — Leave my seat (keep listening)
+
+Also drops a waiting request. Leaving the room, being removed, or the room ending frees the seat too.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (all seat routes).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Response 200** — [SeatsResult](#seatsresult)
+
+```json
+{
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "myRequest": {
+    "seat": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/seats/{seat}/mute — Mute or unmute a seat
+
+The host mutes or unmutes any speaker (then mutedByHost); a speaker mutes or unmutes themselves, but cannot unmute after the host muted them (FORBIDDEN). The app turns the mic off for a muted seat.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (all seat routes).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+| `seat` | integer | yes | Seat number; 0 to ∞; e.g. `0` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `muted` | boolean | yes | e.g. `true` |
+
+```json
+{
+  "muted": true
+}
+```
+
+**Response 200** — [SeatsResult](#seatsresult)
+
+```json
+{
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "myRequest": {
+    "seat": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/seats/{seat}/remove — Take a speaker off a seat (room host)
+
+They keep listening.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (all seat routes).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+| `seat` | integer | yes | Seat number; 0 to ∞; e.g. `0` |
+
+**Response 200** — [SeatsResult](#seatsresult)
+
+```json
+{
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "myRequest": {
+    "seat": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### POST /v1/rooms/{id}/seats/{seat}/lock — Lock or unlock a seat (room host)
+
+Only an empty seat can be locked (INVALID_STATE otherwise). Nobody can take a locked seat.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 60 per minute (all seat routes).
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+| `seat` | integer | yes | Seat number; 0 to ∞; e.g. `0` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `locked` | boolean | yes | e.g. `true` |
+
+```json
+{
+  "locked": true
+}
+```
+
+**Response 200** — [SeatsResult](#seatsresult)
+
+```json
+{
+  "seats": [
+    {
+      "index": 0,
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "muted": false,
+      "mutedByHost": false,
+      "locked": false,
+      "giftCoins": 30
+    }
+  ],
+  "myRequest": {
+    "seat": null,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  },
+  "seatRequests": [
+    {
+      "user": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "seat": 3,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
+
+### GET /v1/rooms/{id}/messages — Room chat history
+
+For the host and listeners inside (FORBIDDEN otherwise). Newest first, 50 a page; text, gift, join and system entries. Messages SJoy deleted are left out.
+
+**Auth:** Bearer token, active account.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `cursor` | string | no | nextCursor from the previous page. Leave out for the first page. |
+| `limit` | integer | no | Page size, 1-50; 1 to 50; default 50 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "rmsg_51",
+      "roomId": "room_3",
+      "type": "text",
+      "sender": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "text": "Hello everyone",
+      "gift": {
+        "id": "gft_1",
+        "name": "Rose",
+        "icon": "🌹",
+        "animationUrl": null,
+        "priceCoins": 10,
+        "fullScreen": false,
+        "isActive": true
+      },
+      "count": 1,
+      "recipient": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+        "isVip": false,
+        "level": 3,
+        "frame": null
+      },
+      "createdAt": "2026-12-21T10:00:00.000Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409)
+
+### POST /v1/rooms/{id}/messages — Send a chat message
+
+The host and listeners inside. At most 300 characters and one message a second (TOO_MANY_REQUESTS). Blocked words show as ***. Phone numbers and links are refused (MESSAGE_BLOCKED). CHAT_MUTED when SJoy muted you in this room. Everyone in the room gets `room.message`.
+
+**Auth:** Bearer token, active account.
+
+**Rate limit:** 40 per minute, and one a second.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `text` | string | yes | 1-300 characters; e.g. `Hello everyone` |
+
+```json
+{
+  "text": "Hello everyone"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "message": {
+    "id": "rmsg_51",
+    "roomId": "room_3",
+    "type": "text",
+    "sender": {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+      "isVip": false,
+      "level": 3,
+      "frame": null
+    },
+    "text": "Hello everyone",
+    "gift": {
+      "id": "gft_1",
+      "name": "Rose",
+      "icon": "🌹",
+      "animationUrl": null,
+      "priceCoins": 10,
+      "fullScreen": false,
+      "isActive": true
+    },
+    "count": 1,
+    "recipient": {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
+      "isVip": false,
+      "level": 3,
+      "frame": null
+    },
+    "createdAt": "2026-12-21T10:00:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `MESSAGE_BLOCKED` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `CHAT_MUTED` (403), `ACCOUNT_SUSPENDED` (403), `ACCOUNT_BLOCKED` (403), `NOT_FOUND` (404), `ROOM_ENDED` (409), `TOO_MANY_REQUESTS` (429)
 
 ### POST /v1/rooms/{id}/listeners/{userId}/remove — Remove a listener (room host)
 
@@ -2709,11 +4068,15 @@ Only this room's host (FORBIDDEN for anyone else). Everyone gets `room.ended` wi
   "listenerCount": 4,
   "listenerLimit": null,
   "vipSeats": 0,
+  "notice": "Be kind, no spam",
+  "seatCount": 15,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-    "isVip": false
+    "isVip": false,
+    "level": 3,
+    "frame": null
   },
   "createdAt": "2026-12-18T10:00:00.000Z",
   "endedAt": null
@@ -2735,7 +4098,9 @@ Only this room's host (FORBIDDEN for anyone else). Everyone gets `room.ended` wi
       "id": "gft_1",
       "name": "Rose",
       "icon": "🌹",
+      "animationUrl": null,
       "priceCoins": 10,
+      "fullScreen": false,
       "isActive": true
     }
   ]
@@ -3888,6 +5253,14 @@ Newest first. `q` finds a usr_ id, phone digits (with or without the country cod
       "availability": "offline",
       "coinBalance": 250,
       "earningsBalance": 0,
+      "level": 3,
+      "frame": null,
+      "rating": 4.6,
+      "ratingCount": 28,
+      "popularityScore": 63.4,
+      "isBoosted": false,
+      "boost": 0,
+      "hostApprovedAt": null,
       "createdAt": "2026-12-11T06:30:00.000Z"
     }
   ],
@@ -3932,9 +5305,20 @@ Newest first. `q` finds a usr_ id, phone digits (with or without the country cod
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
     "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "termsVersion": 1,
@@ -4300,9 +5684,20 @@ Suspend or block ends their calls (end reason "admin"), their room (room.ended r
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
     "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "termsVersion": 1,
@@ -4390,9 +5785,20 @@ For refunds and fixing mistakes. The user sees a wallet row ("Refund", "Coins ad
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
     "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "termsVersion": 1,
@@ -4468,9 +5874,20 @@ activate adds days to a running membership, or starts one now (default days: vip
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
     "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "termsVersion": 1,
@@ -4504,11 +5921,104 @@ activate adds days to a running membership, or starts one now (default days: vip
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409), `TOO_MANY_REQUESTS` (429)
 
+### POST /v1/admin/users/{id}/frame — Give or remove a picture frame
+
+king, queen or vip around the user's picture in the app; null removes it (a VIP member then shows the vip frame while the membership runs). Written to the audit log.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes |  |
+
+```json
+{
+  "frame": "king"
+}
+```
+
+**Response 200** — [AdminUserView](#adminuserview)
+
+```json
+{
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "deletedAt": null,
+    "erasedAt": null,
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "bio": "Hello there",
+    "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
+    "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
+    "hostOnlinePref": false,
+    "updatedAt": "2026-12-11T06:30:00.000Z"
+  },
+  "stats": {
+    "coinsPurchased": 500,
+    "coinsSpent": 320,
+    "amountPaidInr": 198,
+    "callsMade": 14,
+    "callsReceived": 0,
+    "reportsAgainst": 1,
+    "reportsFiled": 0
+  },
+  "lastStatusChange": {
+    "status": "suspended",
+    "reason": "Abusive messages",
+    "admin": {
+      "id": "adm_1",
+      "name": "Riya",
+      "email": "owner@example.com"
+    },
+    "at": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
 ## Admin: hosts and KYC
 
 ### GET /v1/admin/hosts — Host applications
 
-Users who applied, with their latest application. Pending comes oldest first (a queue); the others newest first. `q` also matches the name on the ID.
+Users who applied, with their latest application. Pending comes oldest first (a queue); the others newest first, unless sort is given. `q` also matches the name on the ID. Each row has the ranking fields (rating, ratingCount, popularityScore, isBoosted, boost, level).
 
 **Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
 
@@ -4518,6 +6028,7 @@ Users who applied, with their latest application. Pending comes oldest first (a 
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
+| `sort` | "popularity" \| "rating" | no | popularity (highest score first) or rating (best first, unrated last) |
 | `verification` | "pending" \| "approved" \| "rejected" \| "all" | no | default pending |
 | `availability` | "online" \| "offline" \| "busy" | no |  |
 | `status` | "active" \| "suspended" \| "blocked" | no |  |
@@ -4546,6 +6057,14 @@ Users who applied, with their latest application. Pending comes oldest first (a 
       "availability": "offline",
       "coinBalance": 250,
       "earningsBalance": 0,
+      "level": 3,
+      "frame": null,
+      "rating": 4.6,
+      "ratingCount": 28,
+      "popularityScore": 63.4,
+      "isBoosted": false,
+      "boost": 0,
+      "hostApprovedAt": null,
       "createdAt": "2026-12-11T06:30:00.000Z",
       "application": {
         "id": "kyc_3",
@@ -4601,9 +6120,20 @@ Users who applied, with their latest application. Pending comes oldest first (a 
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
     "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "termsVersion": 1,
@@ -4663,7 +6193,26 @@ Users who applied, with their latest application. Pending comes oldest first (a 
     "giftsReceived": 12,
     "payoutsPaid": 600,
     "payoutsPending": 0
-  }
+  },
+  "media": [
+    {
+      "id": "med_7",
+      "kind": "photo",
+      "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "status": "pending",
+      "rejectReason": null,
+      "durationSeconds": null,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "host": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "",
+        "status": "active"
+      }
+    }
+  ]
 }
 ```
 
@@ -4703,9 +6252,20 @@ The user becomes a host (offline until they go online). Sends a push.
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
     "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "termsVersion": 1,
@@ -4765,7 +6325,26 @@ The user becomes a host (offline until they go online). Sends a push.
     "giftsReceived": 12,
     "payoutsPaid": 600,
     "payoutsPending": 0
-  }
+  },
+  "media": [
+    {
+      "id": "med_7",
+      "kind": "photo",
+      "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "status": "pending",
+      "rejectReason": null,
+      "durationSeconds": null,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "host": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "",
+        "status": "active"
+      }
+    }
+  ]
 }
 ```
 
@@ -4817,9 +6396,20 @@ The app shows the reason; the user can apply again. Sends a push.
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "bio": "Hello there",
     "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
     "ageConfirmed": true,
     "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
     "termsVersion": 1,
@@ -4879,6 +6469,331 @@ The app shows the reason; the user can apply again. Sends a push.
     "giftsReceived": 12,
     "payoutsPaid": 600,
     "payoutsPending": 0
+  },
+  "media": [
+    {
+      "id": "med_7",
+      "kind": "photo",
+      "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "status": "pending",
+      "rejectReason": null,
+      "durationSeconds": null,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "host": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "",
+        "status": "active"
+      }
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/hosts/{id}/boost — Boost a host
+
+isBoosted puts the host first in For you and Popular; boost (0-20) is added to the popularity score (applied at once). Approved hosts only. Written to the audit log.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | User id; e.g. `usr_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `isBoosted` | boolean | no | e.g. `true` |
+| `boost` | integer | no | 0 to 20; e.g. `10` |
+
+```json
+{
+  "isBoosted": true,
+  "boost": 10
+}
+```
+
+**Response 200** — [HostDetail](#hostdetail)
+
+```json
+{
+  "user": {
+    "id": "usr_12",
+    "displayName": "Asha",
+    "avatarUrl": "",
+    "countryIso": "IN",
+    "dialCode": "91",
+    "phone": "9876543210",
+    "status": "active",
+    "deletedAt": null,
+    "erasedAt": null,
+    "isVip": false,
+    "vipExpiresAt": null,
+    "hostVerification": "none",
+    "availability": "offline",
+    "coinBalance": 250,
+    "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "bio": "Hello there",
+    "gender": "female",
+    "languages": [
+      "Hindi"
+    ],
+    "ageConfirmed": true,
+    "ageConfirmedAt": "2026-12-11T06:31:00.000Z",
+    "termsVersion": 1,
+    "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "hostAgreementVersion": null,
+    "hostAgreementAcceptedAt": null,
+    "hostOnlinePref": false,
+    "updatedAt": "2026-12-11T06:30:00.000Z"
+  },
+  "application": {
+    "id": "kyc_3",
+    "status": "pending",
+    "fullName": "Maya Rao",
+    "age": 24,
+    "rejectReason": null,
+    "submittedAt": "2026-12-11T06:30:00.000Z",
+    "reviewedAt": null,
+    "gender": "female",
+    "agreementVersion": 1,
+    "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
+    "documents": [
+      {
+        "kind": "identity",
+        "label": "Identity document",
+        "fileType": "image"
+      }
+    ]
+  },
+  "history": [
+    {
+      "id": "kyc_3",
+      "status": "pending",
+      "fullName": "Maya Rao",
+      "age": 24,
+      "rejectReason": null,
+      "submittedAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "gender": "female",
+      "agreementVersion": 1,
+      "agreementAcceptedAt": "2026-12-11T06:30:00.000Z",
+      "documents": [
+        {
+          "kind": "identity",
+          "label": "Identity document",
+          "fileType": "image"
+        }
+      ]
+    }
+  ],
+  "stats": {
+    "earningsBalance": 120,
+    "totalEarned": 840,
+    "earnedThisMonth": 260,
+    "callsAnswered": 31,
+    "minutesBilled": 96,
+    "roomsHosted": 4,
+    "giftsReceived": 12,
+    "payoutsPaid": 600,
+    "payoutsPending": 0
+  },
+  "media": [
+    {
+      "id": "med_7",
+      "kind": "photo",
+      "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "status": "pending",
+      "rejectReason": null,
+      "durationSeconds": null,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "host": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "",
+        "status": "active"
+      }
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### GET /v1/admin/host-media — Host photos and videos to review
+
+Pending comes oldest first (a queue); the others newest first. Accounts deleted by their owner are left out.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `status` | "pending" \| "approved" \| "rejected" \| "all" | no | default pending |
+| `kind` | "photo" \| "video" | no |  |
+| `hostId` | string | no | Only this host; e.g. `usr_5` |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 24 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "med_7",
+      "kind": "photo",
+      "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+      "status": "pending",
+      "rejectReason": null,
+      "durationSeconds": null,
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "reviewedAt": null,
+      "host": {
+        "id": "usr_5",
+        "displayName": "Maya",
+        "avatarUrl": "",
+        "status": "active"
+      }
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+### GET /v1/admin/host-media/counts — Media counts by status
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Response 200**
+
+```json
+{
+  "pending": 4,
+  "approved": 120,
+  "rejected": 9
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401)
+
+### POST /v1/admin/host-media/{id}/approve — Approve a photo or video
+
+It shows in the app at once. Approving a cover video removes the host's earlier approved video.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Media id; e.g. `med_1` |
+
+**Response 200**
+
+```json
+{
+  "item": {
+    "id": "med_7",
+    "kind": "photo",
+    "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+    "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+    "status": "pending",
+    "rejectReason": null,
+    "durationSeconds": null,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "reviewedAt": null,
+    "host": {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "",
+      "status": "active"
+    }
+  }
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/host-media/{id}/reject — Reject a photo or video
+
+The host sees the reason and gets a media.rejected push. An approved item can be rejected too (it leaves the app).
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Media id; e.g. `med_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | 3-200 characters; e.g. `Face not clearly visible` |
+
+```json
+{
+  "reason": "Face not clearly visible"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "item": {
+    "id": "med_7",
+    "kind": "photo",
+    "url": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+    "thumbUrl": "https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg",
+    "status": "pending",
+    "rejectReason": null,
+    "durationSeconds": null,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "reviewedAt": null,
+    "host": {
+      "id": "usr_5",
+      "displayName": "Maya",
+      "avatarUrl": "",
+      "status": "active"
+    }
   }
 }
 ```
@@ -4962,6 +6877,14 @@ Waiting requests come oldest first (a queue); the others newest first. `q` finds
         "availability": "offline",
         "coinBalance": 250,
         "earningsBalance": 0,
+        "level": 3,
+        "frame": null,
+        "rating": 4.6,
+        "ratingCount": 28,
+        "popularityScore": 63.4,
+        "isBoosted": false,
+        "boost": 0,
+        "hostApprovedAt": null,
         "createdAt": "2026-12-11T06:30:00.000Z"
       }
     }
@@ -5026,6 +6949,14 @@ The UPI / bank details only for Super Admin and Finance; every time they are sho
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z"
   },
   "details": {
@@ -5245,7 +7176,15 @@ Newest first. `q` finds an ord_ id, a Razorpay order_ or pay_ id, or the buyer b
     "roomEntryFeeCoins": 20,
     "roomListenerLimit": 50,
     "roomVipSeats": 5,
-    "supportEmail": "support@example.com"
+    "supportEmail": "support@example.com",
+    "newHostDays": 5,
+    "ratingMinCallSeconds": 60,
+    "hostMaxPhotos": 10,
+    "coverVideoMaxSeconds": 15,
+    "roomStageSeats": 15,
+    "chatBlockedWords": [
+      "badword"
+    ]
   },
   "updatedAt": "2026-12-11T09:15:00.000Z"
 }
@@ -5255,7 +7194,7 @@ Newest first. `q` finds an ord_ id, a Razorpay order_ or pay_ id, or the buyer b
 
 ### PATCH /v1/admin/settings — Change prices and settings
 
-Send only what changes. Calls, room entries, gifts and orders already started keep their price; the app reads the new values from GET /config. Only real changes are saved and written to the audit log ({ before, after }); 400 "Nothing changed" otherwise. A change to roomEntryFeeCoins (paid rooms), roomListenerLimit or roomVipSeats (all rooms) sends room.updated to the live rooms it affects.
+Send only what changes. Calls, room entries, gifts and orders already started keep their price; the app reads the new values from GET /config. Only real changes are saved and written to the audit log ({ before, after }); 400 "Nothing changed" otherwise. A change to roomEntryFeeCoins (paid rooms), roomListenerLimit, roomVipSeats or roomStageSeats (all rooms) sends room.updated to the live rooms it affects; fewer roomStageSeats also frees the seats that are gone (room.seats).
 
 **Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
 
@@ -5276,6 +7215,12 @@ Send only what changes. Calls, room entries, gifts and orders already started ke
 | `roomListenerLimit` | integer \| null | no | null = no limit; 2 to 10000; e.g. `50` |
 | `roomVipSeats` | integer | no | Must be less than roomListenerLimit; 0 to 10000; e.g. `5` |
 | `supportEmail` | string \| null | no | An email address; null removes it; 0-120 characters; e.g. `support@example.com` |
+| `newHostDays` | integer | yes | 1 to 90; e.g. `5` |
+| `ratingMinCallSeconds` | integer | yes | 0 to 3600; e.g. `60` |
+| `hostMaxPhotos` | integer | yes | 1 to 20; e.g. `10` |
+| `coverVideoMaxSeconds` | integer | yes | 5 to 60; e.g. `15` |
+| `roomStageSeats` | integer | yes | Fewer seats frees the seats that are gone in live rooms; 1 to 30; e.g. `15` |
+| `chatBlockedWords` | string[] | yes | Saved lower-case, without duplicates |
 
 ```json
 {
@@ -5291,7 +7236,15 @@ Send only what changes. Calls, room entries, gifts and orders already started ke
   "roomEntryFeeCoins": 20,
   "roomListenerLimit": 50,
   "roomVipSeats": 5,
-  "supportEmail": "support@example.com"
+  "supportEmail": "support@example.com",
+  "newHostDays": 5,
+  "ratingMinCallSeconds": 60,
+  "hostMaxPhotos": 10,
+  "coverVideoMaxSeconds": 15,
+  "roomStageSeats": 15,
+  "chatBlockedWords": [
+    "badword"
+  ]
 }
 ```
 
@@ -5312,7 +7265,15 @@ Send only what changes. Calls, room entries, gifts and orders already started ke
     "roomEntryFeeCoins": 20,
     "roomListenerLimit": 50,
     "roomVipSeats": 5,
-    "supportEmail": "support@example.com"
+    "supportEmail": "support@example.com",
+    "newHostDays": 5,
+    "ratingMinCallSeconds": 60,
+    "hostMaxPhotos": 10,
+    "coverVideoMaxSeconds": 15,
+    "roomStageSeats": 15,
+    "chatBlockedWords": [
+      "badword"
+    ]
   },
   "updatedAt": "2026-12-11T09:15:00.000Z"
 }
@@ -5464,6 +7425,7 @@ Hidden ones too, in app order.
       "id": "gft_1",
       "name": "Rose",
       "icon": "🌹",
+      "animationUrl": null,
       "priceCoins": 10,
       "isActive": true,
       "sortOrder": 1,
@@ -5487,7 +7449,8 @@ Hidden ones too, in app order.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `name` | string | yes | 1-40 characters; e.g. `Rose` |
-| `icon` | string | yes | An emoji, up to 16 characters; e.g. `🌹` |
+| `icon` | string | yes | An emoji (up to 16 characters) or an image URL (POST /admin/uploads); e.g. `🌹` |
+| `animationUrl` | string \| null | no | A Lottie JSON link (POST /admin/uploads); null removes it; 0-500 characters |
 | `priceCoins` | integer | yes | 1 to 1000000; e.g. `10` |
 | `isActive` | boolean | no | e.g. `true` |
 | `sortOrder` | integer | no | 0 to 9999; e.g. `1` |
@@ -5496,6 +7459,7 @@ Hidden ones too, in app order.
 {
   "name": "Rose",
   "icon": "🌹",
+  "animationUrl": null,
   "priceCoins": 10,
   "isActive": true,
   "sortOrder": 1
@@ -5510,6 +7474,7 @@ Hidden ones too, in app order.
     "id": "gft_1",
     "name": "Rose",
     "icon": "🌹",
+    "animationUrl": null,
     "priceCoins": 10,
     "isActive": true,
     "sortOrder": 1,
@@ -5540,7 +7505,8 @@ Gifts are hidden (isActive false), never deleted.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `name` | string | no | 1-40 characters; e.g. `Rose` |
-| `icon` | string | no | An emoji, up to 16 characters; e.g. `🌹` |
+| `icon` | string | no | An emoji (up to 16 characters) or an image URL (POST /admin/uploads); e.g. `🌹` |
+| `animationUrl` | string \| null | no | A Lottie JSON link (POST /admin/uploads); null removes it; 0-500 characters |
 | `priceCoins` | integer | no | 1 to 1000000; e.g. `10` |
 | `isActive` | boolean | no | e.g. `true` |
 | `sortOrder` | integer | no | 0 to 9999; e.g. `1` |
@@ -5549,6 +7515,7 @@ Gifts are hidden (isActive false), never deleted.
 {
   "name": "Rose",
   "icon": "🌹",
+  "animationUrl": null,
   "priceCoins": 10,
   "isActive": true,
   "sortOrder": 1
@@ -5563,6 +7530,7 @@ Gifts are hidden (isActive false), never deleted.
     "id": "gft_1",
     "name": "Rose",
     "icon": "🌹",
+    "animationUrl": null,
     "priceCoins": 10,
     "isActive": true,
     "sortOrder": 1,
@@ -5573,6 +7541,187 @@ Gifts are hidden (isActive false), never deleted.
 ```
 
 **Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+### GET /v1/admin/banners — Home banners
+
+Hidden ones too, in app order.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Finance.
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "bnr_1",
+      "title": "Get 20% extra coins",
+      "subtitle": "Today only",
+      "imageUrl": "https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png",
+      "action": "wallet",
+      "isActive": true,
+      "sortOrder": 1,
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### POST /v1/admin/banners — Add a banner
+
+Active banners show in GET /config (banners), by sortOrder.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `title` | string | yes | 1-60 characters; e.g. `Get 20% extra coins` |
+| `subtitle` | string | no | 0-120 characters; e.g. `Today only` |
+| `imageUrl` | string | yes | Upload with POST /admin/uploads; 0-500 characters; e.g. `https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png` |
+| `action` | string | no | wallet, vip, match, an https link, or "" (nothing); 0-500 characters; e.g. `wallet` |
+| `isActive` | boolean | no | e.g. `true` |
+| `sortOrder` | integer | no | 0 to 9999; e.g. `1` |
+
+```json
+{
+  "title": "Get 20% extra coins",
+  "subtitle": "Today only",
+  "imageUrl": "https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png",
+  "action": "wallet",
+  "isActive": true,
+  "sortOrder": 1
+}
+```
+
+**Response 200**
+
+```json
+{
+  "banner": {
+    "id": "bnr_1",
+    "title": "Get 20% extra coins",
+    "subtitle": "Today only",
+    "imageUrl": "https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png",
+    "action": "wallet",
+    "isActive": true,
+    "sortOrder": 1,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403)
+
+### PATCH /v1/admin/banners/{id} — Change or hide a banner
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Banner id; e.g. `bnr_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `title` | string | no | 1-60 characters; e.g. `Get 20% extra coins` |
+| `subtitle` | string | no | 0-120 characters; e.g. `Today only` |
+| `imageUrl` | string | no | Upload with POST /admin/uploads; 0-500 characters; e.g. `https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png` |
+| `action` | string | no | wallet, vip, match, an https link, or "" (nothing); 0-500 characters; e.g. `wallet` |
+| `isActive` | boolean | no | e.g. `true` |
+| `sortOrder` | integer | no | 0 to 9999; e.g. `1` |
+
+```json
+{
+  "title": "Get 20% extra coins",
+  "subtitle": "Today only",
+  "imageUrl": "https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png",
+  "action": "wallet",
+  "isActive": true,
+  "sortOrder": 1
+}
+```
+
+**Response 200**
+
+```json
+{
+  "banner": {
+    "id": "bnr_1",
+    "title": "Get 20% extra coins",
+    "subtitle": "Today only",
+    "imageUrl": "https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png",
+    "action": "wallet",
+    "isActive": true,
+    "sortOrder": 1,
+    "createdAt": "2026-12-11T06:30:00.000Z"
+  }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+### DELETE /v1/admin/banners/{id} — Delete a banner
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Banner id; e.g. `bnr_1` |
+
+**Response 200** — [Ok](#ok)
+
+```json
+{
+  "ok": true
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404)
+
+### POST /v1/admin/uploads — Upload a banner image, gift icon or gift animation
+
+JPG, PNG, WebP or GIF image, or a Lottie JSON animation, up to 5 MB. Returns the public URL to put in a banner or gift.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin.
+
+**Rate limit:** 60 per hour per admin.
+
+**Body (multipart/form-data)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `file` | file | yes |  |
+
+**Response 200**
+
+```json
+{
+  "url": "https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png",
+  "type": "image",
+  "bytes": 48213
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNSUPPORTED_FORMAT` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `TOO_MANY_REQUESTS` (429)
 
 ## Admin: admin accounts
 
@@ -5919,6 +8068,14 @@ Reporter, the person reported (status, report counts, other reports) and where i
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z"
   },
   "subject": {
@@ -5937,6 +8094,14 @@ Reporter, the person reported (status, report counts, other reports) and where i
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z"
   },
   "subjectStats": {
@@ -6000,6 +8165,7 @@ Reporter, the person reported (status, report counts, other reports) and where i
         "id": "usr_12",
         "displayName": "Asha"
       },
+      "notice": "Be kind",
       "listenerCount": 12,
       "durationSeconds": 1800,
       "createdAt": "2026-12-11T06:30:00.000Z",
@@ -6246,6 +8412,14 @@ Opening it marks the user's messages read for the team.
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z"
   },
   "messages": [
@@ -6344,6 +8518,14 @@ The user sees it from "SJoy Support" (never the admin name): socket support.mess
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z"
   },
   "messages": [
@@ -6432,6 +8614,14 @@ The user gets support.ticket, a push and a list row (support.closed). They can s
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z"
   },
   "messages": [
@@ -6516,6 +8706,14 @@ The user gets support.ticket. Audit: support.reopen.
     "availability": "offline",
     "coinBalance": 250,
     "earningsBalance": 0,
+    "level": 3,
+    "frame": null,
+    "rating": 4.6,
+    "ratingCount": 28,
+    "popularityScore": 63.4,
+    "isBoosted": false,
+    "boost": 0,
+    "hostApprovedAt": null,
     "createdAt": "2026-12-11T06:30:00.000Z"
   },
   "messages": [
@@ -6693,6 +8891,14 @@ Audit: notification.send.
       "availability": "offline",
       "coinBalance": 250,
       "earningsBalance": 0,
+      "level": 3,
+      "frame": null,
+      "rating": 4.6,
+      "ratingCount": 28,
+      "popularityScore": 63.4,
+      "isBoosted": false,
+      "boost": 0,
+      "hostApprovedAt": null,
       "createdAt": "2026-12-11T06:30:00.000Z"
     }
   ]
@@ -6758,6 +8964,14 @@ With the chosen accounts. Ask again while status is sending to see the progress.
       "availability": "offline",
       "coinBalance": 250,
       "earningsBalance": 0,
+      "level": 3,
+      "frame": null,
+      "rating": 4.6,
+      "ratingCount": 28,
+      "popularityScore": 63.4,
+      "isBoosted": false,
+      "boost": 0,
+      "hostApprovedAt": null,
       "createdAt": "2026-12-11T06:30:00.000Z"
     }
   ]
@@ -6934,6 +9148,7 @@ Ringing and active calls, live rooms (with listeners and gift coins) and how man
         "id": "usr_12",
         "displayName": "Asha"
       },
+      "notice": "Be kind",
       "listenerCount": 12,
       "durationSeconds": 1800,
       "createdAt": "2026-12-11T06:30:00.000Z",
@@ -7046,6 +9261,7 @@ Everyone in it gets room.ended with reason "admin_closed". Entry fees are not re
       "id": "usr_12",
       "displayName": "Asha"
     },
+    "notice": "Be kind",
     "listenerCount": 12,
     "durationSeconds": 1800,
     "createdAt": "2026-12-11T06:30:00.000Z",
@@ -7095,11 +9311,186 @@ Paid rooms charge the one standard entry fee (roomEntryFeeCoins in settings, whi
       "id": "usr_12",
       "displayName": "Asha"
     },
+    "notice": "Be kind",
     "listenerCount": 12,
     "durationSeconds": 1800,
     "createdAt": "2026-12-11T06:30:00.000Z",
     "endedAt": null
   }
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### GET /v1/admin/rooms/{id}/messages — Room chat (moderation)
+
+Newest first, deleted messages too (deletedAt). Also the room and who is muted in its chat. Works for ended rooms.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** all admin roles.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Query parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `type` | "text" \| "gift" \| "join" \| "system" | no |  |
+| `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
+| `limit` | integer | no | Rows per page, 1-100; 1 to 100; default 50 |
+
+**Response 200**
+
+```json
+{
+  "items": [
+    {
+      "id": "rmsg_51",
+      "roomId": "room_3",
+      "type": "text",
+      "sender": {
+        "id": "usr_12",
+        "displayName": "Asha",
+        "avatarUrl": "",
+        "isVip": false,
+        "level": 1,
+        "frame": null
+      },
+      "text": "Hello everyone",
+      "gift": {
+        "id": "gft_1",
+        "name": "Rose",
+        "icon": "🌹",
+        "animationUrl": null,
+        "priceCoins": 10,
+        "isActive": true,
+        "sortOrder": 1,
+        "sent": 130,
+        "createdAt": "2026-12-11T06:30:00.000Z"
+      },
+      "count": 1,
+      "recipient": {
+        "id": "usr_5",
+        "displayName": "Maya"
+      },
+      "createdAt": "2026-12-11T06:30:00.000Z",
+      "deletedAt": null
+    }
+  ],
+  "page": 1,
+  "limit": 25,
+  "total": 134,
+  "pages": 6,
+  "room": {
+    "id": "room_3",
+    "name": "Night talks",
+    "status": "live",
+    "isPaid": false,
+    "host": {
+      "id": "usr_12",
+      "displayName": "Asha"
+    },
+    "notice": "Be kind",
+    "listenerCount": 12,
+    "durationSeconds": 1800,
+    "createdAt": "2026-12-11T06:30:00.000Z",
+    "endedAt": null
+  },
+  "mutedUsers": [
+    {
+      "user": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "admin": {
+        "id": "adm_1",
+        "name": "Riya"
+      },
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401), `NOT_FOUND` (404)
+
+### POST /v1/admin/rooms/{id}/messages/{messageId}/delete — Delete a room chat message
+
+Everyone in the room gets room.message_deleted. Written to the audit log with the text.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+| `messageId` | string | yes | Room message id; e.g. `rmsg_1` |
+
+**Response 200**
+
+```json
+{
+  "ok": true,
+  "messageId": "rmsg_51"
+}
+```
+
+**Errors:** `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `INVALID_STATE` (409)
+
+### POST /v1/admin/rooms/{id}/chat-mute — Mute or unmute someone in a room chat
+
+A muted user gets CHAT_MUTED when sending in this room, and the socket event room.chat_muted. Written to the audit log.
+
+**Auth:** Admin session token from POST /admin/auth/login (`Authorization: Bearer sjadm_...`). Not the app token.
+
+**Roles:** Super Admin, Moderator.
+
+**Path parameters**
+
+| Name | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | Room id; e.g. `room_1` |
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `userId` | string | yes | e.g. `usr_12` |
+| `muted` | boolean | yes | e.g. `true` |
+
+```json
+{
+  "userId": "usr_12",
+  "muted": true
+}
+```
+
+**Response 200**
+
+```json
+{
+  "ok": true,
+  "mutedUsers": [
+    {
+      "user": {
+        "id": "usr_12",
+        "displayName": "Asha"
+      },
+      "admin": {
+        "id": "adm_1",
+        "name": "Riya"
+      },
+      "createdAt": "2026-12-11T06:30:00.000Z"
+    }
+  ]
 }
 ```
 
@@ -7119,7 +9510,7 @@ Every admin action, newest first.
 
 | Name | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" \| "notification.send" | no |  |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "user.frame" \| "host.approve" \| "host.reject" \| "host.boost" \| "media.approve" \| "media.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "banner.create" \| "banner.update" \| "banner.delete" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "room.message_delete" \| "room.chat_mute" \| "room.chat_unmute" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" \| "notification.send" | no |  |
 | `target` | string | no | Id of what was changed: usr_, kyc_, adm_, pay_, pkg_, gft_, rpt_, call_, room_ or tkt_; e.g. `usr_12` |
 | `admin` | string | no | Who did it; e.g. `adm_1` |
 | `page` | integer | no | Page number, from 1; 1 to ∞; default 1 |
@@ -7366,11 +9757,15 @@ Paid needs roomEntryFeeCoins set (PATCH /dev/config).
   "listenerCount": 4,
   "listenerLimit": null,
   "vipSeats": 0,
+  "notice": "Be kind, no spam",
+  "seatCount": 15,
   "host": {
     "id": "usr_5",
     "displayName": "Maya",
     "avatarUrl": "https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png",
-    "isVip": false
+    "isVip": false,
+    "level": 3,
+    "frame": null
   },
   "createdAt": "2026-12-18T10:00:00.000Z",
   "endedAt": null
@@ -7485,6 +9880,11 @@ Suspend or block also ends their calls, room and match search, and disconnects t
   "hostVerification": "none",
   "availability": "offline",
   "coinBalance": 250,
+  "level": 3,
+  "frame": null,
+  "languages": [
+    "Hindi"
+  ],
   "termsAcceptedVersion": 1,
   "termsAcceptedAt": "2026-12-11T06:30:00.000Z",
   "mustAcceptTerms": false,
@@ -7584,6 +9984,35 @@ The job (every minute) that ends live rooms with no listener for 30 minutes. asO
 ```json
 {
   "closed": 1
+}
+```
+
+**Errors:** `VALIDATION` (400), `UNAUTHORIZED` (401)
+
+### POST /v1/dev/jobs/ranking — Recalculate popularity and levels
+
+The job (every 15 minutes) that updates every host's popularityScore and every account's level.
+
+**Auth:** Development server only. Header `x-dev-key`.
+
+**Body (JSON)**
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `asOf` | string | no | e.g. `2027-01-02T00:00:00Z` |
+
+```json
+{
+  "asOf": "2027-01-02T00:00:00Z"
+}
+```
+
+**Response 200**
+
+```json
+{
+  "hosts": 3,
+  "levels": 2
 }
 ```
 
@@ -7693,6 +10122,11 @@ Send at least one field.
 | `roomEntryFeeCoins` | integer \| null | no | 1 to ∞; e.g. `20` |
 | `roomListenerLimit` | integer \| null | no | 2 to 10000; e.g. `50` |
 | `roomVipSeats` | integer | no | 0 to 10000; e.g. `5` |
+| `newHostDays` | integer | no | 1 to 90; e.g. `5` |
+| `ratingMinCallSeconds` | integer | no | 0 to 3600; e.g. `60` |
+| `hostMaxPhotos` | integer | no | 1 to 20; e.g. `10` |
+| `coverVideoMaxSeconds` | integer | no | 5 to 60; e.g. `15` |
+| `roomStageSeats` | integer | no | 1 to 30; e.g. `15` |
 
 ```json
 {
@@ -7707,7 +10141,12 @@ Send at least one field.
   ],
   "roomEntryFeeCoins": 20,
   "roomListenerLimit": 50,
-  "roomVipSeats": 5
+  "roomVipSeats": 5,
+  "newHostDays": 5,
+  "ratingMinCallSeconds": 60,
+  "hostMaxPhotos": 10,
+  "coverVideoMaxSeconds": 15,
+  "roomStageSeats": 15
 }
 ```
 
@@ -7735,7 +10174,21 @@ Send at least one field.
   "deleteAccountUrl": "https://sjoybackend.cyberimpulses.com/pages/delete-account",
   "termsVersion": 1,
   "hostAgreementVersion": 1,
-  "supportEmail": "support@example.com"
+  "supportEmail": "support@example.com",
+  "newHostDays": 5,
+  "ratingMinCallSeconds": 60,
+  "hostMaxPhotos": 10,
+  "coverVideoMaxSeconds": 15,
+  "roomStageSeats": 15,
+  "banners": [
+    {
+      "id": "bnr_1",
+      "title": "Get 20% extra coins",
+      "subtitle": "Today only",
+      "imageUrl": "https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png",
+      "action": "wallet"
+    }
+  ]
 }
 ```
 
@@ -7748,7 +10201,7 @@ Send at least one field.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `error` | object | yes |  |
-| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "TERMS_NOT_ACCEPTED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "VIP_SEATS_ONLY" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "PAYMENT_PROVIDER_ERROR" \| "SMS_NOT_CONFIGURED" | yes |  |
+| `error.code` | "VALIDATION" \| "UNAUTHORIZED" \| "INVALID_CREDENTIALS" \| "OTP_INVALID" \| "OTP_EXPIRED" \| "INSUFFICIENT_COINS" \| "FORBIDDEN" \| "USER_BLOCKED" \| "HOST_NOT_APPROVED" \| "TERMS_NOT_ACCEPTED" \| "AGE_NOT_CONFIRMED" \| "PROFILE_INCOMPLETE" \| "ACCOUNT_SUSPENDED" \| "ACCOUNT_BLOCKED" \| "ACCOUNT_DELETED" \| "LINK_EXPIRED" \| "NOT_FOUND" \| "ALREADY_IN_CALL" \| "HOST_UNAVAILABLE" \| "ALREADY_PENDING" \| "ALREADY_APPROVED" \| "INVALID_STATE" \| "ROOM_ENDED" \| "ROOM_FULL" \| "VIP_SEATS_ONLY" \| "PAYOUT_PENDING" \| "OFFER_EXPIRED" \| "MEDIA_LIMIT" \| "VIDEO_TOO_LONG" \| "UNSUPPORTED_FORMAT" \| "ALREADY_RATED" \| "CALL_TOO_SHORT" \| "CHAT_MUTED" \| "MESSAGE_BLOCKED" \| "TOO_MANY_REQUESTS" \| "INTERNAL" \| "PAYMENT_PROVIDER_ERROR" \| "SMS_NOT_CONFIGURED" \| "VIDEO_PROCESSING_UNAVAILABLE" | yes |  |
 | `error.message` | string | yes | e.g. `phone is required` |
 
 ### Ok
@@ -7779,6 +10232,9 @@ Your own account. Never shown to other users.
 | `hostVerification` | "none" \| "pending" \| "approved" \| "rejected" | yes |  |
 | `availability` | "online" \| "offline" \| "busy" | yes | Hosts only. "busy" is set by the server during a call or a live room |
 | `coinBalance` | integer | yes | e.g. `250` |
+| `level` | integer | yes | From lifetime coins spent plus earned: level n needs 50 x n x n coins (1 = 50, 10 = 5,000, 30 = 45,000). Updated every 15 minutes; e.g. `3` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes | Border around the picture: king or queen (given by SJoy), vip (given by SJoy, or any active VIP member), null = none. The app adds its own ring from level 30 |
+| `languages` | string[] | yes | Languages the user speaks (PATCH /me); [] when not given. Shown on host cards |
 | `termsAcceptedVersion` | integer \| null | yes | Version of the Terms & Conditions this account accepted; null for accounts from before the Terms existed; e.g. `1` |
 | `termsAcceptedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `mustAcceptTerms` | boolean | yes | true when SJoy published new Terms (or the account never accepted them): show the Terms (termsUrl in GET /config) with an "I agree" button that calls POST /me/terms-acceptance; e.g. `false` |
@@ -7787,7 +10243,7 @@ Your own account. Never shown to other users.
 
 ### Peer
 
-Another user as others see them (no phone, no balance).
+Another user as others see them (no phone, no balance). The "User" of rooms, chat and gifts.
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -7795,6 +10251,8 @@ Another user as others see them (no phone, no balance).
 | `displayName` | string | yes | e.g. `Maya` |
 | `avatarUrl` | string | yes | e.g. `https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png` |
 | `isVip` | boolean | yes | e.g. `false` |
+| `level` | integer | yes | From lifetime coins spent plus earned: level n needs 50 x n x n coins (1 = 50, 10 = 5,000, 30 = 45,000). Updated every 15 minutes; e.g. `3` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes | Border around the picture: king or queen (given by SJoy), vip (given by SJoy, or any active VIP member), null = none. The app adds its own ring from level 30 |
 
 ### BlockedUser
 
@@ -7815,7 +10273,7 @@ One row of the in-app notification list.
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `ntf_41` |
-| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "support.reply" \| "support.closed" \| "announcement" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
+| `type` | "call.missed" \| "host.approved" \| "host.rejected" \| "payout.paid" \| "payout.rejected" \| "wallet.credit" \| "vip" \| "account.status" \| "account.warning" \| "report.reviewed" \| "support.reply" \| "support.closed" \| "announcement" \| "media.rejected" \| "test" | yes | Same as the push data.type. Treat an unknown type as "open nothing" |
 | `title` | string | yes | e.g. `Missed voice call` |
 | `body` | string | yes | e.g. `Asha tried to call you` |
 | `createdAt` | string | yes | e.g. `2026-12-18T10:05:00.000Z` |
@@ -7839,6 +10297,8 @@ Account settings, the same on all devices of the account.
 | `displayName` | string | yes | e.g. `Maya` |
 | `avatarUrl` | string | yes |  |
 | `isVip` | boolean | yes | e.g. `false` |
+| `level` | integer | yes | e.g. `0` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes |  |
 | `availability` | "online" \| "offline" \| "busy" | yes |  |
 
 ### HostItem
@@ -7858,6 +10318,17 @@ Call rates are the same for every host: show voiceCoinsPerMinute / videoCoinsPer
 | `isVip` | boolean | yes | e.g. `false` |
 | `isHost` | boolean | yes | e.g. `true` |
 | `isFavorite` | boolean | yes | You saved this host (heart). Change with POST / DELETE /hosts/{id}/favorite; e.g. `false` |
+| `rating` | number \| null | yes | Average call rating, one decimal; null = no rating yet (show "New"); e.g. `4.6` |
+| `ratingCount` | integer | yes | e.g. `28` |
+| `hostApprovedAt` | string \| null | yes | When SJoy approved the host. The New tab: within newHostDays (GET /config); e.g. `2026-12-15T09:00:00.000Z` |
+| `popularityScore` | number | yes | 0-100 (plus an admin boost up to 20), updated every 15 minutes from the last 30 days: rating 30, paid minutes 25, repeat callers 15, answered calls 15, gift coins 10, accept rate 5; e.g. `63.4` |
+| `level` | integer | yes | e.g. `12` |
+| `languages` | string[] | yes | [] when not given |
+| `isBoosted` | boolean | yes | Pushed up by SJoy: comes first in For you and Popular; e.g. `false` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes |  |
+| `photos` | string[] | yes | Approved gallery photos in the host's order, at most hostMaxPhotos; [0] is the main photo. [] when none (use avatarUrl) |
+| `coverVideoUrl` | string \| null | yes | Approved cover video (720p H.264 MP4, at most coverVideoMaxSeconds); null when none; e.g. `https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.mp4` |
+| `coverThumbUrl` | string \| null | yes | Poster frame of the cover video; null when none; e.g. `https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.jpg` |
 
 ### HostProfile
 
@@ -7874,6 +10345,17 @@ Call rates are the same for every host: show voiceCoinsPerMinute / videoCoinsPer
 | `isVip` | boolean | yes | e.g. `false` |
 | `isHost` | boolean | yes | e.g. `true` |
 | `isFavorite` | boolean | yes | You saved this host (heart). Change with POST / DELETE /hosts/{id}/favorite; e.g. `false` |
+| `rating` | number \| null | yes | Average call rating, one decimal; null = no rating yet (show "New"); e.g. `4.6` |
+| `ratingCount` | integer | yes | e.g. `28` |
+| `hostApprovedAt` | string \| null | yes | When SJoy approved the host. The New tab: within newHostDays (GET /config); e.g. `2026-12-15T09:00:00.000Z` |
+| `popularityScore` | number | yes | 0-100 (plus an admin boost up to 20), updated every 15 minutes from the last 30 days: rating 30, paid minutes 25, repeat callers 15, answered calls 15, gift coins 10, accept rate 5; e.g. `63.4` |
+| `level` | integer | yes | e.g. `12` |
+| `languages` | string[] | yes | [] when not given |
+| `isBoosted` | boolean | yes | Pushed up by SJoy: comes first in For you and Popular; e.g. `false` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes |  |
+| `photos` | string[] | yes | Approved gallery photos in the host's order, at most hostMaxPhotos; [0] is the main photo. [] when none (use avatarUrl) |
+| `coverVideoUrl` | string \| null | yes | Approved cover video (720p H.264 MP4, at most coverVideoMaxSeconds); null when none; e.g. `https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.mp4` |
+| `coverThumbUrl` | string \| null | yes | Poster frame of the cover video; null when none; e.g. `https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.jpg` |
 | `totalCalls` | integer | yes | Answered calls of this host (including random matches); 0 for a new host; e.g. `120` |
 
 ### FavoriteState
@@ -7959,7 +10441,7 @@ Your latest host application. The ID documents are never sent back (they stay pr
 | `callerId` | string | yes | e.g. `usr_12` |
 | `calleeId` | string | yes | e.g. `usr_5` |
 | `coinsCharged` | integer | yes | e.g. `8` |
-| `peer` | [Peer](#peer) | yes |  |
+| `peer` | [CallPeer](#callpeer) | yes |  |
 | `durationSeconds` | integer | yes | e.g. `75` |
 | `endReason` | "hangup" \| "rejected" \| "cancelled" \| "missed" \| "insufficient_coins" \| "admin" \| null | yes |  |
 | `startedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
@@ -7991,7 +10473,7 @@ Voice/video connection details (Agora). Join with `joinChannelWithUserAccount(to
 | `callerId` | string | yes | e.g. `usr_12` |
 | `calleeId` | string | yes | e.g. `usr_5` |
 | `coinsCharged` | integer | yes | e.g. `8` |
-| `peer` | [Peer](#peer) | yes |  |
+| `peer` | [CallPeer](#callpeer) | yes |  |
 | `durationSeconds` | integer | yes | e.g. `75` |
 | `endReason` | "hangup" \| "rejected" \| "cancelled" \| "missed" \| "insufficient_coins" \| "admin" \| null | yes |  |
 | `startedAt` | string \| null | yes | e.g. `2026-12-11T06:30:00.000Z` |
@@ -7999,6 +10481,53 @@ Voice/video connection details (Agora). Join with `joinChannelWithUserAccount(to
 | `createdAt` | string | yes | e.g. `2026-12-11T06:29:52.000Z` |
 | `hostEarnings` | integer | no | Only present when you are the host (callee); e.g. `3` |
 | `rtc` | [Rtc](#rtc) | yes |  |
+
+### CallPeer
+
+The other person in a call. When that is an approved host it also has the host fields of HostItem (photos and cover video in GET /calls and GET /calls/{id}).
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `usr_5` |
+| `displayName` | string | yes | e.g. `Maya` |
+| `avatarUrl` | string | yes | e.g. `https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png` |
+| `isVip` | boolean | yes | e.g. `false` |
+| `level` | integer | yes | From lifetime coins spent plus earned: level n needs 50 x n x n coins (1 = 50, 10 = 5,000, 30 = 45,000). Updated every 15 minutes; e.g. `3` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes | Border around the picture: king or queen (given by SJoy), vip (given by SJoy, or any active VIP member), null = none. The app adds its own ring from level 30 |
+| `rating` | number \| null | no | e.g. `4.6` |
+| `ratingCount` | integer | no | e.g. `28` |
+| `hostApprovedAt` | string \| null | no | e.g. `2026-12-15T09:00:00.000Z` |
+| `popularityScore` | number | no | e.g. `63.4` |
+| `languages` | string[] | no |  |
+| `isBoosted` | boolean | no | e.g. `false` |
+| `photos` | string[] | no |  |
+| `coverVideoUrl` | string \| null | no |  |
+| `coverThumbUrl` | string \| null | no |  |
+
+### CallRating
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `ok` | "true" | yes |  |
+| `stars` | integer | yes | e.g. `4` |
+| `comment` | string \| null | yes | e.g. `Nice talk` |
+| `hostRating` | number \| null | yes | The host's new average; e.g. `4.5` |
+| `hostRatingCount` | integer | yes | e.g. `29` |
+
+### Media
+
+One of your gallery photos or your cover video (host).
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `med_7` |
+| `kind` | "photo" \| "video" | yes |  |
+| `url` | string | yes | Photo, or the transcoded 720p MP4 video; e.g. `https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg` |
+| `thumbUrl` | string | yes | Video: the poster frame (JPEG). Photo: the photo itself; e.g. `https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg` |
+| `status` | "pending" \| "approved" \| "rejected" | yes | Only approved items show to users |
+| `rejectReason` | string \| null | yes | Why SJoy rejected it (also sent as a media.rejected push); null otherwise |
+| `durationSeconds` | number \| null | yes | Videos: length in seconds (one decimal) |
+| `createdAt` | string | yes | e.g. `2026-12-21T09:00:00.000Z` |
 
 ### RoomRtc
 
@@ -8011,7 +10540,9 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `channel` | string | yes | e.g. `room_3` |
 | `token` | string | yes | e.g. `007eJxTYJgVsS...` |
 | `uid` | string | yes | e.g. `usr_12` |
-| `role` | "host" \| "audience" | yes | host = the room host: join as broadcaster (publishes the mic). audience = listener: join as audience, never publish. |
+| `account` | string | yes | Same as uid: your Agora user account (your user id); e.g. `usr_12` |
+| `role` | "host" \| "speaker" \| "audience" | yes | host = the room host and speaker = someone on a stage seat: join as broadcaster (publisher token, mic on unless the seat is muted). audience = other listeners: join as audience, never publish. After room.seats moves you on or off a seat, ask again and switch the client role. |
+| `seat` | integer \| null | yes | Your stage seat number when role is speaker; otherwise null |
 | `expiresAt` | string | yes | e.g. `2026-12-11T07:30:00.000Z` |
 
 ### MatchOffered
@@ -8020,7 +10551,7 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | --- | --- | --- | --- |
 | `status` | "offered" | yes |  |
 | `offerId` | string | yes | e.g. `off_9` |
-| `host` | [Peer](#peer) | yes |  |
+| `host` | [HostItem](#hostitem) | yes | The full host card (photos, cover video, rating, level...). isFavorite is always false here |
 | `ratePerMinute` | integer | yes | e.g. `6` |
 | `expiresInSeconds` | integer | yes | e.g. `20` |
 
@@ -8048,6 +10579,8 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `listenerCount` | integer | yes | e.g. `4` |
 | `listenerLimit` | integer \| null | yes | Most listeners the room can hold; null = no limit |
 | `vipSeats` | integer | yes | Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats; e.g. `0` |
+| `notice` | string \| null | yes | The host's pinned announcement (at most 200 characters); null when none; e.g. `Be kind, no spam` |
+| `seatCount` | integer | yes | Stage seats, numbered 0 to seatCount - 1 (roomStageSeats in GET /config); e.g. `15` |
 | `host` | [Peer](#peer) | yes |  |
 | `createdAt` | string | yes | e.g. `2026-12-18T10:00:00.000Z` |
 | `endedAt` | string \| null | yes | null while live |
@@ -8064,10 +10597,71 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `listenerCount` | integer | yes | e.g. `4` |
 | `listenerLimit` | integer \| null | yes | Most listeners the room can hold; null = no limit |
 | `vipSeats` | integer | yes | Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats; e.g. `0` |
+| `notice` | string \| null | yes | The host's pinned announcement (at most 200 characters); null when none; e.g. `Be kind, no spam` |
+| `seatCount` | integer | yes | Stage seats, numbered 0 to seatCount - 1 (roomStageSeats in GET /config); e.g. `15` |
 | `host` | [Peer](#peer) | yes |  |
 | `createdAt` | string | yes | e.g. `2026-12-18T10:00:00.000Z` |
 | `endedAt` | string \| null | yes | null while live |
+| `hostGiftCoins` | integer | yes | Coins of gifts the host received in this room; e.g. `320` |
+| `seats` | [Seat](#seat)[] | yes | All seatCount stage seats, in order |
+| `seatRequests` | [SeatRequest](#seatrequest)[] | yes | Only for the room host: who asks for a seat, oldest first. [] for everyone else |
+| `myRequest` | object \| null | yes | Your own waiting seat request; null when none (and always for the host) |
+| `topGifters` | [TopGifter](#topgifter)[] | yes | The 3 biggest gift senders in this room, most coins first |
 | `listeners` | [Peer](#peer)[] | yes | VIP members first, then in the order they joined |
+
+### Seat
+
+A stage seat. Someone on a seat speaks (POST /rooms/{id}/rtc gives role speaker).
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `index` | integer | yes | 0 to seatCount - 1; e.g. `0` |
+| `user` | [Peer](#peer) \| null | yes | Who is on the seat; null when empty |
+| `muted` | boolean | yes | The app keeps this speaker's mic off; e.g. `false` |
+| `mutedByHost` | boolean | yes | Muted by the host: the speaker cannot unmute themselves; e.g. `false` |
+| `locked` | boolean | yes | Locked by the host: nobody can take it (only empty seats are locked); e.g. `false` |
+| `giftCoins` | integer | yes | Coins of gifts the person on the seat received in this room (only approved hosts can receive gifts); 0 when empty; e.g. `30` |
+
+### SeatRequest
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `user` | [Peer](#peer) | yes |  |
+| `seat` | integer \| null | yes | The seat asked for; null = any free seat; e.g. `3` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### TopGifter
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `user` | [Peer](#peer) | yes |  |
+| `coins` | integer | yes | e.g. `150` |
+
+### SeatsResult
+
+The stage after the change. Everyone in the room also gets room.seats when the seats changed.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `seats` | [Seat](#seat)[] | yes |  |
+| `myRequest` | object \| null | no | Seat request and leave routes: your waiting request, or null |
+| `seatRequests` | [SeatRequest](#seatrequest)[] | no | Host routes (approve, remove, lock): the waiting requests |
+
+### RoomMessage
+
+One entry of the room chat.
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `rmsg_51` |
+| `roomId` | string | yes | e.g. `room_3` |
+| `type` | "text" \| "gift" \| "join" \| "system" | yes | Treat an unknown type like system |
+| `sender` | [Peer](#peer) \| null | yes | Who wrote it, sent the gift or joined |
+| `text` | string | yes | text and system entries; "" for gift and join. Blocked words show as ***; e.g. `Hello everyone` |
+| `gift` | [Gift](#gift) \| null | yes | gift entries only |
+| `count` | integer | yes | gift entries: how many of the gift (1-99); e.g. `1` |
+| `recipient` | [Peer](#peer) \| null | yes | gift entries: who got it (the room host or a host on a seat) |
+| `createdAt` | string | yes | e.g. `2026-12-21T10:00:00.000Z` |
 
 ### RoomJoined
 
@@ -8081,9 +10675,16 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | `listenerCount` | integer | yes | e.g. `4` |
 | `listenerLimit` | integer \| null | yes | Most listeners the room can hold; null = no limit |
 | `vipSeats` | integer | yes | Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats; e.g. `0` |
+| `notice` | string \| null | yes | The host's pinned announcement (at most 200 characters); null when none; e.g. `Be kind, no spam` |
+| `seatCount` | integer | yes | Stage seats, numbered 0 to seatCount - 1 (roomStageSeats in GET /config); e.g. `15` |
 | `host` | [Peer](#peer) | yes |  |
 | `createdAt` | string | yes | e.g. `2026-12-18T10:00:00.000Z` |
 | `endedAt` | string \| null | yes | null while live |
+| `hostGiftCoins` | integer | yes | Coins of gifts the host received in this room; e.g. `320` |
+| `seats` | [Seat](#seat)[] | yes | All seatCount stage seats, in order |
+| `seatRequests` | [SeatRequest](#seatrequest)[] | yes | Only for the room host: who asks for a seat, oldest first. [] for everyone else |
+| `myRequest` | object \| null | yes | Your own waiting seat request; null when none (and always for the host) |
+| `topGifters` | [TopGifter](#topgifter)[] | yes | The 3 biggest gift senders in this room, most coins first |
 | `listeners` | [Peer](#peer)[] | yes | VIP members first, then in the order they joined |
 | `coinsCharged` | integer | yes | Coins this request took: the entry fee, or 0 (free room, or you were already inside); e.g. `20` |
 | `coinBalance` | integer | yes | Your coin balance after the join; e.g. `180` |
@@ -8094,8 +10695,10 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `gft_1` |
 | `name` | string | yes | e.g. `Rose` |
-| `icon` | string | yes | e.g. `🌹` |
+| `icon` | string | yes | An emoji, or an image URL (starts with http): show it as an image then; e.g. `🌹` |
+| `animationUrl` | string \| null | yes | A Lottie JSON file to play when this gift is sent; null when none |
 | `priceCoins` | integer | yes | e.g. `10` |
+| `fullScreen` | boolean | yes | true when the gift costs 99 coins or more, or has an animation: play it full screen (room.gift also says fullScreen for price x count); e.g. `false` |
 | `isActive` | boolean | yes | Always true here: hidden gifts are not listed; e.g. `true` |
 
 ### GiftSent
@@ -8103,9 +10706,10 @@ Voice room audio (Agora). Same rules as `Rtc`; use the live-broadcasting channel
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `gift` | [Gift](#gift) | yes |  |
-| `coinsCharged` | integer | yes | e.g. `10` |
+| `count` | integer | yes | e.g. `1` |
+| `coinsCharged` | integer | yes | priceCoins x count; e.g. `10` |
 | `coinBalance` | integer | yes | e.g. `170` |
-| `hostEarningsCredited` | integer | yes | The host's share (hostSharePercent of the price, rounded); e.g. `4` |
+| `hostEarningsCredited` | integer | yes | The recipient's share (hostSharePercent of the coins, rounded); e.g. `4` |
 
 ### CoinPackage
 
@@ -8221,6 +10825,22 @@ Pass these to razorpay_flutter `open()`. The key secret never leaves the server.
 | `termsVersion` | integer | yes | Current Terms version. Account.mustAcceptTerms already compares it for you; e.g. `1` |
 | `hostAgreementVersion` | integer | yes | Current Host Agreement version; e.g. `1` |
 | `supportEmail` | string \| null | yes | Where users write for help by email; null until set. In the app, Help & Support (/support/tickets) is the main way; e.g. `support@example.com` |
+| `newHostDays` | integer | yes | The New tab: hosts approved in the last this many days (GET /hosts?feed=new); e.g. `5` |
+| `ratingMinCallSeconds` | integer | yes | Ask for a rating only after a call at least this long (POST /calls/{id}/rating); e.g. `60` |
+| `hostMaxPhotos` | integer | yes | Most gallery photos a host can have (pending ones count); e.g. `10` |
+| `coverVideoMaxSeconds` | integer | yes | Longest cover video; one second more is tolerated, longer gives VIDEO_TOO_LONG; e.g. `15` |
+| `roomStageSeats` | integer | yes | Stage seats in every voice room; e.g. `15` |
+| `banners` | [Banner](#banner)[] | yes | Home screen carousel, in order; [] when none |
+
+### Banner
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `bnr_1` |
+| `title` | string | yes | e.g. `Get 20% extra coins` |
+| `subtitle` | string | yes | "" when none; e.g. `Today only` |
+| `imageUrl` | string | yes | e.g. `https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png` |
+| `action` | string | yes | wallet, vip or match: open that screen. An https link: open it in the browser. "" (or anything else): do nothing; e.g. `wallet` |
 
 ### LegalPage
 
@@ -8293,14 +10913,14 @@ An admin panel account.
 | `token` | string | yes | Send as Authorization: Bearer <token>; e.g. `sjadm_Qm9yZ2V0LW1lLW5vdC1hLXJlYWwtdG9rZW4` |
 | `expiresAt` | string | yes | 12 hours after login. Also ends after 2 hours without a request; e.g. `2026-12-11T18:30:00.000Z` |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply" \| "notifications.send"[] | yes |  |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "hosts.boost" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "users.frame" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply" \| "notifications.send"[] | yes |  |
 
 ### AdminMe
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `admin` | [Admin](#admin) | yes |  |
-| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply" \| "notifications.send"[] | yes | What this role may do; hide the rest in the panel |
+| `permissions` | "dashboard.view" \| "users.view" \| "users.status" \| "hosts.view" \| "hosts.review" \| "hosts.boost" \| "kyc.documents" \| "audit.view" \| "payouts.view" \| "payouts.manage" \| "payments.view" \| "settings.view" \| "settings.edit" \| "admins.manage" \| "reports.view" \| "reports.review" \| "live.view" \| "live.end" \| "coins.adjust" \| "vip.manage" \| "users.frame" \| "rooms.entry" \| "legal.view" \| "legal.edit" \| "support.view" \| "support.reply" \| "notifications.send"[] | yes | What this role may do; hide the rest in the panel |
 | `session` | object | yes |  |
 | `session.expiresAt` | string | yes | e.g. `2026-12-11T18:30:00.000Z` |
 | `session.idleMinutes` | integer | yes | e.g. `120` |
@@ -8326,6 +10946,14 @@ A user as the admin panel sees it: with phone number and balances.
 | `availability` | "online" \| "offline" \| "busy" | yes |  |
 | `coinBalance` | integer | yes | e.g. `250` |
 | `earningsBalance` | integer | yes | Host earnings not paid out yet (coins); e.g. `0` |
+| `level` | integer | yes | From lifetime coins spent plus earned (updated every 15 minutes); e.g. `3` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes | Frame given by an admin; null = none (a VIP member still shows the vip frame in the app) |
+| `rating` | number \| null | yes | Hosts: average call rating; null = none yet; e.g. `4.6` |
+| `ratingCount` | integer | yes | e.g. `28` |
+| `popularityScore` | number | yes | Hosts: Popular / For you score, boost included; e.g. `63.4` |
+| `isBoosted` | boolean | yes | Hosts: comes first in For you and Popular; e.g. `false` |
+| `boost` | integer | yes | Hosts: added to the score, 0-20; e.g. `0` |
+| `hostApprovedAt` | string \| null | yes | When the host was approved (the New tab) |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 
 ### AdminUserDetail
@@ -8347,9 +10975,18 @@ A user as the admin panel sees it: with phone number and balances.
 | `availability` | "online" \| "offline" \| "busy" | yes |  |
 | `coinBalance` | integer | yes | e.g. `250` |
 | `earningsBalance` | integer | yes | Host earnings not paid out yet (coins); e.g. `0` |
+| `level` | integer | yes | From lifetime coins spent plus earned (updated every 15 minutes); e.g. `3` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes | Frame given by an admin; null = none (a VIP member still shows the vip frame in the app) |
+| `rating` | number \| null | yes | Hosts: average call rating; null = none yet; e.g. `4.6` |
+| `ratingCount` | integer | yes | e.g. `28` |
+| `popularityScore` | number | yes | Hosts: Popular / For you score, boost included; e.g. `63.4` |
+| `isBoosted` | boolean | yes | Hosts: comes first in For you and Popular; e.g. `false` |
+| `boost` | integer | yes | Hosts: added to the score, 0-20; e.g. `0` |
+| `hostApprovedAt` | string \| null | yes | When the host was approved (the New tab) |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `bio` | string | yes | e.g. `Hello there` |
 | `gender` | "female" \| "male" \| "other" \| null | yes | null when not given |
+| `languages` | string[] | yes |  |
 | `ageConfirmed` | boolean | yes | e.g. `true` |
 | `ageConfirmedAt` | string \| null | yes | e.g. `2026-12-11T06:31:00.000Z` |
 | `termsVersion` | integer \| null | yes | Terms & Conditions version this account accepted; null = never (account from before the Terms); e.g. `1` |
@@ -8534,6 +11171,7 @@ A user as the admin panel sees it: with phone number and balances.
 | `host` | object | yes |  |
 | `host.id` | string | yes | e.g. `usr_12` |
 | `host.displayName` | string | yes | e.g. `Asha` |
+| `notice` | string \| null | yes | The host's pinned notice; e.g. `Be kind` |
 | `listenerCount` | integer | yes | Inside right now; e.g. `12` |
 | `durationSeconds` | integer | yes | e.g. `1800` |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
@@ -8627,6 +11265,14 @@ A user as the admin panel sees it: with phone number and balances.
 | `availability` | "online" \| "offline" \| "busy" | yes |  |
 | `coinBalance` | integer | yes | e.g. `250` |
 | `earningsBalance` | integer | yes | Host earnings not paid out yet (coins); e.g. `0` |
+| `level` | integer | yes | From lifetime coins spent plus earned (updated every 15 minutes); e.g. `3` |
+| `frame` | "king" \| "queen" \| "vip" \| null | yes | Frame given by an admin; null = none (a VIP member still shows the vip frame in the app) |
+| `rating` | number \| null | yes | Hosts: average call rating; null = none yet; e.g. `4.6` |
+| `ratingCount` | integer | yes | e.g. `28` |
+| `popularityScore` | number | yes | Hosts: Popular / For you score, boost included; e.g. `63.4` |
+| `isBoosted` | boolean | yes | Hosts: comes first in For you and Popular; e.g. `false` |
+| `boost` | integer | yes | Hosts: added to the score, 0-20; e.g. `0` |
+| `hostApprovedAt` | string \| null | yes | When the host was approved (the New tab) |
 | `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
 | `application` | [HostApplicationSummary](#hostapplicationsummary) | yes |  |
 
@@ -8647,6 +11293,50 @@ A user as the admin panel sees it: with phone number and balances.
 | `stats.giftsReceived` | integer | yes | e.g. `12` |
 | `stats.payoutsPaid` | integer | yes | Coins paid out; e.g. `600` |
 | `stats.payoutsPending` | integer | yes | Coins in pending payout requests; e.g. `0` |
+| `media` | [AdminMedia](#adminmedia)[] | yes | Gallery photos and cover videos, every status |
+
+### AdminMedia
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `med_7` |
+| `kind` | "photo" \| "video" | yes |  |
+| `url` | string | yes | e.g. `https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg` |
+| `thumbUrl` | string | yes | Video: poster frame; e.g. `https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg` |
+| `status` | "pending" \| "approved" \| "rejected" | yes |  |
+| `rejectReason` | string \| null | yes |  |
+| `durationSeconds` | number \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `reviewedAt` | string \| null | yes |  |
+| `host` | object \| null | yes | null inside the host page |
+
+### AdminBanner
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `bnr_1` |
+| `title` | string | yes | e.g. `Get 20% extra coins` |
+| `subtitle` | string | yes | e.g. `Today only` |
+| `imageUrl` | string | yes | e.g. `https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png` |
+| `action` | string | yes | wallet, vip, match, an https link, or "" (nothing); e.g. `wallet` |
+| `isActive` | boolean | yes | e.g. `true` |
+| `sortOrder` | integer | yes | Lower first; e.g. `1` |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+
+### AdminRoomMessage
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `id` | string | yes | e.g. `rmsg_51` |
+| `roomId` | string | yes | e.g. `room_3` |
+| `type` | "text" \| "gift" \| "join" \| "system" | yes |  |
+| `sender` | object \| null | yes |  |
+| `text` | string | yes | e.g. `Hello everyone` |
+| `gift` | [AdminGift](#admingift) \| null | yes | gift entries (app gift fields) |
+| `count` | integer | yes | e.g. `1` |
+| `recipient` | object \| null | yes |  |
+| `createdAt` | string | yes | e.g. `2026-12-11T06:30:00.000Z` |
+| `deletedAt` | string \| null | yes | When an admin deleted it; the app no longer shows it |
 
 ### DaySummary
 
@@ -8716,7 +11406,7 @@ DaySummary figures added up over the period
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `aud_51` |
-| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "host.approve" \| "host.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" \| "notification.send" | yes |  |
+| `action` | "auth.login" \| "auth.logout" \| "auth.password_change" \| "user.status" \| "user.vip" \| "user.frame" \| "host.approve" \| "host.reject" \| "host.boost" \| "media.approve" \| "media.reject" \| "kyc.document_view" \| "admin.create" \| "admin.update" \| "admin.password_reset" \| "admin.status" \| "payout.paid" \| "payout.reject" \| "payout.details_view" \| "settings.update" \| "package.create" \| "package.update" \| "gift.create" \| "gift.update" \| "banner.create" \| "banner.update" \| "banner.delete" \| "report.review" \| "report.chat_view" \| "call.end" \| "room.end" \| "room.entry" \| "room.message_delete" \| "room.chat_mute" \| "room.chat_unmute" \| "coins.adjust" \| "page.update" \| "support.close" \| "support.reopen" \| "notification.send" | yes |  |
 | `admin` | [AdminRef](#adminref) \| null | yes |  |
 | `targetType` | "user" \| "admin" \| "verification" \| "payout" \| "package" \| "gift" \| "report" \| "call" \| "room" \| "ticket" \| "page" \| "broadcast" \| null | yes |  |
 | `targetId` | string \| null | yes | null for page (the slug is in details.page); e.g. `usr_12` |
@@ -8805,6 +11495,12 @@ DaySummary figures added up over the period
 | `settings.roomListenerLimit` | integer \| null | yes | Most listeners one room can hold; null = no limit; e.g. `50` |
 | `settings.roomVipSeats` | integer | yes | Of those, the last seats only VIP members can take (VIP priority access); used only with a limit; e.g. `5` |
 | `settings.supportEmail` | string \| null | yes | Shown on the legal pages (delete account, privacy) and in GET /config. Set it before launch; e.g. `support@example.com` |
+| `settings.newHostDays` | integer | yes | The New tab: hosts approved in the last this many days; e.g. `5` |
+| `settings.ratingMinCallSeconds` | integer | yes | Shorter calls cannot be rated; e.g. `60` |
+| `settings.hostMaxPhotos` | integer | yes | e.g. `10` |
+| `settings.coverVideoMaxSeconds` | integer | yes | e.g. `15` |
+| `settings.roomStageSeats` | integer | yes | Stage seats in every voice room; e.g. `15` |
+| `settings.chatBlockedWords` | string[] | yes | Hidden as *** in room chat and room notices (whole words, any case) |
 | `updatedAt` | string \| null | yes | Last change to any setting; null = all defaults; e.g. `2026-12-11T09:15:00.000Z` |
 
 ### AdminCoinPackage
@@ -8826,7 +11522,8 @@ DaySummary figures added up over the period
 | --- | --- | --- | --- |
 | `id` | string | yes | e.g. `gft_1` |
 | `name` | string | yes | e.g. `Rose` |
-| `icon` | string | yes | e.g. `🌹` |
+| `icon` | string | yes | An emoji or an image URL; e.g. `🌹` |
+| `animationUrl` | string \| null | yes | Lottie JSON played when the gift is sent |
 | `priceCoins` | integer | yes | e.g. `10` |
 | `isActive` | boolean | yes | false = hidden from the app; e.g. `true` |
 | `sortOrder` | integer | yes | Lower first; e.g. `1` |

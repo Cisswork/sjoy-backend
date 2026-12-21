@@ -2,10 +2,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { db } from '../../db/knex.js';
 import { env } from '../../config/env.js';
-import { notFound, validation } from '../../lib/errors.js';
+import { notFound, validation, invalidState } from '../../lib/errors.js';
 import { z, parse } from '../../lib/validate.js';
 import { parseId, toId, PREFIX } from '../../lib/ids.js';
 import { periodStarts } from '../../lib/time.js';
+import { withTx } from '../../lib/tx.js';
 import { iso } from '../serializers.js';
 import { reviewHost } from '../hosts.js';
 import { adminUser, adminUserDetail } from './serializers.js';
@@ -13,9 +14,13 @@ import { can } from './permissions.js';
 import { audit } from './audit.js';
 import { applyUserSearch, userIdParam, USER_STATUSES } from './users.js';
 import { offsetPage, pageResult } from './paging.js';
+import { hostMediaOf } from './hostMedia.js';
 
 const VERIFICATIONS = Object.freeze(['pending', 'approved', 'rejected']);
 const AVAILABILITY = Object.freeze(['online', 'offline', 'busy']);
+// Optional order of the list: popularity (score, highest first) or rating (best first). Default:
+// pending oldest first, the rest newest first.
+const SORTS = Object.freeze(['popularity', 'rating']);
 
 export const DOCUMENTS = Object.freeze({
   identity: { column: 'identity_file', label: 'Identity document' },
@@ -57,11 +62,12 @@ function withLatestApplication(q) {
     .join('host_verifications as hv', 'hv.id', 'lv.vid');
 }
 
-// GET /admin/hosts?verification=pending|approved|rejected|all&availability=&status=&q=&page=&limit=
+// GET /admin/hosts?verification=pending|approved|rejected|all&availability=&status=&q=&sort=&page=&limit=
 // Pending applications come oldest first (a queue); the rest newest first.
 export async function listHostApplications(query) {
   const { page, limit, offset } = offsetPage(query);
   const verification = query.verification || 'pending';
+  if (query.sort && !SORTS.includes(query.sort)) throw validation('sort must be popularity or rating');
   if (verification !== 'all' && !VERIFICATIONS.includes(verification)) {
     throw validation('verification must be pending, approved, rejected or all');
   }
@@ -79,7 +85,9 @@ export async function listHostApplications(query) {
 
   const [{ total }] = await q.clone().count({ total: '*' });
   q.select('u.*', 'hv.id as v_id', 'hv.status as v_status', 'hv.full_name', 'hv.age', 'hv.reject_reason', 'hv.submitted_at', 'hv.reviewed_at');
-  if (verification === 'pending') q.orderBy([{ column: 'hv.submitted_at', order: 'asc' }, { column: 'hv.id', order: 'asc' }]);
+  if (query.sort === 'popularity') q.orderBy([{ column: 'u.popularity_score', order: 'desc' }, { column: 'u.id', order: 'desc' }]);
+  else if (query.sort === 'rating') q.orderByRaw('u.rating_count = 0, u.rating_sum / NULLIF(u.rating_count, 0) DESC, u.rating_count DESC, u.id DESC');
+  else if (verification === 'pending') q.orderBy([{ column: 'hv.submitted_at', order: 'asc' }, { column: 'hv.id', order: 'asc' }]);
   else q.orderBy('hv.id', 'desc');
   const rows = await q.limit(limit).offset(offset);
 
@@ -118,6 +126,42 @@ async function hostStats(id) {
   return { totalEarned, earnedThisMonth, callsAnswered, minutesBilled, roomsHosted, giftsReceived, payoutsPaid, payoutsPending };
 }
 
+const boostSchema = z
+  .object({
+    // Boosted hosts come first in For you and Popular.
+    isBoosted: z.boolean('isBoosted must be true or false'),
+    // Added to the popularity score (0 to 20).
+    boost: z.number('boost must be a number').int('boost must be a whole number').min(0, 'boost must be 0 to 20').max(20, 'boost must be 0 to 20'),
+  })
+  .partial()
+  .strict();
+
+// POST /admin/hosts/:id/boost { isBoosted?, boost? }. The score itself updates within 15 minutes
+// (or now, for the boost value: the score is recalculated right away).
+export async function setHostBoost(ctx, idParam, body) {
+  const id = userIdParam(idParam);
+  const patch = parse(boostSchema, body);
+  if (!Object.keys(patch).length) throw validation('Send isBoosted or boost');
+  await withTx(async (trx) => {
+    const u = await trx('users').where({ id }).forUpdate().first();
+    if (!u) throw notFound('User not found');
+    if (u.host_verification !== 'approved') throw invalidState('Only approved hosts can be boosted');
+    const before = { isBoosted: !!u.is_boosted, boost: u.boost ?? 0 };
+    const after = { ...before, ...patch };
+    if (before.isBoosted === after.isBoosted && before.boost === after.boost) throw validation('Nothing changed');
+    const delta = after.boost - before.boost;
+    await trx('users')
+      .where({ id })
+      .update({
+        is_boosted: after.isBoosted,
+        boost: after.boost,
+        popularity_score: trx.raw('GREATEST(0, popularity_score + ?)', [delta]),
+      });
+    await audit(trx, ctx, 'host.boost', { targetType: 'user', targetId: id, details: { before, after } });
+  });
+  return getHostApplication(ctx.admin, idParam);
+}
+
 // GET /admin/hosts/:id. 404 when the user never applied.
 export async function getHostApplication(admin, idParam) {
   const id = userIdParam(idParam);
@@ -131,6 +175,8 @@ export async function getHostApplication(admin, idParam) {
     application: serializeApplication(applications[0], { withDocuments }),
     history: applications.slice(1).map((v) => serializeApplication(v, { withDocuments })),
     stats: { earningsBalance: u.earnings_balance, ...(await hostStats(id)) },
+    // Gallery photos and cover video, every status (review them in Host media).
+    media: await hostMediaOf(id),
   };
 }
 

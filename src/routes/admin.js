@@ -3,6 +3,7 @@
 import { Router } from 'express';
 import { requireAdmin, allow } from '../middleware/adminAuth.js';
 import { perIp, perAdmin, MINUTE, HOUR } from '../middleware/rateLimit.js';
+import { uploadSingle } from '../middleware/upload.js';
 import { login, logout, me, changePassword } from '../services/admin/auth.js';
 import { dashboard } from '../services/admin/dashboard.js';
 import {
@@ -15,8 +16,12 @@ import {
   userPayments,
   userReports,
   setUserVip,
+  setUserFrame,
 } from '../services/admin/users.js';
-import { listHostApplications, getHostApplication, approveHost, rejectHost, kycDocument } from '../services/admin/hosts.js';
+import { listHostApplications, getHostApplication, approveHost, rejectHost, kycDocument, setHostBoost } from '../services/admin/hosts.js';
+import { listHostMedia, approveMedia, rejectMedia, hostMediaCounts } from '../services/admin/hostMedia.js';
+import { adminRoomMessages, deleteRoomMessageByAdmin, setRoomChatMute } from '../services/admin/roomChat.js';
+import { uploadAsset, ASSET_MAX_BYTES } from '../services/admin/uploads.js';
 import { listAudit, audit } from '../services/admin/audit.js';
 import { listPayouts, getPayout, markPayoutPaid, rejectPayout } from '../services/admin/payouts.js';
 import { listPayments } from '../services/admin/payments.js';
@@ -29,6 +34,10 @@ import {
   listGifts,
   createGift,
   updateGift,
+  listBanners,
+  createBanner,
+  updateBanner,
+  deleteBanner,
 } from '../services/admin/catalog.js';
 import { listAdmins, createAdmin, updateAdmin, setAdminStatus, resetAdminPassword } from '../services/admin/admins.js';
 import { listReports, getReport, reviewReport } from '../services/admin/reports.js';
@@ -82,6 +91,7 @@ router.post('/users/:id/coins', allow('coins.adjust'), perAdmin(60, 15 * MINUTE)
 router.post('/users/:id/vip', allow('vip.manage'), perAdmin(60, 15 * MINUTE), async (req, res) =>
   res.json(await setUserVip(req.ctx, req.params.id, req.body)),
 );
+router.post('/users/:id/frame', allow('users.frame'), async (req, res) => res.json(await setUserFrame(req.ctx, req.params.id, req.body)));
 
 router.get('/hosts', allow('hosts.view'), async (req, res) => res.json(await listHostApplications(req.query)));
 router.get('/hosts/:id', allow('hosts.view'), async (req, res) => res.json(await getHostApplication(req.admin, req.params.id)));
@@ -89,6 +99,14 @@ router.post('/hosts/:id/approve', allow('hosts.review'), async (req, res) => res
 router.post('/hosts/:id/reject', allow('hosts.review'), async (req, res) =>
   res.json(await rejectHost(req.ctx, req.params.id, req.body)),
 );
+router.post('/hosts/:id/boost', allow('hosts.boost'), async (req, res) => res.json(await setHostBoost(req.ctx, req.params.id, req.body)));
+
+// Host photos and cover videos waiting for review (and the reviewed ones).
+router.get('/host-media', allow('hosts.view'), async (req, res) => res.json(await listHostMedia(req.query)));
+router.get('/host-media/counts', allow('hosts.view'), async (req, res) => res.json(await hostMediaCounts()));
+router.post('/host-media/:id/approve', allow('hosts.review'), async (req, res) => res.json(await approveMedia(req.ctx, req.params.id)));
+router.post('/host-media/:id/reject', allow('hosts.review'), async (req, res) => res.json(await rejectMedia(req.ctx, req.params.id, req.body)));
+
 router.get('/hosts/:id/kyc/:kycId/:document', allow('kyc.documents'), async (req, res) => {
   const { file, type, name } = await kycDocument(req.ctx, req.params.id, req.params.kycId, req.params.document);
   res.set({
@@ -120,6 +138,14 @@ router.patch('/coin-packages/:id', allow('settings.edit'), async (req, res) =>
 router.get('/gifts', allow('settings.view'), async (req, res) => res.json(await listGifts()));
 router.post('/gifts', allow('settings.edit'), async (req, res) => res.json(await createGift(req.ctx, req.body)));
 router.patch('/gifts/:id', allow('settings.edit'), async (req, res) => res.json(await updateGift(req.ctx, req.params.id, req.body)));
+router.get('/banners', allow('settings.view'), async (req, res) => res.json(await listBanners()));
+router.post('/banners', allow('settings.edit'), async (req, res) => res.json(await createBanner(req.ctx, req.body)));
+router.patch('/banners/:id', allow('settings.edit'), async (req, res) => res.json(await updateBanner(req.ctx, req.params.id, req.body)));
+router.delete('/banners/:id', allow('settings.edit'), async (req, res) => res.json(await deleteBanner(req.ctx, req.params.id)));
+// Banner images, gift icons and gift animations (Lottie JSON). Returns the public URL.
+router.post('/uploads', allow('settings.edit'), perAdmin(60, HOUR), uploadSingle('file', ASSET_MAX_BYTES), async (req, res) =>
+  res.json(await uploadAsset(req.file)),
+);
 
 // New and reset passwords are in the response once, so these are rate limited like logins.
 const passwordLimit = perAdmin(30, 15 * MINUTE);
@@ -145,6 +171,12 @@ router.post('/rooms/:id/end', allow('live.end'), async (req, res) => res.json(aw
 router.post('/rooms/:id/entry', allow('rooms.entry'), async (req, res) =>
   res.json(await setRoomEntryByAdmin(req.ctx, req.params.id, req.body)),
 );
+// Room chat moderation.
+router.get('/rooms/:id/messages', allow('live.view'), async (req, res) => res.json(await adminRoomMessages(req.params.id, req.query)));
+router.post('/rooms/:id/messages/:messageId/delete', allow('live.end'), async (req, res) =>
+  res.json(await deleteRoomMessageByAdmin(req.ctx, req.params.id, req.params.messageId)),
+);
+router.post('/rooms/:id/chat-mute', allow('live.end'), async (req, res) => res.json(await setRoomChatMute(req.ctx, req.params.id, req.body)));
 
 // Legal pages. Saving writes page.update to the audit log (in the same transaction).
 router.get('/pages', allow('legal.view'), async (req, res) => res.json(await adminListPages()));

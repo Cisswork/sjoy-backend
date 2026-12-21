@@ -18,6 +18,8 @@ const TARGET_PREFIX = Object.freeze({
   room: PREFIX.room,
   ticket: PREFIX.ticket,
   broadcast: PREFIX.broadcast,
+  media: PREFIX.media,
+  banner: PREFIX.banner,
 });
 
 export { AUDIT_ACTIONS };

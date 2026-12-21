@@ -18,7 +18,7 @@ async function checkDatabase() {
     console.error('Database has no tables. Run: npm run db:setup');
     process.exit(1);
   }
-  if (!(await db.schema.hasTable('broadcasts'))) {
+  if (!(await db.schema.hasTable('room_seats'))) {
     console.error('Database is missing new tables. Run: npm run db:migrate');
     process.exit(1);
   }

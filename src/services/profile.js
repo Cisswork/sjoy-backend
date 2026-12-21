@@ -7,6 +7,7 @@ import { z, parse } from '../lib/validate.js';
 import { parseId } from '../lib/ids.js';
 import { withTx } from '../lib/tx.js';
 import { sniffType, storeFile } from '../lib/files.js';
+import { deleteAllMedia } from './hostMedia.js';
 import { account, peer, iso } from './serializers.js';
 import { pageParams, finishPage } from '../lib/pagination.js';
 import { GENDERS } from './genders.js';
@@ -30,11 +31,25 @@ const profileSchema = z.object({
   bio: z.string().max(160, 'Bio can be at most 160 characters').optional(),
   // null clears it.
   gender: z.enum(GENDERS, `gender must be ${GENDERS.join(', ')} or null`).nullable().optional(),
+  // Languages the account speaks, shown on a host's profile. [] or null clears them.
+  languages: z
+    .array(
+      z.string('Each language must be text').trim().min(2, 'A language must be at least 2 characters').max(20, 'A language can be at most 20 characters'),
+      'languages must be a list, e.g. ["Hindi","English"]',
+    )
+    .max(5, 'At most 5 languages')
+    .nullable()
+    .optional(),
 });
 
 export async function updateProfile(user, body) {
-  const { displayName, bio, gender } = parse(profileSchema, body);
+  const { displayName, bio, gender, languages } = parse(profileSchema, body);
   const patch = {};
+  if (languages !== undefined) {
+    // The same language twice (any case) is kept once.
+    const unique = (languages ?? []).filter((l, i, all) => all.findIndex((x) => x.toLowerCase() === l.toLowerCase()) === i);
+    patch.languages = unique.length ? JSON.stringify(unique) : null;
+  }
   if (displayName !== undefined) patch.display_name = displayName;
   if (bio !== undefined) patch.bio = bio.trim();
   if (gender !== undefined) patch.gender = gender;
@@ -230,5 +245,7 @@ export async function deleteAccount(user) {
   if (before.avatar_url) {
     await fs.unlink(path.join(env.uploadsDir, before.avatar_url)).catch(() => {});
   }
+  // Gallery photos and cover video are public: they go at once.
+  await deleteAllMedia(user.id);
   return { ok: true };
 }

@@ -11,6 +11,7 @@ export function sniffType(buf) {
     return 'png';
   }
   if (buf.subarray(0, 5).toString('latin1') === '%PDF-') return 'pdf';
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
   if (buf.length >= 12 && buf.subarray(4, 8).toString('latin1') === 'ftyp') return 'm4a';
   if (buf[0] === 0xff && (buf[1] & 0xf6) === 0xf0) return 'aac'; // ADTS
   if (buf.subarray(0, 3).toString('latin1') === 'ID3') return 'aac';

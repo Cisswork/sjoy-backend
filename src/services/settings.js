@@ -17,6 +17,17 @@ const DEFAULTS = Object.freeze({
   // Where users write for help; also shown on the legal pages. The pages themselves are written
   // under Legal pages in the panel (services/legal.js).
   supportEmail: null,
+  // A host shows in the app's New tab for this many days after approval (users.host_approved_at).
+  newHostDays: 5,
+  // The app asks the caller for a rating only after a call at least this long; shorter ones cannot be rated.
+  ratingMinCallSeconds: 60,
+  // Gallery photos a host can have (pending and approved), plus one cover video of up to this many seconds.
+  hostMaxPhotos: 10,
+  coverVideoMaxSeconds: 15,
+  // Stage seats in a voice room, besides the host's own seat.
+  roomStageSeats: 15,
+  // Words hidden as *** in room chat. Matched as whole words, any case.
+  chatBlockedWords: ['fuck', 'fucker', 'fucking', 'bitch', 'bastard', 'asshole', 'slut', 'whore', 'dick', 'pussy', 'madarchod', 'behenchod', 'bhenchod', 'chutiya', 'chutiye', 'gandu', 'randi', 'harami', 'bhosdike', 'lavde', 'lund'],
 });
 
 export const SETTING_KEYS = Object.keys(DEFAULTS);
@@ -46,7 +57,8 @@ export async function updateSettings(patch, q = db) {
 }
 
 // links: the legal page URLs and versions (legalLinks() in services/legal.js).
-export function publicConfig(s, links = {}) {
+// banners: the active promo banners (activeBanners() in services/banners.js).
+export function publicConfig(s, links = {}, banners = []) {
   return {
     voiceCoinsPerMinute: s.voiceCoinsPerMinute,
     videoCoinsPerMinute: s.videoCoinsPerMinute,
@@ -61,6 +73,12 @@ export function publicConfig(s, links = {}) {
     roomVipSeats: roomVipSeats(s),
     ...links,
     supportEmail: s.supportEmail,
+    newHostDays: s.newHostDays,
+    ratingMinCallSeconds: s.ratingMinCallSeconds,
+    hostMaxPhotos: s.hostMaxPhotos,
+    coverVideoMaxSeconds: s.coverVideoMaxSeconds,
+    roomStageSeats: s.roomStageSeats,
+    banners,
   };
 }
 

@@ -84,6 +84,14 @@ export function adminSpec(h) {
         availability: oneOfStr(['online', 'offline', 'busy'], 'offline'),
         coinBalance: int(250),
         earningsBalance: int(0, { description: 'Host earnings not paid out yet (coins)' }),
+        level: int(3, { description: 'From lifetime coins spent plus earned (updated every 15 minutes)' }),
+        frame: { type: ['string', 'null'], enum: ['king', 'queen', 'vip', null], example: null, description: 'Frame given by an admin; null = none (a VIP member still shows the vip frame in the app)' },
+        rating: { type: ['number', 'null'], example: 4.6, description: 'Hosts: average call rating; null = none yet' },
+        ratingCount: int(28),
+        popularityScore: { type: 'number', example: 63.4, description: 'Hosts: Popular / For you score, boost included' },
+        isBoosted: bool(false, { description: 'Hosts: comes first in For you and Popular' }),
+        boost: int(0, { description: 'Hosts: added to the score, 0-20' }),
+        hostApprovedAt: timeOrNull(null, { description: 'When the host was approved (the New tab)' }),
         createdAt: time(),
       },
       { description: 'A user as the admin panel sees it: with phone number and balances.' },
@@ -94,6 +102,7 @@ export function adminSpec(h) {
         obj({
           bio: str('Hello there'),
           gender: { type: ['string', 'null'], enum: [...GENDERS, null], example: 'female', description: 'null when not given' },
+          languages: arr(str('Hindi')),
           ageConfirmed: bool(true),
           ageConfirmedAt: timeOrNull('2026-12-11T06:31:00.000Z'),
           termsVersion: intOrNull(1, { description: 'Terms & Conditions version this account accepted; null = never (account from before the Terms)' }),
@@ -234,6 +243,7 @@ export function adminSpec(h) {
       status: oneOfStr(['live', 'ended']),
       isPaid: bool(false),
       host: userRef,
+      notice: strOrNull('Be kind', { description: "The host's pinned notice" }),
       listenerCount: int(12, { description: 'Inside right now' }),
       durationSeconds: int(1800),
       createdAt: time(),
@@ -323,6 +333,41 @@ export function adminSpec(h) {
         payoutsPaid: int(600, { description: 'Coins paid out' }),
         payoutsPending: int(0, { description: 'Coins in pending payout requests' }),
       }),
+      media: arr(S('AdminMedia'), { description: 'Gallery photos and cover videos, every status' }),
+    }),
+    AdminMedia: obj({
+      id: id('med', 7),
+      kind: oneOfStr(['photo', 'video']),
+      url: str('https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg'),
+      thumbUrl: str('https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg', { description: 'Video: poster frame' }),
+      status: oneOfStr(['pending', 'approved', 'rejected']),
+      rejectReason: strOrNull(null),
+      durationSeconds: { type: ['number', 'null'], example: null },
+      createdAt: time(),
+      reviewedAt: timeOrNull(null),
+      host: { ...orNull(obj({ id: id('usr', 5), displayName: str('Maya'), avatarUrl: str(''), status: oneOfStr(['active', 'suspended', 'blocked', 'deleted']) })), description: 'null inside the host page' },
+    }),
+    AdminBanner: obj({
+      id: id('bnr', 1),
+      title: str('Get 20% extra coins'),
+      subtitle: str('Today only'),
+      imageUrl: str('https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png'),
+      action: str('wallet', { description: 'wallet, vip, match, an https link, or "" (nothing)' }),
+      isActive: bool(true),
+      sortOrder: int(1, { description: 'Lower first' }),
+      createdAt: time(),
+    }),
+    AdminRoomMessage: obj({
+      id: id('rmsg', 51),
+      roomId: id('room', 3),
+      type: oneOfStr(['text', 'gift', 'join', 'system']),
+      sender: { ...orNull(obj({ id: id('usr', 12), displayName: str('Asha'), avatarUrl: str(''), isVip: bool(false), level: int(1), frame: strOrNull(null) })) },
+      text: str('Hello everyone'),
+      gift: { ...orNull(S('AdminGift')), description: 'gift entries (app gift fields)' },
+      count: int(1),
+      recipient: { ...orNull(obj({ id: id('usr', 5), displayName: str('Maya') })) },
+      createdAt: time(),
+      deletedAt: timeOrNull(null, { description: 'When an admin deleted it; the app no longer shows it' }),
     }),
     DaySummary: obj({
       date: str('2026-12-11', { description: 'Local day (REPORTING_UTC_OFFSET_MINUTES, IST by default)' }),
@@ -411,6 +456,12 @@ export function adminSpec(h) {
         roomListenerLimit: intOrNull(50, { description: 'Most listeners one room can hold; null = no limit' }),
         roomVipSeats: int(5, { description: 'Of those, the last seats only VIP members can take (VIP priority access); used only with a limit' }),
         supportEmail: strOrNull('support@example.com', { description: 'Shown on the legal pages (delete account, privacy) and in GET /config. Set it before launch' }),
+        newHostDays: int(5, { description: 'The New tab: hosts approved in the last this many days' }),
+        ratingMinCallSeconds: int(60, { description: 'Shorter calls cannot be rated' }),
+        hostMaxPhotos: int(10),
+        coverVideoMaxSeconds: int(15),
+        roomStageSeats: int(15, { description: 'Stage seats in every voice room' }),
+        chatBlockedWords: arr(str('badword'), { description: 'Hidden as *** in room chat and room notices (whole words, any case)' }),
       }),
       updatedAt: timeOrNull('2026-12-11T09:15:00.000Z', { description: 'Last change to any setting; null = all defaults' }),
     }),
@@ -427,7 +478,8 @@ export function adminSpec(h) {
     AdminGift: obj({
       id: id('gft', 1),
       name: str('Rose'),
-      icon: str('🌹'),
+      icon: str('🌹', { description: 'An emoji or an image URL' }),
+      animationUrl: strOrNull(null, { description: 'Lottie JSON played when the gift is sent' }),
       priceCoins: int(10),
       isActive: bool(true, { description: 'false = hidden from the app' }),
       sortOrder: int(1, { description: 'Lower first' }),
@@ -556,6 +608,12 @@ export function adminSpec(h) {
       roomListenerLimit: intOrNull(50, { minimum: 2, maximum: 10000, description: 'null = no limit' }),
       roomVipSeats: int(5, { minimum: 0, maximum: 10000, description: 'Must be less than roomListenerLimit' }),
       supportEmail: strOrNull('support@example.com', { maxLength: 120, description: 'An email address; null removes it' }),
+      newHostDays: int(5, { minimum: 1, maximum: 90 }),
+      ratingMinCallSeconds: int(60, { minimum: 0, maximum: 3600 }),
+      hostMaxPhotos: int(10, { minimum: 1, maximum: 20 }),
+      coverVideoMaxSeconds: int(15, { minimum: 5, maximum: 60 }),
+      roomStageSeats: int(15, { minimum: 1, maximum: 30, description: 'Fewer seats frees the seats that are gone in live rooms' }),
+      chatBlockedWords: arr(str('badword', { minLength: 1, maxLength: 40 }), { maxItems: 500, description: 'Saved lower-case, without duplicates' }),
     },
     {
       optional: [
@@ -582,8 +640,17 @@ export function adminSpec(h) {
   };
   const giftFields = {
     name: str('Rose', { minLength: 1, maxLength: 40 }),
-    icon: str('🌹', { description: 'An emoji, up to 16 characters' }),
+    icon: str('🌹', { description: 'An emoji (up to 16 characters) or an image URL (POST /admin/uploads)' }),
+    animationUrl: strOrNull(null, { maxLength: 500, description: 'A Lottie JSON link (POST /admin/uploads); null removes it' }),
     priceCoins: int(10, { minimum: 1, maximum: 1000000 }),
+    isActive: bool(true),
+    sortOrder: int(1, { minimum: 0, maximum: 9999 }),
+  };
+  const bannerFields = {
+    title: str('Get 20% extra coins', { minLength: 1, maxLength: 60 }),
+    subtitle: str('Today only', { maxLength: 120 }),
+    imageUrl: str('https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png', { maxLength: 500, description: 'Upload with POST /admin/uploads' }),
+    action: str('wallet', { maxLength: 500, description: 'wallet, vip, match, an https link, or "" (nothing)' }),
     isActive: bool(true),
     sortOrder: int(1, { minimum: 0, maximum: 9999 }),
   };
@@ -743,13 +810,29 @@ export function adminSpec(h) {
       }),
     },
 
+    '/admin/users/{id}/frame': {
+      post: A({
+        tag: T.adminUsers,
+        summary: 'Give or remove a picture frame',
+        description: 'king, queen or vip around the user\'s picture in the app; null removes it (a VIP member then shows the vip frame while the membership runs). Written to the audit log.',
+        roles: roles('users.frame'),
+        path: userPath,
+        body: obj({ frame: { type: ['string', 'null'], enum: ['king', 'queen', 'vip', null], example: 'king' } }),
+        response: S('AdminUserView'),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+
     '/admin/hosts': {
       get: A({
         tag: T.adminHosts,
         summary: 'Host applications',
-        description: 'Users who applied, with their latest application. Pending comes oldest first (a queue); the others newest first. `q` also matches the name on the ID.',
+        description:
+          'Users who applied, with their latest application. Pending comes oldest first (a queue); the others newest first, unless sort is given. `q` also matches the name on the ID. ' +
+          'Each row has the ranking fields (rating, ratingCount, popularityScore, isBoosted, boost, level).',
         roles: roles('hosts.view'),
         query: [
+          { name: 'sort', description: 'popularity (highest score first) or rating (best first, unrated last)', schema: { type: 'string', enum: ['popularity', 'rating'] } },
           { name: 'verification', schema: { type: 'string', enum: ['pending', 'approved', 'rejected', 'all'], default: 'pending' } },
           { name: 'availability', schema: { type: 'string', enum: ['online', 'offline', 'busy'] } },
           { name: 'status', schema: { type: 'string', enum: ['active', 'suspended', 'blocked'] } },
@@ -783,6 +866,60 @@ export function adminSpec(h) {
         path: userPath,
         body: obj({ reason: str('ID photo is blurry', { minLength: 3, maxLength: 500 }) }),
         response: S('HostDetail'),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/hosts/{id}/boost': {
+      post: A({
+        tag: T.adminHosts,
+        summary: 'Boost a host',
+        description: 'isBoosted puts the host first in For you and Popular; boost (0-20) is added to the popularity score (applied at once). Approved hosts only. Written to the audit log.',
+        roles: roles('hosts.boost'),
+        path: userPath,
+        body: obj({ isBoosted: bool(true), boost: int(10, { minimum: 0, maximum: 20 }) }, { optional: ['isBoosted', 'boost'] }),
+        response: S('HostDetail'),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/host-media': {
+      get: A({
+        tag: T.adminHosts,
+        summary: 'Host photos and videos to review',
+        description: 'Pending comes oldest first (a queue); the others newest first. Accounts deleted by their owner are left out.',
+        roles: roles('hosts.view'),
+        query: [
+          { name: 'status', schema: { type: 'string', enum: ['pending', 'approved', 'rejected', 'all'], default: 'pending' } },
+          { name: 'kind', schema: { type: 'string', enum: ['photo', 'video'] } },
+          { name: 'hostId', description: 'Only this host', schema: { type: 'string', example: 'usr_5' } },
+          ...pageQ(24),
+        ],
+        response: offsetPageOf(S('AdminMedia')),
+        errors: ['VALIDATION'],
+      }),
+    },
+    '/admin/host-media/counts': {
+      get: A({ tag: T.adminHosts, summary: 'Media counts by status', roles: roles('hosts.view'), response: obj({ pending: int(4), approved: int(120), rejected: int(9) }) }),
+    },
+    '/admin/host-media/{id}/approve': {
+      post: A({
+        tag: T.adminHosts,
+        summary: 'Approve a photo or video',
+        description: 'It shows in the app at once. Approving a cover video removes the host\'s earlier approved video.',
+        roles: roles('hosts.review'),
+        path: [pathId('med', 'Media')],
+        response: obj({ item: S('AdminMedia') }),
+        errors: ['NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/host-media/{id}/reject': {
+      post: A({
+        tag: T.adminHosts,
+        summary: 'Reject a photo or video',
+        description: 'The host sees the reason and gets a media.rejected push. An approved item can be rejected too (it leaves the app).',
+        roles: roles('hosts.review'),
+        path: [pathId('med', 'Media')],
+        body: obj({ reason: str('Face not clearly visible', { minLength: 3, maxLength: 200 }) }),
+        response: obj({ item: S('AdminMedia') }),
         errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
       }),
     },
@@ -901,7 +1038,8 @@ export function adminSpec(h) {
         description:
           'Send only what changes. Calls, room entries, gifts and orders already started keep their price; the app reads the new values from GET /config. ' +
           'Only real changes are saved and written to the audit log ({ before, after }); 400 "Nothing changed" otherwise. ' +
-          'A change to roomEntryFeeCoins (paid rooms), roomListenerLimit or roomVipSeats (all rooms) sends room.updated to the live rooms it affects.',
+          'A change to roomEntryFeeCoins (paid rooms), roomListenerLimit, roomVipSeats or roomStageSeats (all rooms) sends room.updated to the live rooms it affects; ' +
+          'fewer roomStageSeats also frees the seats that are gone (room.seats).',
         roles: roles('settings.edit'),
         body: settingsBody,
         response: S('AdminSettings'),
@@ -937,7 +1075,7 @@ export function adminSpec(h) {
         tag: T.adminSettings,
         summary: 'Add gift',
         roles: roles('settings.edit'),
-        body: obj(giftFields, { optional: ['isActive', 'sortOrder'] }),
+        body: obj(giftFields, { optional: ['animationUrl', 'isActive', 'sortOrder'] }),
         response: obj({ gift: S('AdminGift') }),
         errors: ['VALIDATION'],
       }),
@@ -952,6 +1090,43 @@ export function adminSpec(h) {
         body: obj(giftFields, { optional: allOptional(giftFields) }),
         response: obj({ gift: S('AdminGift') }),
         errors: ['VALIDATION', 'NOT_FOUND'],
+      }),
+    },
+
+    '/admin/banners': {
+      get: A({ tag: T.adminSettings, summary: 'Home banners', description: 'Hidden ones too, in app order.', roles: roles('settings.view'), response: obj({ items: arr(S('AdminBanner')) }) }),
+      post: A({
+        tag: T.adminSettings,
+        summary: 'Add a banner',
+        description: 'Active banners show in GET /config (banners), by sortOrder.',
+        roles: roles('settings.edit'),
+        body: obj(bannerFields, { optional: ['subtitle', 'action', 'isActive', 'sortOrder'] }),
+        response: obj({ banner: S('AdminBanner') }),
+        errors: ['VALIDATION'],
+      }),
+    },
+    '/admin/banners/{id}': {
+      patch: A({
+        tag: T.adminSettings,
+        summary: 'Change or hide a banner',
+        roles: roles('settings.edit'),
+        path: [pathId('bnr', 'Banner')],
+        body: obj(bannerFields, { optional: allOptional(bannerFields) }),
+        response: obj({ banner: S('AdminBanner') }),
+        errors: ['VALIDATION', 'NOT_FOUND'],
+      }),
+      delete: A({ tag: T.adminSettings, summary: 'Delete a banner', roles: roles('settings.edit'), path: [pathId('bnr', 'Banner')], response: S('Ok'), errors: ['NOT_FOUND'] }),
+    },
+    '/admin/uploads': {
+      post: A({
+        tag: T.adminSettings,
+        summary: 'Upload a banner image, gift icon or gift animation',
+        description: 'JPG, PNG, WebP or GIF image, or a Lottie JSON animation, up to 5 MB. Returns the public URL to put in a banner or gift.',
+        roles: roles('settings.edit'),
+        limit: '60 per hour per admin',
+        multipart: obj({ file: { type: 'string', format: 'binary' } }),
+        response: obj({ url: str('https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png'), type: oneOfStr(['image', 'animation']), bytes: int(48213) }),
+        errors: ['VALIDATION', 'UNSUPPORTED_FORMAT'],
       }),
     },
 
@@ -1111,6 +1286,50 @@ export function adminSpec(h) {
         path: [pathId('room', 'Room')],
         body: obj({ isPaid: bool(true) }),
         response: obj({ room: S('AdminRoom') }),
+        errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+
+    '/admin/rooms/{id}/messages': {
+      get: A({
+        tag: T.adminLive,
+        summary: 'Room chat (moderation)',
+        description: 'Newest first, deleted messages too (deletedAt). Also the room and who is muted in its chat. Works for ended rooms.',
+        roles: roles('live.view'),
+        path: [pathId('room', 'Room')],
+        query: [{ name: 'type', schema: { type: 'string', enum: ['text', 'gift', 'join', 'system'] } }, ...pageQ(50)],
+        response: {
+          allOf: [
+            offsetPageOf(S('AdminRoomMessage')),
+            obj({
+              room: S('AdminRoom'),
+              mutedUsers: arr(obj({ user: userRef, admin: { ...orNull(obj({ id: id('adm', 1), name: str('Riya') })) }, createdAt: time() })),
+            }),
+          ],
+        },
+        errors: ['VALIDATION', 'NOT_FOUND'],
+      }),
+    },
+    '/admin/rooms/{id}/messages/{messageId}/delete': {
+      post: A({
+        tag: T.adminLive,
+        summary: 'Delete a room chat message',
+        description: 'Everyone in the room gets room.message_deleted. Written to the audit log with the text.',
+        roles: roles('live.end'),
+        path: [pathId('room', 'Room'), pathId('rmsg', 'Room message', 'messageId')],
+        response: obj({ ok: bool(true), messageId: id('rmsg', 51) }),
+        errors: ['NOT_FOUND', 'INVALID_STATE'],
+      }),
+    },
+    '/admin/rooms/{id}/chat-mute': {
+      post: A({
+        tag: T.adminLive,
+        summary: 'Mute or unmute someone in a room chat',
+        description: 'A muted user gets CHAT_MUTED when sending in this room, and the socket event room.chat_muted. Written to the audit log.',
+        roles: roles('live.end'),
+        path: [pathId('room', 'Room')],
+        body: obj({ userId: id('usr', 12), muted: bool(true) }),
+        response: obj({ ok: bool(true), mutedUsers: arr(obj({ user: userRef, admin: { ...orNull(obj({ id: id('adm', 1), name: str('Riya') })) }, createdAt: time() })) }),
         errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE'],
       }),
     },

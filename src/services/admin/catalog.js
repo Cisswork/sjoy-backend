@@ -1,4 +1,5 @@
-// Prices and catalog from the panel: call rates, host share, VIP, room fee, coin packages, gifts.
+// Prices and catalog from the panel: call rates, host share, VIP, room fee, app limits, coin packages,
+// gifts and the home banners.
 // Calls, room entries, gifts and orders keep the price they started with; changes apply to new ones.
 import { db } from '../../db/knex.js';
 import { notFound, validation } from '../../lib/errors.js';
@@ -9,6 +10,7 @@ import { iso } from '../serializers.js';
 import { getSettings, updateSettings } from '../settings.js';
 import { audit } from './audit.js';
 import { announceRoomSettings } from '../rooms.js';
+import { BANNER_ACTIONS } from '../banners.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -62,6 +64,22 @@ const settingsSchema = z
       .max(120, 'supportEmail can be at most 120 characters')
       .pipe(z.email('supportEmail must be an email address'))
       .nullable(),
+    // The New tab: hosts approved in the last newHostDays days.
+    newHostDays: wholeNumber('newHostDays', { max: 90 }),
+    // Calls shorter than this cannot be rated.
+    ratingMinCallSeconds: wholeNumber('ratingMinCallSeconds', { min: 0, max: 3600 }),
+    hostMaxPhotos: wholeNumber('hostMaxPhotos', { max: 20 }),
+    coverVideoMaxSeconds: wholeNumber('coverVideoMaxSeconds', { min: 5, max: 60 }),
+    // Stage seats in each voice room. Fewer seats frees the seats that are gone in live rooms.
+    roomStageSeats: wholeNumber('roomStageSeats', { max: 30 }),
+    // Hidden as *** in room chat and notices (whole words, any case).
+    chatBlockedWords: z
+      .array(
+        z.string('Each blocked word must be text').trim().min(1, 'A blocked word is empty').max(40, 'A blocked word can be at most 40 characters'),
+        'chatBlockedWords must be a list',
+      )
+      .max(500, 'At most 500 blocked words')
+      .transform((list) => [...new Map(list.map((w) => [w.toLowerCase(), w.toLowerCase()])).values()]),
   })
   .partial()
   .strict();
@@ -106,13 +124,21 @@ function catalogIdParam(prefix, value, what) {
   return id;
 }
 
+const isUrl = (s) => /^https?:\/\/[^\s]+$/i.test(s);
+const urlField = (field) =>
+  z
+    .string(`${field} must be text`)
+    .trim()
+    .max(500, `${field} can be at most 500 characters`)
+    .refine(isUrl, `${field} must be a link starting with https://`);
+
 const flagFields = {
   isActive: z.boolean('isActive must be true or false'),
   sortOrder: wholeNumber('sortOrder', { min: 0, max: 9999 }),
 };
 
 // One kind of catalog row: its table, audit names, fields and the API <-> column mapping.
-function catalog({ table, what, targetType, prefix, fields, defaults, columns, extra }) {
+function catalog({ table, what, targetType, prefix, fields, defaults, columns, extra = null, touch = false }) {
   const keys = Object.keys(columns);
   const newSchema = z
     .object(fields)
@@ -129,12 +155,12 @@ function catalog({ table, what, targetType, prefix, fields, defaults, columns, e
   async function list(where = {}) {
     const [rows, counts] = await Promise.all([
       db(table).where(where).orderBy([{ column: 'sort_order' }, { column: 'id' }]),
-      extra.counts(),
+      extra ? extra.counts() : null,
     ]);
     return rows.map((r) => ({
       id: toId(prefix, r.id),
       ...fromRow(r),
-      [extra.name]: counts.get(r.id) ?? 0,
+      ...(extra ? { [extra.name]: counts.get(r.id) ?? 0 } : {}),
       createdAt: iso(r.created_at),
     }));
   }
@@ -143,7 +169,7 @@ function catalog({ table, what, targetType, prefix, fields, defaults, columns, e
   async function create(ctx, body) {
     const value = { ...defaults, ...parse(newSchema, body) };
     const id = await withTx(async (trx) => {
-      const [newId] = await trx(table).insert({ ...toRow(value), created_at: new Date() });
+      const [newId] = await trx(table).insert({ ...toRow(value), created_at: new Date(), ...(touch ? { updated_at: new Date() } : {}) });
       await audit(trx, ctx, `${targetType}.create`, {
         targetType,
         targetId: newId,
@@ -162,13 +188,25 @@ function catalog({ table, what, targetType, prefix, fields, defaults, columns, e
       const current = await trx(table).where({ id }).forUpdate().first();
       if (!current) throw notFound(`${what} not found`);
       const { before, after } = diff(fromRow(current), patch);
-      await trx(table).where({ id }).update(toRow(after));
+      await trx(table).where({ id }).update({ ...toRow(after), ...(touch ? { updated_at: new Date() } : {}) });
       await audit(trx, ctx, `${targetType}.update`, { targetType, targetId: id, details: { before, after } });
     });
     return one(id);
   }
 
-  return { list: async () => ({ items: await list() }), create, update };
+  // Only for rows nothing else points to (banners).
+  async function remove(ctx, idValue) {
+    const id = catalogIdParam(prefix, idValue, what);
+    await withTx(async (trx) => {
+      const current = await trx(table).where({ id }).forUpdate().first();
+      if (!current) throw notFound(`${what} not found`);
+      await trx(table).where({ id }).del();
+      await audit(trx, ctx, `${targetType}.delete`, { targetType, targetId: id, details: { before: fromRow(current) } });
+    });
+    return { ok: true };
+  }
+
+  return { list: async () => ({ items: await list() }), create, update, remove };
 }
 
 const countBy = (q, column) => async () => {
@@ -200,17 +238,19 @@ const giftsCatalog = catalog({
   prefix: PREFIX.gift,
   fields: {
     name: z.string('name must be text').trim().min(1, 'name is required').max(40, 'name can be at most 40 characters'),
-    // An emoji. Counted in characters the way MySQL counts them.
+    // An emoji (at most 16 characters, counted the way MySQL counts them) or an image URL.
     icon: z
       .string('icon must be text')
       .trim()
       .min(1, 'icon is required')
-      .refine((s) => [...s].length <= 16, 'icon can be at most 16 characters'),
+      .refine((s) => (isUrl(s) ? s.length <= 500 : [...s].length <= 16), 'icon must be an emoji (at most 16 characters) or an image URL'),
+    // A Lottie JSON file played when the gift is sent (upload it with POST /admin/uploads), or null.
+    animationUrl: urlField('animationUrl').nullable(),
     priceCoins: wholeNumber('priceCoins', { max: 1_000_000 }),
     ...flagFields,
   },
-  defaults: { isActive: true, sortOrder: 0 },
-  columns: { name: 'name', icon: 'icon', priceCoins: 'price_coins', isActive: 'is_active', sortOrder: 'sort_order' },
+  defaults: { animationUrl: null, isActive: true, sortOrder: 0 },
+  columns: { name: 'name', icon: 'icon', animationUrl: 'animation_url', priceCoins: 'price_coins', isActive: 'is_active', sortOrder: 'sort_order' },
   // Times each gift was sent.
   extra: { name: 'sent', counts: countBy(() => db('gift_sends'), 'gift_id') },
 });
@@ -219,6 +259,35 @@ const giftsCatalog = catalog({
 export const listCoinPackages = packagesCatalog.list;
 export const createCoinPackage = async (ctx, body) => ({ package: await packagesCatalog.create(ctx, body) });
 export const updateCoinPackage = async (ctx, id, body) => ({ package: await packagesCatalog.update(ctx, id, body) });
+
+// Home screen banners in /config (active ones, in sortOrder). action: wallet, vip or match opens
+// that screen; an https link opens in the browser; "" does nothing.
+const bannersCatalog = catalog({
+  table: 'banners',
+  what: 'Banner',
+  targetType: 'banner',
+  prefix: PREFIX.banner,
+  fields: {
+    title: z.string('title must be text').trim().min(1, 'title is required').max(60, 'title can be at most 60 characters'),
+    subtitle: z.string('subtitle must be text').trim().max(120, 'subtitle can be at most 120 characters'),
+    imageUrl: urlField('imageUrl'),
+    action: z
+      .string('action must be text')
+      .trim()
+      .max(500, 'action can be at most 500 characters')
+      .refine((s) => s === '' || BANNER_ACTIONS.includes(s) || /^https:\/\/[^\s]+$/i.test(s), `action must be ${BANNER_ACTIONS.join(', ')}, an https link, or empty`),
+    ...flagFields,
+  },
+  defaults: { subtitle: '', action: '', isActive: true, sortOrder: 0 },
+  columns: { title: 'title', subtitle: 'subtitle', imageUrl: 'image_url', action: 'action', isActive: 'is_active', sortOrder: 'sort_order' },
+  touch: true,
+});
+
+// GET/POST /admin/banners, PATCH/DELETE /admin/banners/:id
+export const listBanners = bannersCatalog.list;
+export const createBanner = async (ctx, body) => ({ banner: await bannersCatalog.create(ctx, body) });
+export const updateBanner = async (ctx, id, body) => ({ banner: await bannersCatalog.update(ctx, id, body) });
+export const deleteBanner = bannersCatalog.remove;
 
 // GET/POST /admin/gifts, PATCH /admin/gifts/:id
 export const listGifts = giftsCatalog.list;

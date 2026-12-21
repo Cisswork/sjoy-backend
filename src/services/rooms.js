@@ -1,4 +1,5 @@
-// Public voice rooms. Only the host speaks; listeners have no mic.
+// Public voice rooms. The host speaks; listeners the host puts on a stage seat speak too
+// (roomStage.js), the rest listen. Room chat is in roomChat.js.
 // Paid rooms use the one global fee (roomEntryFeeCoins). Each join of a paid room charges once.
 // With a listener limit (roomListenerLimit), the last roomVipSeats seats are only for VIP members
 // (a non-VIP gets VIP_SEATS_ONLY when only those are free; anyone gets ROOM_FULL when none are).
@@ -21,6 +22,11 @@ import { peer, loadUsers, isVipActive, iso } from './serializers.js';
 import { isBlockedEitherWay } from './blocks.js';
 import { emitToVoiceRoom, joinVoiceRoom, leaveVoiceRoom, closeVoiceRoom } from './realtime.js';
 import { rtcCredentials } from './rtc.js';
+import { roomIdFrom, lockRoom, currentParticipation, hostRoom, serializeGift, FULL_SCREEN_COINS } from './roomCommon.js';
+import { seatList, seatRequests, topGifters, giftCoinsTo, seatOf, myRequest, releaseStage, announceRelease, clearStage, resizeStages } from './roomStage.js';
+import { cleanText, addRoomEntry } from './roomChat.js';
+
+export const NOTICE_MAX = 200;
 
 function serializeRoom(room, host, listenerCount, settings) {
   const fee = roomFee(room, settings);
@@ -34,13 +40,17 @@ function serializeRoom(room, host, listenerCount, settings) {
     // null: no limit. vipSeats of them are only for VIP members.
     listenerLimit: roomSeatLimit(settings, true),
     vipSeats: roomVipSeats(settings),
+    // The host's pinned announcement, shown at the top of the room. null when none.
+    notice: room.notice || null,
+    // Stage seats (numbered 0 to seatCount - 1).
+    seatCount: settings.roomStageSeats,
     host: peer(host),
     createdAt: iso(room.created_at),
     endedAt: iso(room.ended_at),
   };
 }
 
-// room.updated: what a listener sees about joining has changed (paid/free, fee, seats).
+// room.updated: the room's terms or notice changed (paid/free, fee, listener seats, stage seats, notice).
 export function roomUpdate(room, settings) {
   const fee = roomFee(room, settings);
   return {
@@ -49,19 +59,22 @@ export function roomUpdate(room, settings) {
     entryFee: fee,
     listenerLimit: roomSeatLimit(settings, true),
     vipSeats: roomVipSeats(settings),
+    notice: room.notice || null,
+    seatCount: settings.roomStageSeats,
   };
 }
 
-const ROOM_SETTING_KEYS = ['roomEntryFeeCoins', 'roomListenerLimit', 'roomVipSeats'];
+const ROOM_SETTING_KEYS = ['roomEntryFeeCoins', 'roomListenerLimit', 'roomVipSeats', 'roomStageSeats'];
 
-// After a settings change: tell every live room whose join terms changed. A new fee only
-// matters to paid rooms; a new seat limit to all of them.
+// After a settings change: tell every live room whose terms changed. A new fee only matters to
+// paid rooms; the rest to all of them. Fewer stage seats also frees the seats that are gone.
 export async function announceRoomSettings(before, after) {
   const changed = ROOM_SETTING_KEYS.filter((k) => before[k] !== after[k]);
   if (!changed.length) return 0;
+  if (changed.includes('roomStageSeats')) await resizeStages(after);
   const q = db('rooms').where({ status: 'live' });
   if (!changed.some((k) => k !== 'roomEntryFeeCoins')) q.where({ is_paid: true });
-  const rooms = await q.select('id', 'is_paid');
+  const rooms = await q.select('id', 'is_paid', 'notice');
   for (const room of rooms) emitToVoiceRoom(room.id, 'room.updated', roomUpdate(room, after));
   return rooms.length;
 }
@@ -85,29 +98,40 @@ async function roomObject(roomId, q = db) {
   return serializeRoom(room, host, await listenerCount(q, roomId), await getSettings(q));
 }
 
-// Listeners: VIP members first (VIP priority), then in the order they joined.
-async function roomDetail(roomId) {
-  const base = await roomObject(roomId);
-  const rows = await db('room_participants as p')
-    .join('users as u', 'u.id', 'p.user_id')
-    .where('p.room_id', roomId)
-    .whereNull('p.left_at')
-    .orderBy([{ column: 'p.joined_at', order: 'asc' }, { column: 'p.id', order: 'asc' }])
-    .select('u.*');
+// The room as one viewer sees it. Listeners: VIP members first (VIP priority), then in the order
+// they joined. seatRequests: only the host gets them (others get []). myRequest: the viewer's own
+// waiting seat request, or null.
+async function roomDetail(roomId, viewerId) {
+  const settings = await getSettings();
+  const room = await db('rooms').where({ id: roomId }).first();
+  const isHost = room.host_id === viewerId;
+  const [host, count, rows, seats, gifters, hostCoins, requests, mine] = await Promise.all([
+    db('users').where({ id: room.host_id }).first(),
+    listenerCount(db, roomId),
+    db('room_participants as p')
+      .join('users as u', 'u.id', 'p.user_id')
+      .where('p.room_id', roomId)
+      .whereNull('p.left_at')
+      .orderBy([{ column: 'p.joined_at', order: 'asc' }, { column: 'p.id', order: 'asc' }])
+      .select('u.*'),
+    seatList(db, roomId, settings),
+    topGifters(db, roomId),
+    giftCoinsTo(db, roomId, [room.host_id]),
+    isHost ? seatRequests(db, roomId) : [],
+    isHost ? null : myRequest(db, roomId, viewerId),
+  ]);
   const now = new Date();
   const listeners = [...rows.filter((u) => isVipActive(u, now)), ...rows.filter((u) => !isVipActive(u, now))];
-  return { ...base, listeners: listeners.map((u) => peer(u)) };
+  return {
+    ...serializeRoom(room, host, count, settings),
+    hostGiftCoins: hostCoins.get(room.host_id) ?? 0,
+    seats,
+    seatRequests: requests,
+    myRequest: mine,
+    topGifters: gifters,
+    listeners: listeners.map((u) => peer(u)),
+  };
 }
-
-function roomIdFrom(param) {
-  const id = parseId('room', param);
-  if (!id) throw notFound('Room not found');
-  return id;
-}
-
-const lockRoom = (trx, id) => trx('rooms').where({ id }).forUpdate().first();
-const currentParticipation = (q, roomId, userId) =>
-  q('room_participants').where({ room_id: roomId, user_id: userId }).whereNull('left_at').first();
 
 // Rooms whose host and the viewer have not blocked each other.
 const notBlockedHost = (viewerId) =>
@@ -146,56 +170,75 @@ export async function getRoom(user, idParam) {
     throw notFound('Room not found');
   }
   if (room.status !== 'live') throw notFound('This room has ended');
-  return roomDetail(id);
+  return roomDetail(id, user.id);
 }
 
 // ---------- Host ----------
 
+const noticeField = z.string('notice must be text').trim().max(NOTICE_MAX, `notice can be at most ${NOTICE_MAX} characters`);
+
 export async function createRoom(user, body) {
-  const { name } = parse(
-    z.object({ name: z.string().trim().min(1, 'Room name is required').max(32, 'Room name can be at most 32 characters') }),
+  const { name, notice } = parse(
+    z.object({
+      name: z.string().trim().min(1, 'Room name is required').max(32, 'Room name can be at most 32 characters'),
+      notice: noticeField.nullable().optional(),
+    }),
     body,
   );
   requireReady(user);
+  const clean = notice ? cleanText(notice, await getSettings()) : null;
   const roomId = await withTx(async (trx) => {
     await lockUser(trx, user.id);
     if (await trx('rooms').where({ host_id: user.id, status: 'live' }).first('id')) {
       throw alreadyInCall('You already have a live room');
     }
     if (await hasOpenCall(trx, user.id)) throw alreadyInCall();
-    const [id] = await trx('rooms').insert({ host_id: user.id, name, status: 'live', is_paid: false, created_at: new Date() });
+    const [id] = await trx('rooms').insert({ host_id: user.id, name, notice: clean, status: 'live', is_paid: false, created_at: new Date() });
     await recomputeAvailability(trx, user.id);
     return id;
   });
   joinVoiceRoom(user.id, roomId);
-  return roomObject(roomId);
+  return roomDetail(roomId, user.id);
 }
 
-async function hostRoom(trx, user, roomId) {
-  const room = await lockRoom(trx, roomId);
-  if (!room) throw notFound('Room not found');
-  if (room.host_id !== user.id) throw forbidden('Only the host of this room can do this');
-  return room;
+// PATCH /rooms/:id { notice }: the host changes the pinned notice (null or "" clears it).
+// Everyone in the room gets room.updated with the new notice.
+export async function updateRoom(user, idParam, body) {
+  const roomId = roomIdFrom(idParam);
+  const { notice } = parse(z.object({ notice: noticeField.nullable() }), body);
+  const settings = await getSettings();
+  const clean = notice ? cleanText(notice, settings) : null;
+  const room = await withTx(async (trx) => {
+    const r = await hostRoom(trx, user, roomId, { live: true });
+    await trx('rooms').where({ id: roomId }).update({ notice: clean });
+    return { ...r, notice: clean };
+  });
+  emitToVoiceRoom(roomId, 'room.updated', roomUpdate(room, settings));
+  return roomDetail(roomId, user.id);
 }
 
 export async function removeListener(user, idParam, userIdParam) {
   const roomId = roomIdFrom(idParam);
   const target = parseId('usr', userIdParam);
   if (!target) throw notFound('Listener not found');
-  const count = await withTx(async (trx) => {
+  const { count, released } = await withTx(async (trx) => {
     const room = await hostRoom(trx, user, roomId);
     if (room.status !== 'live') throw roomEnded();
+    await lockUser(trx, target);
     const p = await currentParticipation(trx, roomId, target);
     if (!p) throw notFound('This user is not in the room');
     await trx('room_participants').where({ id: p.id }).update({ left_at: new Date(), removed: true });
-    return listenerCount(trx, roomId);
+    return { released: await releaseStage(trx, target, [roomId]), count: await listenerCount(trx, roomId) };
   });
+  const gone = await db('users').where({ id: target }).first();
   emitToVoiceRoom(roomId, 'room.listener_left', {
     roomId: toId('room', roomId),
     userId: toId('usr', target),
+    user: gone ? peer(gone) : null,
     listenerCount: count,
     removed: true,
   });
+  await announceRelease(target, released);
   leaveVoiceRoom(target, roomId);
   return { ok: true, listenerCount: count };
 }
@@ -204,6 +247,7 @@ async function closeRoom(trx, room) {
   const now = new Date();
   await trx('rooms').where({ id: room.id }).update({ status: 'ended', ended_at: now });
   await trx('room_participants').where({ room_id: room.id }).whereNull('left_at').update({ left_at: now });
+  await clearStage(trx, room.id);
   await recomputeAvailability(trx, room.host_id);
 }
 
@@ -227,25 +271,32 @@ export async function endRoom(user, idParam) {
 
 // ---------- Listener ----------
 
+// Leaves the account's rooms (all, or all but one) and frees its seats there. Call with the
+// account row locked. Returns what announceLeft needs.
 async function leaveRoomsOf(trx, userId, exceptRoomId = null) {
   const q = trx('room_participants').where({ user_id: userId }).whereNull('left_at');
   if (exceptRoomId) q.whereNot('room_id', exceptRoomId);
   const rows = await q.select('id', 'room_id');
-  if (!rows.length) return [];
-  await trx('room_participants').whereIn('id', rows.map((r) => r.id)).update({ left_at: new Date() });
-  return [...new Set(rows.map((r) => r.room_id))];
+  const roomIds = [...new Set(rows.map((r) => r.room_id))];
+  if (rows.length) await trx('room_participants').whereIn('id', rows.map((r) => r.id)).update({ left_at: new Date() });
+  const released = roomIds.length ? await releaseStage(trx, userId, roomIds) : { seatRooms: [], requestRooms: [] };
+  return { roomIds, released };
 }
 
-async function announceLeft(roomIds, userId) {
+async function announceLeft({ roomIds, released }, userId) {
+  if (!roomIds.length) return;
+  const u = await db('users').where({ id: userId }).first();
   for (const roomId of roomIds) {
     emitToVoiceRoom(roomId, 'room.listener_left', {
       roomId: toId('room', roomId),
       userId: toId('usr', userId),
+      user: u ? peer(u) : null,
       listenerCount: await listenerCount(db, roomId),
       removed: false,
     });
     leaveVoiceRoom(userId, roomId);
   }
+  await announceRelease(userId, released);
 }
 
 export async function joinRoom(user, idParam) {
@@ -263,7 +314,7 @@ export async function joinRoom(user, idParam) {
     if (room.status !== 'live') throw roomEnded();
     if (room.host_id === user.id) throw forbidden('You are the host of this room');
     // Already inside: nothing changes and nothing is charged.
-    if (await currentParticipation(trx, roomId, user.id)) return { joined: false, left: [], charged: 0, balance: me.coin_balance };
+    if (await currentParticipation(trx, roomId, user.id)) return { joined: false, left: null, charged: 0, balance: me.coin_balance };
     const removed = await trx('room_participants').where({ room_id: roomId, user_id: user.id, removed: true }).first('id');
     if (removed) throw forbidden('The host removed you from this room');
     if (await isBlockedEitherWay(trx, user.id, room.host_id)) throw userBlocked('You cannot join this room');
@@ -290,6 +341,7 @@ export async function joinRoom(user, idParam) {
       platform_share: platform,
       joined_at: new Date(),
     });
+    await addRoomEntry(trx, { room_id: roomId, user_id: user.id, type: 'join' });
     let balance = me.coin_balance;
     if (fee > 0) {
       // Saved first, then charged. If the debit fails the whole join rolls back.
@@ -317,37 +369,48 @@ export async function joinRoom(user, idParam) {
     const fresh = await db('users').where({ id: user.id }).first();
     emitToVoiceRoom(roomId, 'room.listener_joined', {
       roomId: toId('room', roomId),
+      // user and listener are the same object (listener: older apps).
+      user: peer(fresh),
       listener: peer(fresh),
       listenerCount: await listenerCount(db, roomId),
     });
   }
-  return { ...(await roomDetail(roomId)), coinsCharged: result.charged, coinBalance: result.balance };
+  return { ...(await roomDetail(roomId, user.id)), coinsCharged: result.charged, coinBalance: result.balance };
 }
 
 export async function leaveRoom(user, idParam) {
   const roomId = roomIdFrom(idParam);
   if (!(await db('rooms').where({ id: roomId }).first('id'))) throw notFound('Room not found');
   const left = await withTx(async (trx) => {
+    await lockUser(trx, user.id);
     const p = await currentParticipation(trx, roomId, user.id);
-    if (!p) return false;
+    if (!p) return null;
     await trx('room_participants').where({ id: p.id }).update({ left_at: new Date() });
-    return true;
+    return { roomIds: [roomId], released: await releaseStage(trx, user.id, [roomId]) };
   });
-  if (left) await announceLeft([roomId], user.id);
+  if (left) await announceLeft(left, user.id);
   return { ok: true };
 }
 
-// Agora connection details for a voice room. role "host" publishes (broadcaster); "audience"
-// (listeners) gets a subscriber token: it cannot publish once Agora co-host authentication is on.
+// Agora connection details for a voice room. role "host" and "speaker" (someone on a stage seat)
+// get a publisher token; "audience" (other listeners) a subscriber token, which cannot publish once
+// Agora co-host authentication is on. The Agora user account (uid, account) is the SJoy user id.
+// After room.seats puts the app on a seat (or takes it off), it asks again for the new role.
 export async function roomRtc(user, idParam) {
   const roomId = roomIdFrom(idParam);
   const room = await db('rooms').where({ id: roomId }).first();
   if (!room) throw notFound('Room not found');
   if (room.status !== 'live') throw roomEnded();
-  const isHost = room.host_id === user.id;
-  if (!isHost && !(await currentParticipation(db, roomId, user.id))) throw forbidden('Join the room first');
-  const { expiresAt, ...rest } = rtcCredentials(toId('room', roomId), toId('usr', user.id), isHost ? 'publisher' : 'subscriber');
-  return { ...rest, role: isHost ? 'host' : 'audience', expiresAt };
+  let role = 'host';
+  let seat = null;
+  if (room.host_id !== user.id) {
+    if (!(await currentParticipation(db, roomId, user.id))) throw forbidden('Join the room first');
+    const s = await seatOf(db, roomId, user.id);
+    seat = s ? s.seat_index : null;
+    role = s ? 'speaker' : 'audience';
+  }
+  const { expiresAt, ...rest } = rtcCredentials(toId('room', roomId), toId('usr', user.id), role === 'audience' ? 'subscriber' : 'publisher');
+  return { ...rest, account: rest.uid, role, seat, expiresAt };
 }
 
 // ---------- Gifts ----------
@@ -357,13 +420,21 @@ export async function listGifts() {
   return { items: rows.map(serializeGift) };
 }
 
-const serializeGift = (g) => ({ id: toId('gft', g.id), name: g.name, icon: g.icon, priceCoins: g.price_coins, isActive: !!g.is_active });
+const giftSchema = z.object({
+  giftId: z.string('giftId is required').min(1, 'giftId is required'),
+  // Who gets it: the room host (the default) or an approved host on a stage seat.
+  recipientId: z.string('recipientId must be text').min(1, 'recipientId is invalid').nullable().optional(),
+  count: z.number('count must be a number').int('count must be a whole number').min(1, 'count must be 1 to 99').max(99, 'count must be 1 to 99').optional(),
+});
 
+// The host and listeners can send; the recipient earns the host share of price x count.
 export async function sendGift(user, idParam, body) {
   const roomId = roomIdFrom(idParam);
-  const { giftId } = parse(z.object({ giftId: z.string().min(1, 'giftId is required') }), body);
+  const { giftId, recipientId, count = 1 } = parse(giftSchema, body);
   const gid = parseId('gft', giftId);
   if (!gid) throw validation('giftId is invalid');
+  const rid = recipientId ? parseId('usr', recipientId) : null;
+  if (recipientId && !rid) throw validation('recipientId is invalid');
   requireReady(user);
   const settings = await getSettings();
 
@@ -371,47 +442,66 @@ export async function sendGift(user, idParam, body) {
     const room = await lockRoom(trx, roomId);
     if (!room) throw notFound('Room not found');
     if (room.status !== 'live') throw roomEnded();
-    if (!(await currentParticipation(trx, roomId, user.id))) throw forbidden('Only listeners inside this room can send gifts');
+    if (room.host_id !== user.id && !(await currentParticipation(trx, roomId, user.id))) {
+      throw forbidden('Only people inside this room can send gifts');
+    }
+    const to = rid ?? room.host_id;
+    if (to === user.id) throw validation('You cannot send a gift to yourself');
+    if (to !== room.host_id) {
+      const onSeat = await seatOf(trx, roomId, to);
+      const u = onSeat ? await trx('users').where({ id: to }).first('host_verification', 'status') : null;
+      if (u?.host_verification !== 'approved' || u.status !== 'active') {
+        throw validation('Gifts go to the room host or to a host on a seat');
+      }
+    }
     const gift = await trx('gifts').where({ id: gid, is_active: true }).first();
     if (!gift) throw validation('This gift is not available');
 
-    const { host, platform } = splitShare(gift.price_coins, settings.hostSharePercent);
+    const total = gift.price_coins * count;
+    const title = count > 1 ? `Gift: ${gift.name} x${count}` : `Gift: ${gift.name}`;
+    const { host, platform } = splitShare(total, settings.hostSharePercent);
     const [sendId] = await trx('gift_sends').insert({
       room_id: roomId,
       gift_id: gift.id,
       sender_id: user.id,
-      host_id: room.host_id,
-      price_coins: gift.price_coins,
+      host_id: to,
+      price_coins: total,
+      quantity: count,
       host_share: host,
       platform_share: platform,
       created_at: new Date(),
     });
-    const balance = await debitCoins(trx, user.id, gift.price_coins, {
-      type: 'gift',
-      title: `Gift: ${gift.name}`,
-      refType: 'gift_send',
-      refId: sendId,
-      key: `gift:${sendId}`,
-    });
-    await creditEarnings(trx, room.host_id, host, {
-      type: 'gift_earn',
-      title: `Gift: ${gift.name}`,
-      refType: 'gift_send',
-      refId: sendId,
-      key: `gift:${sendId}:earn`,
-    });
-    return { gift, balance, hostId: room.host_id, hostEarnings: host };
+    const balance = await debitCoins(trx, user.id, total, { type: 'gift', title, refType: 'gift_send', refId: sendId, key: `gift:${sendId}` });
+    await creditEarnings(trx, to, host, { type: 'gift_earn', title, refType: 'gift_send', refId: sendId, key: `gift:${sendId}:earn` });
+    const messageId = await addRoomEntry(trx, { room_id: roomId, user_id: user.id, type: 'gift', gift_id: gift.id, quantity: count, recipient_id: to });
+    return { gift, total, balance, recipientId: to, hostEarnings: host, messageId };
   });
 
   const gift = serializeGift(result.gift);
-  const sender = await db('users').where({ id: user.id }).first();
+  const [users, gifters, seats, received] = await Promise.all([
+    loadUsers(db, [user.id, result.recipientId]),
+    topGifters(db, roomId),
+    seatList(db, roomId, settings),
+    giftCoinsTo(db, roomId, [result.recipientId]),
+  ]);
+  const recipient = users.get(result.recipientId);
   emitToVoiceRoom(roomId, 'room.gift', {
     roomId: toId('room', roomId),
+    // The same id as the gift entry in GET /rooms/:id/messages.
+    id: toId('rmsg', result.messageId),
     gift,
-    sender: peer(sender),
-    hostId: toId('usr', result.hostId),
+    count,
+    totalCoins: result.total,
+    fullScreen: result.total >= FULL_SCREEN_COINS || !!result.gift.animation_url,
+    sender: peer(users.get(user.id)),
+    recipient: recipient ? peer(recipient) : null,
+    // The recipient's id (the room host unless the gift went to a host on a seat).
+    hostId: toId('usr', result.recipientId),
+    recipientGiftCoins: received.get(result.recipientId) ?? 0,
+    topGifters: gifters,
+    seats,
   });
-  return { gift, coinsCharged: result.gift.price_coins, coinBalance: result.balance, hostEarningsCredited: result.hostEarnings };
+  return { gift, count, coinsCharged: result.total, coinBalance: result.balance, hostEarningsCredited: result.hostEarnings };
 }
 
 // ---------- System ----------
@@ -471,7 +561,10 @@ export async function closeEmptyRooms(now = new Date()) {
 // Leave rooms as listener and end rooms as host: socket gone for too long (host_left), suspended or
 // blocked by an admin (admin_closed), or the account deleted (host_ended).
 export async function dropUserFromRooms(userId, reason = 'host_left') {
-  const left = await withTx((trx) => leaveRoomsOf(trx, userId));
+  const left = await withTx(async (trx) => {
+    await lockUser(trx, userId);
+    return leaveRoomsOf(trx, userId);
+  });
   await announceLeft(left, userId);
   const live = await db('rooms').where({ host_id: userId, status: 'live' }).pluck('id');
   for (const roomId of live) await forceEndRoom(roomId, { reason });

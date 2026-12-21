@@ -16,6 +16,8 @@ const PERMISSIONS = Object.freeze({
   'users.status': ['super_admin', 'moderator'],
   'hosts.view': ALL,
   'hosts.review': ['super_admin', 'moderator'],
+  // Boosting a host up the For you and Popular lists.
+  'hosts.boost': ['super_admin', 'moderator'],
   // Identity and age-proof files. Every view is written to the audit log.
   'kyc.documents': ['super_admin', 'moderator'],
   'audit.view': ['super_admin'],
@@ -39,6 +41,8 @@ const PERMISSIONS = Object.freeze({
   'coins.adjust': ['super_admin', 'finance'],
   // Turning a user's VIP membership on (free days) or off by hand.
   'vip.manage': ['super_admin', 'finance'],
+  // Giving a user a picture frame (king, queen, vip) or taking it away.
+  'users.frame': ['super_admin', 'finance'],
   // Making a live voice room free or paid (at the one standard entry fee).
   'rooms.entry': ['super_admin', 'moderator'],
   // Terms, Privacy Policy, Community Guidelines, Host Agreement and Delete Account pages.

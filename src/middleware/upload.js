@@ -1,3 +1,4 @@
+import os from 'node:os';
 import multer from 'multer';
 
 export const MB = 1024 * 1024;
@@ -12,4 +13,9 @@ export function uploadFields(fields, maxBytes) {
     storage: multer.memoryStorage(),
     limits: { fileSize: maxBytes, files: fields.length, fields: 10 },
   }).fields(fields.map((name) => ({ name, maxCount: 1 })));
+}
+
+// Big files (host videos) go to a temp file instead of memory: req.file.path. The service deletes it.
+export function uploadToDisk(field, maxBytes) {
+  return multer({ storage: multer.diskStorage({ destination: os.tmpdir() }), limits: { fileSize: maxBytes, files: 1, fields: 10 } }).single(field);
 }

@@ -39,3 +39,16 @@ export const offerExpired = (m = 'This match offer has expired') => new AppError
 export const tooManyRequests = (m = 'Too many requests. Please try again later.') =>
   new AppError(429, 'TOO_MANY_REQUESTS', m);
 export const invalidCredentials = () => new AppError(401, 'INVALID_CREDENTIALS', 'Wrong email or password');
+
+// Host media (gallery photos and cover video).
+export const mediaLimit = (m) => new AppError(409, 'MEDIA_LIMIT', m);
+export const videoTooLong = (max) => new AppError(400, 'VIDEO_TOO_LONG', `The video can be at most ${max} seconds`);
+export const unsupportedFormat = (m) => new AppError(400, 'UNSUPPORTED_FORMAT', m);
+export const videoUnavailable = () =>
+  new AppError(503, 'VIDEO_PROCESSING_UNAVAILABLE', 'Videos cannot be processed on the server right now. Try again later.');
+// Call ratings.
+export const alreadyRated = () => new AppError(409, 'ALREADY_RATED', 'You already rated this call');
+export const callTooShort = (min) => new AppError(400, 'CALL_TOO_SHORT', `Only calls of at least ${min} seconds can be rated`);
+// Room chat.
+export const chatMuted = () => new AppError(403, 'CHAT_MUTED', 'SJoy muted you in this room chat');
+export const messageBlocked = (m) => new AppError(400, 'MESSAGE_BLOCKED', m);

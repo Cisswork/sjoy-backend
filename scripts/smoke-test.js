@@ -661,7 +661,8 @@ async function main() {
   const giftEv = await sH.waitFor('room.gift', (p) => p.roomId === room.body.id);
   check('room got room.gift', giftEv?.sender?.id === A.id && giftEv.hostId === H.id && giftEv.gift?.id === g.id, giftEv);
   check('non-listener gift -> 403', code(await api('POST', `/rooms/${room.body.id}/gifts`, { token: C.token, body: { giftId: g.id } })) === 'FORBIDDEN');
-  check('host cannot gift -> 403', code(await api('POST', `/rooms/${room.body.id}/gifts`, { token: H.token, body: { giftId: g.id } })) === 'FORBIDDEN');
+  // The host may gift a host on a seat, but not themselves (the default recipient is the room host).
+  check('host cannot gift themselves -> 400', code(await api('POST', `/rooms/${room.body.id}/gifts`, { token: H.token, body: { giftId: g.id } })) === 'VALIDATION');
   check('unknown gift -> 400', code(await api('POST', `/rooms/${room.body.id}/gifts`, { token: A.token, body: { giftId: 'gft_999999' } })) === 'VALIDATION');
   const hostRtc = await api('POST', `/rooms/${room.body.id}/rtc`, { token: H.token });
   check('room rtc host = host', hostRtc.body.role === 'host' && rtcOk(hostRtc.body, room.body.id, H.id), shortRtc(hostRtc.body));

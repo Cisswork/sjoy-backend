@@ -2,7 +2,7 @@
 // balances and internal fields, so never send them to the apps.
 import { toId, PREFIX } from '../../lib/ids.js';
 import { mediaUrl } from '../../lib/files.js';
-import { iso, isVipActive } from '../serializers.js';
+import { iso, isVipActive, ratingOf, languagesOf } from '../serializers.js';
 
 // A deleted account frees its number, so the panel shows the number it had (deleted_phone).
 // 180 days after the deletion the number is removed (eraseDeletedAccounts): then null.
@@ -30,6 +30,17 @@ export function adminUser(u) {
     availability: u.availability,
     coinBalance: u.coin_balance,
     earningsBalance: u.earnings_balance,
+    // Level from lifetime coins spent + earned (updated every 15 minutes).
+    level: u.level ?? 0,
+    // Set by an admin (king, queen, vip), or null. A VIP member without one shows the vip frame in the app.
+    frame: u.frame ?? null,
+    // Host ranking: average call rating (null before the first), Popular score, admin boost.
+    rating: ratingOf(u),
+    ratingCount: u.rating_count ?? 0,
+    popularityScore: Number(u.popularity_score ?? 0),
+    isBoosted: !!u.is_boosted,
+    boost: u.boost ?? 0,
+    hostApprovedAt: iso(u.host_approved_at),
     createdAt: iso(u.created_at),
   };
 }
@@ -39,6 +50,7 @@ export function adminUserDetail(u) {
     ...adminUser(u),
     bio: u.bio,
     gender: u.gender ?? null,
+    languages: languagesOf(u),
     ageConfirmed: !!u.age_confirmed,
     ageConfirmedAt: iso(u.age_confirmed_at),
     hostOnlinePref: !!u.host_online_pref,
@@ -106,6 +118,7 @@ export function adminRoom(r, users, listenerCount) {
     status: r.status,
     isPaid: !!r.is_paid,
     host: userRef(r.host_id, users),
+    notice: r.notice || null,
     listenerCount,
     durationSeconds: seconds(r.created_at, r.ended_at),
     createdAt: iso(r.created_at),

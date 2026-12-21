@@ -14,6 +14,8 @@ import { markOrderPaid, markOrderFailed, expirePendingOrders, syncRazorpayOrders
 import { setRoomPaid, closeEmptyRooms, announceRoomSettings } from '../services/rooms.js';
 import { settlePayout } from '../services/earnings.js';
 import { getSettings, updateSettings, publicConfig } from '../services/settings.js';
+import { activeBanners } from '../services/banners.js';
+import { recomputeRanking } from '../services/ranking.js';
 import { endUserActivity } from '../services/presence.js';
 import { disconnectUser } from '../services/realtime.js';
 import { eraseDeletedAccounts } from '../services/accountErase.js';
@@ -102,6 +104,7 @@ router.post('/jobs/erase-deleted-accounts', async (req, res) => res.json({ erase
 router.post('/jobs/expire-pending-orders', async (req, res) => res.json({ expired: await expirePendingOrders(asOfDate(req.body)) }));
 router.post('/jobs/sync-razorpay-orders', async (req, res) => res.json({ paid: await syncRazorpayOrders(asOfDate(req.body)) }));
 router.post('/jobs/close-empty-rooms', async (req, res) => res.json({ closed: await closeEmptyRooms(asOfDate(req.body)) }));
+router.post('/jobs/ranking', async (req, res) => res.json(await recomputeRanking(asOfDate(req.body))));
 router.post('/jobs/cleanup-notifications', async (req, res) => res.json({ deleted: await cleanupNotifications(asOfDate(req.body)) }));
 
 const settingsSchema = z
@@ -116,6 +119,11 @@ const settingsSchema = z
     roomEntryFeeCoins: z.number().int().positive().nullable(),
     roomListenerLimit: z.number().int().min(2).max(10000).nullable(),
     roomVipSeats: z.number().int().min(0).max(10000),
+    newHostDays: z.number().int().min(1).max(90),
+    ratingMinCallSeconds: z.number().int().min(0).max(3600),
+    hostMaxPhotos: z.number().int().min(1).max(20),
+    coverVideoMaxSeconds: z.number().int().min(5).max(60),
+    roomStageSeats: z.number().int().min(1).max(30),
   })
   .partial()
   .strict();
@@ -127,7 +135,7 @@ router.patch('/config', async (req, res) => {
   await updateSettings(patch);
   const after = await getSettings();
   await announceRoomSettings(before, after);
-  res.json(publicConfig(after, legalLinks()));
+  res.json(publicConfig(after, legalLinks(), await activeBanners()));
 });
 
 export default router;

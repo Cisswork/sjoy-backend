@@ -13,16 +13,17 @@ import { lockUser, chargeCallMinute } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
 import { isBlockedEitherWay } from './blocks.js';
 import { hasOpenCall, callViews, rtcFor } from './calls.js';
-import { peer } from './serializers.js';
+import { hostCard } from './hosts.js';
 import { emitToUser } from './realtime.js';
 
 const ACTIVE_SEARCH = ['searching', 'offered'];
 
-function offerPayload(offer, host, rate, now) {
+// host: the full host object (photos, cover video, rating, level...), like the host list.
+async function offerPayload(offer, host, rate, now) {
   return {
     status: 'offered',
     offerId: toId('off', offer.id),
-    host: peer(host),
+    host: await hostCard(host),
     ratePerMinute: rate,
     expiresInSeconds: Math.max(0, Math.ceil((new Date(offer.expires_at) - now) / 1000)),
   };

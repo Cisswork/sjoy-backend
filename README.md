@@ -102,6 +102,10 @@ Covers auth, profile, host apply/approve, call billing, reject/cancel/missed,
 low-balance auto-end, chat + voice notes (signed links), block, rooms + paid entry + gifts, match, VIP, payouts,
 reports, suspension (ends the live call), refresh/logout, and socket events. It creates throwaway accounts.
 
+`npm run smoke:wejoy` (same server running) covers host photos and cover video with admin review (needs ffmpeg,
+which `npm install` brings), call ratings, the home feeds and popularity, boost, stage seats, room chat and its moderation,
+gifts to a host on a seat, the notice, levels and frames, uploads, banners and the new settings.
+
 `npm run smoke:admin` (same server running) covers the admin API. It covers login and lock-out, sessions,
 the Support and Moderator limits, user search and the detail tabs, suspend/block/reactivate (the app then gets
 `ACCOUNT_SUSPENDED`), KYC approve/reject, document access, the dashboard, payouts (who sees bank details, paid
@@ -121,6 +125,9 @@ and puts it back.
   PM2 cluster mode or several instances need a Socket.IO Redis adapter first.
 - Back up `storage/private` (KYC documents, voice notes) together with the database.
 - `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE` set (see below), or calls have no audio/video.
+- ffmpeg for host cover videos: `npm ci` installs the `ffmpeg-static` binary (an optional dependency). If that download is
+  blocked, `apt install ffmpeg` or set `FFMPEG_PATH`. Without it, photo uploads work and video uploads give `VIDEO_PROCESSING_UNAVAILABLE`.
+- Back up `uploads/` (avatars, host photos and videos, banner and gift files) together with the database.
 
 ## Voice and video (Agora)
 

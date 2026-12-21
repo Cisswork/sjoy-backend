@@ -29,9 +29,13 @@ import {
   endRoom,
   listGifts,
   sendGift,
+  updateRoom,
 } from '../services/rooms.js';
+import { requestSeat, cancelSeatRequest, approveSeat, leaveSeat, muteSeat, removeFromSeat, lockSeat } from '../services/roomStage.js';
+import { listRoomMessages, postRoomMessage } from '../services/roomChat.js';
 import { listPackages, createOrder, getOrder, cancelOrder, confirmOrder, wallet, walletLedger, vipStatus, createVipOrder } from '../services/payments.js';
 import { createReport } from '../services/reports.js';
+import { rateCall } from '../services/ratings.js';
 
 const router = Router();
 router.use(requireActive);
@@ -48,6 +52,8 @@ const limit = {
   match: perUser(60, MINUTE),
   room: perUser(30, MINUTE),
   gift: perUser(60, MINUTE),
+  seat: perUser(60, MINUTE),
+  roomChat: perUser(40, MINUTE),
   order: perUser(20, HOUR),
   cancelOrder: perUser(60, HOUR),
   confirmOrder: perUser(60, HOUR),
@@ -89,6 +95,8 @@ router.get('/calls/:id', async (req, res) => res.json(await getCall(req.user, re
 router.post('/calls/:id/cancel', async (req, res) => res.json(await cancelCall(req.user, req.params.id)));
 router.post('/calls/:id/end', async (req, res) => res.json(await endCall(req.user, req.params.id)));
 router.post('/calls/:id/rtc', async (req, res) => res.json(await callRtc(req.user, req.params.id)));
+// The caller rates the host once, after a call of at least ratingMinCallSeconds.
+router.post('/calls/:id/rating', limit.call, async (req, res) => res.json(await rateCall(req.user, req.params.id, req.body)));
 router.post('/calls/:id/accept', requireHost, async (req, res) => res.json(await acceptCall(req.user, req.params.id)));
 router.post('/calls/:id/reject', requireHost, async (req, res) => res.json(await rejectCall(req.user, req.params.id)));
 
@@ -112,6 +120,24 @@ router.post('/rooms/:id/listeners/:userId/remove', async (req, res) =>
 );
 // No requireHost: only the room's own host gets past hostRoom (FORBIDDEN for anyone else).
 router.post('/rooms/:id/end', async (req, res) => res.json(await endRoom(req.user, req.params.id)));
+router.patch('/rooms/:id', limit.room, async (req, res) => res.json(await updateRoom(req.user, req.params.id, req.body)));
+// Stage seats. The host approves, mutes, removes and locks; a listener asks, cancels and leaves.
+router.post('/rooms/:id/seats/request', limit.seat, async (req, res) => res.json(await requestSeat(req.user, req.params.id, req.body)));
+router.post('/rooms/:id/seats/request/cancel', limit.seat, async (req, res) => res.json(await cancelSeatRequest(req.user, req.params.id)));
+router.post('/rooms/:id/seats/approve', limit.seat, async (req, res) => res.json(await approveSeat(req.user, req.params.id, req.body)));
+router.post('/rooms/:id/seats/leave', limit.seat, async (req, res) => res.json(await leaveSeat(req.user, req.params.id)));
+router.post('/rooms/:id/seats/:seat/mute', limit.seat, async (req, res) =>
+  res.json(await muteSeat(req.user, req.params.id, req.params.seat, req.body)),
+);
+router.post('/rooms/:id/seats/:seat/remove', limit.seat, async (req, res) =>
+  res.json(await removeFromSeat(req.user, req.params.id, req.params.seat)),
+);
+router.post('/rooms/:id/seats/:seat/lock', limit.seat, async (req, res) =>
+  res.json(await lockSeat(req.user, req.params.id, req.params.seat, req.body)),
+);
+// Room chat: newest first, 50 a page; at most one message a second.
+router.get('/rooms/:id/messages', async (req, res) => res.json(await listRoomMessages(req.user, req.params.id, req.query)));
+router.post('/rooms/:id/messages', limit.roomChat, async (req, res) => res.json(await postRoomMessage(req.user, req.params.id, req.body)));
 
 // Gifts, coins, wallet, VIP
 router.get('/gifts', async (req, res) => res.json(await listGifts()));

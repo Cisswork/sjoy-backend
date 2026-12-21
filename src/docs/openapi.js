@@ -39,10 +39,18 @@ export const ERRORS = {
   VIP_SEATS_ONLY: [409, 'Room join: only the seats kept for VIP members are free, and you are not VIP. Offer VIP (GET /vip)'],
   PAYOUT_PENDING: [409, 'Account deletion: a payout request is still waiting; try again once it is paid or rejected'],
   OFFER_EXPIRED: [409, 'Match offer expired, was used, or the host left'],
+  MEDIA_LIMIT: [409, 'Host media: hostMaxPhotos photos already (pending and approved count), or a video is already waiting for review'],
+  VIDEO_TOO_LONG: [400, 'Host media: the video is longer than coverVideoMaxSeconds (+1 s)'],
+  UNSUPPORTED_FORMAT: [400, 'Host media: not a JPEG/PNG/WebP photo, or not a video the server can read (MP4, MOV, 3GP, WebM, MKV)'],
+  ALREADY_RATED: [409, 'This call was already rated. Close the rating sheet'],
+  CALL_TOO_SHORT: [400, 'The call was shorter than ratingMinCallSeconds, so it cannot be rated'],
+  CHAT_MUTED: [403, 'SJoy muted this account in this room\'s chat'],
+  MESSAGE_BLOCKED: [400, 'Room chat: the text has a phone number or a link'],
   TOO_MANY_REQUESTS: [429, 'Rate limit hit, or 5 wrong OTP attempts'],
   INTERNAL: [500, 'Server error'],
   PAYMENT_PROVIDER_ERROR: [502, 'Razorpay could not be reached to start the payment; the order failed, nothing was charged. Try again'],
   SMS_NOT_CONFIGURED: [503, 'Production only: SMS provider not set up yet'],
+  VIDEO_PROCESSING_UNAVAILABLE: [503, 'Host media: the server has no ffmpeg to process videos (photos still work)'],
 };
 
 // ---------- Small schema helpers ----------
@@ -111,6 +119,9 @@ const schemas = {
         description: 'Hosts only. "busy" is set by the server during a call or a live room',
       }),
       coinBalance: int(250),
+      level: int(3, { description: 'From lifetime coins spent plus earned: level n needs 50 x n x n coins (1 = 50, 10 = 5,000, 30 = 45,000). Updated every 15 minutes' }),
+      frame: { type: ['string', 'null'], enum: ['king', 'queen', 'vip', null], example: null, description: 'Border around the picture: king or queen (given by SJoy), vip (given by SJoy, or any active VIP member), null = none. The app adds its own ring from level 30' },
+      languages: arr(str('Hindi'), { description: 'Languages the user speaks (PATCH /me); [] when not given. Shown on host cards' }),
       termsAcceptedVersion: intOrNull(1, { description: 'Version of the Terms & Conditions this account accepted; null for accounts from before the Terms existed' }),
       termsAcceptedAt: timeOrNull('2026-12-11T06:30:00.000Z'),
       mustAcceptTerms: bool(false, {
@@ -127,8 +138,10 @@ const schemas = {
       displayName: str('Maya'),
       avatarUrl: str('https://sjoybackend.cyberimpulses.com/uploads/avatars/9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d.png'),
       isVip: bool(false),
+      level: int(3, { description: 'From lifetime coins spent plus earned: level n needs 50 x n x n coins (1 = 50, 10 = 5,000, 30 = 45,000). Updated every 15 minutes' }),
+      frame: { type: ['string', 'null'], enum: ['king', 'queen', 'vip', null], example: null, description: 'Border around the picture: king or queen (given by SJoy), vip (given by SJoy, or any active VIP member), null = none. The app adds its own ring from level 30' },
     },
-    { description: 'Another user as others see them (no phone, no balance).' },
+    { description: 'Another user as others see them (no phone, no balance). The "User" of rooms, chat and gifts.' },
   ),
   BlockedUser: obj(
     {
@@ -144,7 +157,7 @@ const schemas = {
     {
       id: id('ntf', 41),
       type: oneOfStr(
-        ['call.missed', 'host.approved', 'host.rejected', 'payout.paid', 'payout.rejected', 'wallet.credit', 'vip', 'account.status', 'account.warning', 'report.reviewed', 'support.reply', 'support.closed', 'announcement', 'test'],
+        ['call.missed', 'host.approved', 'host.rejected', 'payout.paid', 'payout.rejected', 'wallet.credit', 'vip', 'account.status', 'account.warning', 'report.reviewed', 'support.reply', 'support.closed', 'announcement', 'media.rejected', 'test'],
         'call.missed',
         { description: 'Same as the push data.type. Treat an unknown type as "open nothing"' },
       ),
@@ -177,6 +190,8 @@ const schemas = {
     displayName: str('Maya'),
     avatarUrl: str(''),
     isVip: bool(false),
+    level: int(0),
+    frame: { type: ['string', 'null'], enum: ['king', 'queen', 'vip', null], example: null },
     availability: oneOfStr(['online', 'offline', 'busy'], 'online'),
   }),
   HostItem: obj(
@@ -192,6 +207,19 @@ const schemas = {
       isVip: bool(false),
       isHost: bool(true),
       isFavorite: bool(false, { description: 'You saved this host (heart). Change with POST / DELETE /hosts/{id}/favorite' }),
+      rating: { type: ['number', 'null'], example: 4.6, description: 'Average call rating, one decimal; null = no rating yet (show "New")' },
+      ratingCount: int(28),
+      hostApprovedAt: timeOrNull('2026-12-15T09:00:00.000Z', { description: 'When SJoy approved the host. The New tab: within newHostDays (GET /config)' }),
+      popularityScore: { type: 'number', example: 63.4, description: '0-100 (plus an admin boost up to 20), updated every 15 minutes from the last 30 days: rating 30, paid minutes 25, repeat callers 15, answered calls 15, gift coins 10, accept rate 5' },
+      level: int(12),
+      languages: arr(str('Hindi'), { description: '[] when not given' }),
+      isBoosted: bool(false, { description: 'Pushed up by SJoy: comes first in For you and Popular' }),
+      frame: { type: ['string', 'null'], enum: ['king', 'queen', 'vip', null], example: 'queen' },
+      photos: arr(str('https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg'), {
+        description: 'Approved gallery photos in the host\'s order, at most hostMaxPhotos; [0] is the main photo. [] when none (use avatarUrl)',
+      }),
+      coverVideoUrl: strOrNull('https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.mp4', { description: 'Approved cover video (720p H.264 MP4, at most coverVideoMaxSeconds); null when none' }),
+      coverThumbUrl: strOrNull('https://sjoybackend.cyberimpulses.com/uploads/host-media/5/9f8e7d.jpg', { description: 'Poster frame of the cover video; null when none' }),
     },
     { description: 'Call rates are the same for every host: show voiceCoinsPerMinute / videoCoinsPerMinute from GET /config.' },
   ),
@@ -260,7 +288,7 @@ const schemas = {
       callerId: id('usr', 12),
       calleeId: id('usr', 5),
       coinsCharged: int(8),
-      peer: S('Peer'),
+      peer: S('CallPeer'),
       durationSeconds: int(75),
       endReason: {
         type: ['string', 'null'],
@@ -293,6 +321,46 @@ const schemas = {
     },
   ),
   CallWithRtc: { allOf: [S('Call'), obj({ rtc: S('Rtc') })] },
+  CallPeer: {
+    allOf: [
+      S('Peer'),
+      obj(
+        {
+          rating: { type: ['number', 'null'], example: 4.6 },
+          ratingCount: int(28),
+          hostApprovedAt: timeOrNull('2026-12-15T09:00:00.000Z'),
+          popularityScore: { type: 'number', example: 63.4 },
+          languages: arr(str('Hindi')),
+          isBoosted: bool(false),
+          photos: arr(str('https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg')),
+          coverVideoUrl: strOrNull(null),
+          coverThumbUrl: strOrNull(null),
+        },
+        { optional: ['rating', 'ratingCount', 'hostApprovedAt', 'popularityScore', 'languages', 'isBoosted', 'photos', 'coverVideoUrl', 'coverThumbUrl'] },
+      ),
+    ],
+    description: 'The other person in a call. When that is an approved host it also has the host fields of HostItem (photos and cover video in GET /calls and GET /calls/{id}).',
+  },
+  CallRating: obj({
+    ok: { type: 'boolean', const: true, example: true },
+    stars: int(4),
+    comment: strOrNull('Nice talk'),
+    hostRating: { type: ['number', 'null'], example: 4.5, description: "The host's new average" },
+    hostRatingCount: int(29),
+  }),
+  Media: obj(
+    {
+      id: id('med', 7),
+      kind: oneOfStr(['photo', 'video']),
+      url: str('https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg', { description: 'Photo, or the transcoded 720p MP4 video' }),
+      thumbUrl: str('https://sjoybackend.cyberimpulses.com/uploads/host-media/5/1a2b3c.jpg', { description: 'Video: the poster frame (JPEG). Photo: the photo itself' }),
+      status: oneOfStr(['pending', 'approved', 'rejected'], 'pending', { description: 'Only approved items show to users' }),
+      rejectReason: strOrNull(null, { description: 'Why SJoy rejected it (also sent as a media.rejected push); null otherwise' }),
+      durationSeconds: { type: ['number', 'null'], example: null, description: 'Videos: length in seconds (one decimal)' },
+      createdAt: time('2026-12-21T09:00:00.000Z'),
+    },
+    { description: 'One of your gallery photos or your cover video (host).' },
+  ),
   RoomRtc: obj(
     {
       provider: oneOfStr(['agora', 'pending'], 'agora'),
@@ -300,9 +368,13 @@ const schemas = {
       channel: str('room_3'),
       token: str(TOKEN_EXAMPLE),
       uid: id('usr', 12),
-      role: oneOfStr(['host', 'audience'], 'audience', {
-        description: 'host = the room host: join as broadcaster (publishes the mic). audience = listener: join as audience, never publish.',
+      account: id('usr', 12, { description: 'Same as uid: your Agora user account (your user id)' }),
+      role: oneOfStr(['host', 'speaker', 'audience'], 'audience', {
+        description:
+          'host = the room host and speaker = someone on a stage seat: join as broadcaster (publisher token, mic on unless the seat is muted). ' +
+          'audience = other listeners: join as audience, never publish. After room.seats moves you on or off a seat, ask again and switch the client role.',
       }),
+      seat: intOrNull(null, { description: 'Your stage seat number when role is speaker; otherwise null' }),
       expiresAt: time('2026-12-11T07:30:00.000Z'),
     },
     {
@@ -316,7 +388,7 @@ const schemas = {
   MatchOffered: obj({
     status: { type: 'string', const: 'offered', example: 'offered' },
     offerId: id('off', 9),
-    host: S('Peer'),
+    host: { ...S('HostItem'), description: 'The full host card (photos, cover video, rating, level...). isFavorite is always false here' },
     ratePerMinute: int(6),
     expiresInSeconds: int(20),
   }),
@@ -332,11 +404,60 @@ const schemas = {
     listenerCount: int(4),
     listenerLimit: intOrNull(null, { description: 'Most listeners the room can hold; null = no limit' }),
     vipSeats: int(0, { description: 'Of listenerLimit, the last seats only VIP members can take. Others can join while listenerCount < listenerLimit - vipSeats' }),
+    notice: strOrNull('Be kind, no spam', { description: 'The host\'s pinned announcement (at most 200 characters); null when none' }),
+    seatCount: int(15, { description: 'Stage seats, numbered 0 to seatCount - 1 (roomStageSeats in GET /config)' }),
     host: S('Peer'),
     createdAt: time('2026-12-18T10:00:00.000Z'),
     endedAt: timeOrNull(null, { description: 'null while live' }),
   }),
-  RoomDetail: { allOf: [S('Room'), obj({ listeners: arr(S('Peer'), { description: 'VIP members first, then in the order they joined' }) })] },
+  RoomDetail: {
+    allOf: [
+      S('Room'),
+      obj({
+        hostGiftCoins: int(320, { description: 'Coins of gifts the host received in this room' }),
+        seats: arr(S('Seat'), { description: 'All seatCount stage seats, in order' }),
+        seatRequests: arr(S('SeatRequest'), { description: 'Only for the room host: who asks for a seat, oldest first. [] for everyone else' }),
+        myRequest: { ...orNull(obj({ seat: intOrNull(3, { description: 'The seat asked for; null = any' }), createdAt: time() })), description: 'Your own waiting seat request; null when none (and always for the host)' },
+        topGifters: arr(S('TopGifter'), { description: 'The 3 biggest gift senders in this room, most coins first' }),
+        listeners: arr(S('Peer'), { description: 'VIP members first, then in the order they joined' }),
+      }),
+    ],
+  },
+  Seat: obj(
+    {
+      index: int(0, { description: '0 to seatCount - 1' }),
+      user: { ...orNull(S('Peer')), description: 'Who is on the seat; null when empty' },
+      muted: bool(false, { description: 'The app keeps this speaker\'s mic off' }),
+      mutedByHost: bool(false, { description: 'Muted by the host: the speaker cannot unmute themselves' }),
+      locked: bool(false, { description: 'Locked by the host: nobody can take it (only empty seats are locked)' }),
+      giftCoins: int(30, { description: 'Coins of gifts the person on the seat received in this room (only approved hosts can receive gifts); 0 when empty' }),
+    },
+    { description: 'A stage seat. Someone on a seat speaks (POST /rooms/{id}/rtc gives role speaker).' },
+  ),
+  SeatRequest: obj({ user: S('Peer'), seat: intOrNull(3, { description: 'The seat asked for; null = any free seat' }), createdAt: time() }),
+  TopGifter: obj({ user: S('Peer'), coins: int(150) }),
+  SeatsResult: obj(
+    {
+      seats: arr(S('Seat')),
+      myRequest: { ...orNull(obj({ seat: intOrNull(null), createdAt: time() })), description: 'Seat request and leave routes: your waiting request, or null' },
+      seatRequests: arr(S('SeatRequest'), { description: 'Host routes (approve, remove, lock): the waiting requests' }),
+    },
+    { optional: ['myRequest', 'seatRequests'], description: 'The stage after the change. Everyone in the room also gets room.seats when the seats changed.' },
+  ),
+  RoomMessage: obj(
+    {
+      id: id('rmsg', 51),
+      roomId: id('room', 3),
+      type: oneOfStr(['text', 'gift', 'join', 'system'], 'text', { description: 'Treat an unknown type like system' }),
+      sender: { ...orNull(S('Peer')), description: 'Who wrote it, sent the gift or joined' },
+      text: str('Hello everyone', { description: 'text and system entries; "" for gift and join. Blocked words show as ***' }),
+      gift: { ...orNull(S('Gift')), description: 'gift entries only' },
+      count: int(1, { description: 'gift entries: how many of the gift (1-99)' }),
+      recipient: { ...orNull(S('Peer')), description: 'gift entries: who got it (the room host or a host on a seat)' },
+      createdAt: time('2026-12-21T10:00:00.000Z'),
+    },
+    { description: 'One entry of the room chat.' },
+  ),
   RoomJoined: {
     allOf: [
       S('RoomDetail'),
@@ -346,12 +467,21 @@ const schemas = {
       }),
     ],
   },
-  Gift: obj({ id: id('gft', 1), name: str('Rose'), icon: str('🌹'), priceCoins: int(10), isActive: bool(true, { description: 'Always true here: hidden gifts are not listed' }) }),
+  Gift: obj({
+    id: id('gft', 1),
+    name: str('Rose'),
+    icon: str('🌹', { description: 'An emoji, or an image URL (starts with http): show it as an image then' }),
+    animationUrl: strOrNull(null, { description: 'A Lottie JSON file to play when this gift is sent; null when none' }),
+    priceCoins: int(10),
+    fullScreen: bool(false, { description: 'true when the gift costs 99 coins or more, or has an animation: play it full screen (room.gift also says fullScreen for price x count)' }),
+    isActive: bool(true, { description: 'Always true here: hidden gifts are not listed' }),
+  }),
   GiftSent: obj({
     gift: S('Gift'),
-    coinsCharged: int(10),
+    count: int(1),
+    coinsCharged: int(10, { description: 'priceCoins x count' }),
     coinBalance: int(170),
-    hostEarningsCredited: int(4, { description: "The host's share (hostSharePercent of the price, rounded)" }),
+    hostEarningsCredited: int(4, { description: "The recipient's share (hostSharePercent of the coins, rounded)" }),
   }),
 
   CoinPackage: obj({ id: id('pkg', 2), coins: int(250), priceInr: int(99), isPopular: bool(true) }),
@@ -444,6 +574,19 @@ const schemas = {
     termsVersion: int(1, { description: 'Current Terms version. Account.mustAcceptTerms already compares it for you' }),
     hostAgreementVersion: int(1, { description: 'Current Host Agreement version' }),
     supportEmail: strOrNull('support@example.com', { description: 'Where users write for help by email; null until set. In the app, Help & Support (/support/tickets) is the main way' }),
+    newHostDays: int(5, { description: 'The New tab: hosts approved in the last this many days (GET /hosts?feed=new)' }),
+    ratingMinCallSeconds: int(60, { description: 'Ask for a rating only after a call at least this long (POST /calls/{id}/rating)' }),
+    hostMaxPhotos: int(10, { description: 'Most gallery photos a host can have (pending ones count)' }),
+    coverVideoMaxSeconds: int(15, { description: 'Longest cover video; one second more is tolerated, longer gives VIDEO_TOO_LONG' }),
+    roomStageSeats: int(15, { description: 'Stage seats in every voice room' }),
+    banners: arr(S('Banner'), { description: 'Home screen carousel, in order; [] when none' }),
+  }),
+  Banner: obj({
+    id: id('bnr', 1),
+    title: str('Get 20% extra coins'),
+    subtitle: str('Today only', { description: '"" when none' }),
+    imageUrl: str('https://sjoybackend.cyberimpulses.com/uploads/assets/4c5d6e.png'),
+    action: str('wallet', { description: 'wallet, vip or match: open that screen. An https link: open it in the browser. "" (or anything else): do nothing' }),
   }),
   LegalPage: obj(
     {
@@ -552,8 +695,8 @@ function op({ tag, summary, description, auth = 'active', path = [], query = [],
 }
 
 // Call examples as each action returns them (caller usr_12 calls host usr_5, voice, 4 coins/min, host share 40%).
-const callPeerHost = { id: 'usr_5', displayName: 'Maya', avatarUrl: '', isVip: false };
-const callPeerCaller = { id: 'usr_12', displayName: 'Asha', avatarUrl: '', isVip: false };
+const callPeerHost = { id: 'usr_5', displayName: 'Maya', avatarUrl: '', isVip: false, level: 12, frame: null, rating: 4.6, ratingCount: 28, hostApprovedAt: '2026-12-01T09:00:00.000Z', popularityScore: 63.4, languages: ['Hindi'], isBoosted: false, photos: [], coverVideoUrl: null, coverThumbUrl: null };
+const callPeerCaller = { id: 'usr_12', displayName: 'Asha', avatarUrl: '', isVip: false, level: 1, frame: null };
 const callBase = {
   id: 'call_7', type: 'voice', status: 'ringing', ratePerMinute: 4, callerId: 'usr_12', calleeId: 'usr_5',
   coinsCharged: 0, peer: callPeerHost, durationSeconds: 0, endReason: null,
@@ -720,8 +863,15 @@ const paths = {
           displayName: str('Asha', { minLength: 1, maxLength: 32, description: 'Trimmed; cannot be blank' }),
           bio: str('Hello there', { maxLength: 160 }),
           gender: genderOrNull('Optional; send null to clear it'),
+          languages: {
+            type: ['array', 'null'],
+            items: { type: 'string', minLength: 2, maxLength: 20 },
+            maxItems: 5,
+            example: ['Hindi', 'English'],
+            description: 'Up to 5; the same language twice (any case) is kept once. null or [] clears them',
+          },
         },
-        { optional: ['displayName', 'bio', 'gender'] },
+        { optional: ['displayName', 'bio', 'gender', 'languages'] },
       ),
       response: S('Account'),
       errors: ['VALIDATION'],
@@ -945,15 +1095,57 @@ const paths = {
     get: op({ tag: T.hostSide, summary: 'My payout requests', description: 'Newest first, last 100.', auth: 'host', response: obj({ items: arr(S('Payout')) }) }),
   },
 
+  '/host/media': {
+    get: op({
+      tag: T.hostSide,
+      summary: 'My photos and cover video',
+      description: 'Everything you uploaded, also pending and rejected items (with the reason). Photos in your order (main first), then videos. Only approved items show to users.',
+      auth: 'host',
+      response: obj({ items: arr(S('Media')) }),
+    }),
+    post: op({
+      tag: T.hostSide,
+      summary: 'Upload a photo or the cover video',
+      description:
+        'Every upload waits for SJoy to approve it (a rejection comes as a media.rejected push with the reason). ' +
+        'Photos: JPG, PNG or WebP up to 10 MB; at most hostMaxPhotos (GET /config), pending ones count, rejected ones do not (MEDIA_LIMIT). New photos go last. ' +
+        'Video: MP4, MOV, 3GP, WebM or MKV up to 100 MB and coverVideoMaxSeconds + 1 s (VIDEO_TOO_LONG); the server makes a 720p H.264 MP4 and a poster frame, which takes a few seconds. ' +
+        'One video waits at a time (MEDIA_LIMIT); once approved it replaces your old cover video. VIDEO_PROCESSING_UNAVAILABLE: the server cannot process videos right now.',
+      auth: 'host',
+      multipart: obj({ kind: oneOfStr(['photo', 'video']), file: fileField('The photo or video') }),
+      response: obj({ item: S('Media') }),
+      errors: ['VALIDATION', 'MEDIA_LIMIT', 'VIDEO_TOO_LONG', 'UNSUPPORTED_FORMAT', 'VIDEO_PROCESSING_UNAVAILABLE'],
+      limit: '30 per hour',
+    }),
+  },
+  '/host/media/order': {
+    put: op({
+      tag: T.hostSide,
+      summary: 'Reorder photos',
+      description: 'Your photo ids in the new order; the first is the main photo. Photos you leave out keep their order after these.',
+      auth: 'host',
+      body: obj({ ids: arr(id('med', 7), { minItems: 1, maxItems: 50 }) }),
+      response: obj({ items: arr(S('Media')) }),
+      errors: ['VALIDATION', 'NOT_FOUND'],
+    }),
+  },
+  '/host/media/{id}': {
+    delete: op({ tag: T.hostSide, summary: 'Delete a photo or video', description: 'Any status. The file is removed.', auth: 'host', path: [pathId('med', 'Media')], response: S('Ok'), errors: ['NOT_FOUND'] }),
+  },
+
   // Hosts list
   '/hosts': {
     get: op({
       tag: T.hosts,
       summary: 'Browse hosts',
       description:
-        'Online first, then busy, then offline. Hides yourself and anyone blocked either way. Filters can be combined; an empty value means no filter. ' +
-        'The socket event host.availability tells you when a host turns online, busy or offline.',
+        'Without feed: online first, then busy, then offline. Hides yourself and anyone blocked either way. Filters can be combined; an empty value means no filter. ' +
+        'The socket event host.availability tells you when a host turns online, busy or offline.\n\n' +
+        '**Tabs (feed):** `live` online now (boosted, then by popularity); `foryou` online first, then busy, then offline, each boosted first and then by popularityScore; ' +
+        '`popular` hosts approved more than newHostDays ago, boosted first, then by popularityScore; `new` hosts approved in the last newHostDays days, newest first. ' +
+        'The order changes every few minutes, so a feed cursor is a position: a host may appear on two pages; drop duplicates by id.',
       query: [
+        { name: 'feed', description: 'A home tab (see above). Leave out for the plain list', schema: oneOfStr(['live', 'foryou', 'popular', 'new'], 'foryou') },
         { name: 'availability', description: 'Only this availability', schema: oneOfStr(['online', 'offline', 'busy']) },
         { name: 'gender', description: 'Only this gender (hosts who did not give one are left out)', schema: oneOfStr(GENDERS) },
         { name: 'q', description: 'Search: part of the display name, any case (max 32 characters)', schema: str('may', { maxLength: 32 }) },
@@ -977,7 +1169,7 @@ const paths = {
     get: op({
       tag: T.hosts,
       summary: 'Host profile',
-      description: 'The host list item plus totalCalls. Your own host profile works too (preview).',
+      description: 'The host list item (photos, cover video, rating, level...) plus totalCalls. Your own host profile works too (preview).',
       path: [pathId('usr', 'Host user')],
       response: S('HostProfile'),
       errors: ['NOT_FOUND'],
@@ -1127,6 +1319,20 @@ const paths = {
   '/calls/{id}/rtc': {
     post: op({ tag: T.calls, summary: 'Voice/video connection details', description: 'Agora details for you in this call (see the Rtc schema). Only for an active call. Ask again to renew the token before it expires.', path: [pathId('call', 'Call')], response: S('Rtc'), errors: ['NOT_FOUND', 'FORBIDDEN', 'INVALID_STATE'] }),
   },
+  '/calls/{id}/rating': {
+    post: op({
+      tag: T.calls,
+      summary: 'Rate the host (caller)',
+      description:
+        'Once per call, by the caller only (NOT_FOUND for anyone else), after the call ended and if it lasted at least ratingMinCallSeconds (CALL_TOO_SHORT). ' +
+        'The host rating (HostItem.rating) updates at once; popularity within 15 minutes.',
+      path: [pathId('call', 'Call')],
+      body: obj({ stars: int(4, { minimum: 1, maximum: 5 }), comment: str('Nice talk', { maxLength: 300 }) }, { optional: ['comment'] }),
+      response: S('CallRating'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'INVALID_STATE', 'CALL_TOO_SHORT', 'ALREADY_RATED'],
+      limit: '20 per minute',
+    }),
+  },
   '/calls/{id}/accept': {
     post: op({
       tag: T.calls,
@@ -1194,17 +1400,38 @@ const paths = {
       summary: 'Start a room (host)',
       description:
         'Starts live and free (entryFee 0); only an admin makes a room paid. One live room per host, and not while in a call (ALREADY_IN_CALL); ' +
-        'the host shows busy until it ends. Only the host speaks. Your sockets join the room channel by themselves. ' +
-        'A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty".',
+        'the host shows busy until it ends. The host speaks, and listeners the host puts on a stage seat. Your sockets join the room channel by themselves. ' +
+        'A room with no listener for 30 minutes (since it started, or since the last listener left) ends by itself: `room.ended` with reason "empty". ' +
+        'A notice with a phone number or a link gives MESSAGE_BLOCKED.',
       auth: 'host',
-      body: obj({ name: str('Night talk', { minLength: 1, maxLength: 32 }) }),
-      response: S('Room'),
-      errors: ['VALIDATION', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'ALREADY_IN_CALL'],
+      body: obj(
+        { name: str('Night talk', { minLength: 1, maxLength: 32 }), notice: strOrNull('Be kind, no spam', { maxLength: 200, description: 'Pinned announcement; optional' }) },
+        { optional: ['notice'] },
+      ),
+      response: S('RoomDetail'),
+      errors: ['VALIDATION', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'ALREADY_IN_CALL', 'MESSAGE_BLOCKED'],
       limit: '30 per minute (with join)',
     }),
   },
   '/rooms/{id}': {
-    get: op({ tag: T.rooms, summary: 'Room with listeners', description: 'Show entryFee and free seats before joining. NOT_FOUND when the room has ended or the host and you blocked each other.', path: [pathId('room', 'Room')], response: S('RoomDetail'), errors: ['NOT_FOUND'] }),
+    get: op({
+      tag: T.rooms,
+      summary: 'Room with seats, listeners and top gifters',
+      description: 'Show entryFee and free seats before joining. NOT_FOUND when the room has ended or the host and you blocked each other. seatRequests are filled only for the host.',
+      path: [pathId('room', 'Room')],
+      response: S('RoomDetail'),
+      errors: ['NOT_FOUND'],
+    }),
+    patch: op({
+      tag: T.rooms,
+      summary: 'Change the notice (room host)',
+      description: 'Only this room\'s host. null or "" clears it. Blocked words show as ***; a phone number or link gives MESSAGE_BLOCKED. Everyone in the room gets `room.updated` with the notice.',
+      path: [pathId('room', 'Room')],
+      body: obj({ notice: strOrNull('Be kind, no spam', { maxLength: 200 }) }),
+      response: S('RoomDetail'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'FORBIDDEN', 'ROOM_ENDED', 'MESSAGE_BLOCKED'],
+      limit: '30 per minute',
+    }),
   },
   '/rooms/{id}/join': {
     post: op({
@@ -1227,20 +1454,110 @@ const paths = {
     post: op({ tag: T.rooms, summary: 'Leave the room', path: [pathId('room', 'Room')], response: S('Ok'), errors: ['NOT_FOUND'] }),
   },
   '/rooms/{id}/rtc': {
-    post: op({ tag: T.rooms, summary: 'Room audio connection details', description: 'Agora details for this room (see RoomRtc). The host gets role "host" (broadcaster), listeners inside the room get "audience" (subscribe only). Ask again to renew the token before it expires.', path: [pathId('room', 'Room')], response: S('RoomRtc'), errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN'] }),
+    post: op({ tag: T.rooms, summary: 'Room audio connection details', description: 'Agora details for this room (see RoomRtc). The host gets role "host", someone on a stage seat "speaker" (both broadcast), other listeners "audience" (subscribe only). Ask again after room.seats moves you on or off a seat, and to renew the token before it expires.', path: [pathId('room', 'Room')], response: S('RoomRtc'), errors: ['NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN'] }),
   },
   '/rooms/{id}/gifts': {
     post: op({
       tag: T.rooms,
-      summary: 'Send a gift to the host',
+      summary: 'Send a gift',
       description:
-        'Only listeners inside the room (the host cannot gift; FORBIDDEN). Always one gift, to this room\'s host. Coins and the host share move in one step. ' +
-        'VALIDATION when the gift is unknown or hidden. Everyone in the room gets `room.gift`.',
+        'Listeners inside the room and the room host can send. The recipient is the room host (default) or an approved host on a stage seat; nobody else ' +
+        '(and not yourself) can receive (VALIDATION). price x count coins are charged and the recipient earns the host share, in one step. ' +
+        'VALIDATION when the gift is unknown or hidden. Everyone in the room gets `room.gift` (with topGifters and seats), and the gift shows in the room chat.',
       path: [pathId('room', 'Room')],
-      body: obj({ giftId: id('gft', 1) }),
+      body: obj(
+        {
+          giftId: id('gft', 1),
+          recipientId: { ...id('usr', 5), type: ['string', 'null'], description: 'The room host (default) or an approved host on a seat' },
+          count: int(1, { minimum: 1, maximum: 99, description: 'How many; default 1' }),
+        },
+        { optional: ['recipientId', 'count'] },
+      ),
       response: S('GiftSent'),
       errors: ['VALIDATION', 'NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'AGE_NOT_CONFIRMED', 'PROFILE_INCOMPLETE', 'INSUFFICIENT_COINS'],
       limit: '60 per minute',
+    }),
+  },
+  '/rooms/{id}/seats/request': {
+    post: op({
+      tag: T.rooms,
+      summary: 'Ask for a stage seat (listener)',
+      description: 'A listener inside the room asks for a seat (any, or a free unlocked one). Asking again replaces the earlier request. The host gets `room.seat_request`.',
+      path: [pathId('room', 'Room')],
+      body: obj({ seat: intOrNull(null, { minimum: 0, description: 'A seat number; leave out or null for any' }) }, { optional: ['seat'] }),
+      response: S('SeatsResult'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'INVALID_STATE'],
+      limit: '60 per minute (all seat routes)',
+    }),
+  },
+  '/rooms/{id}/seats/request/cancel': {
+    post: op({ tag: T.rooms, summary: 'Cancel my seat request', description: 'Fine when there is none. The host gets `room.seat_request_cancelled`.', path: [pathId('room', 'Room')], response: S('SeatsResult'), errors: ['NOT_FOUND'], limit: '60 per minute (all seat routes)' }),
+  },
+  '/rooms/{id}/seats/approve': {
+    post: op({
+      tag: T.rooms,
+      summary: 'Put a listener on a seat (room host)',
+      description:
+        'Approves a request, or invites a listener straight onto a seat. Seat: the one given (must be free and unlocked), else the one requested if still free, else the first free one. ' +
+        'Everyone gets `room.seats`; the speaker\'s app then asks POST /rooms/{id}/rtc again for a publisher token.',
+      path: [pathId('room', 'Room')],
+      body: obj({ userId: id('usr', 12), seat: intOrNull(null, { minimum: 0 }) }, { optional: ['seat'] }),
+      response: S('SeatsResult'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'FORBIDDEN', 'ROOM_ENDED', 'INVALID_STATE'],
+      limit: '60 per minute (all seat routes)',
+    }),
+  },
+  '/rooms/{id}/seats/leave': {
+    post: op({ tag: T.rooms, summary: 'Leave my seat (keep listening)', description: 'Also drops a waiting request. Leaving the room, being removed, or the room ending frees the seat too.', path: [pathId('room', 'Room')], response: S('SeatsResult'), errors: ['NOT_FOUND'], limit: '60 per minute (all seat routes)' }),
+  },
+  '/rooms/{id}/seats/{seat}/mute': {
+    post: op({
+      tag: T.rooms,
+      summary: 'Mute or unmute a seat',
+      description: 'The host mutes or unmutes any speaker (then mutedByHost); a speaker mutes or unmutes themselves, but cannot unmute after the host muted them (FORBIDDEN). The app turns the mic off for a muted seat.',
+      path: [pathId('room', 'Room'), { name: 'seat', description: 'Seat number', schema: { type: 'integer', minimum: 0, example: 0 } }],
+      body: obj({ muted: bool(true) }),
+      response: S('SeatsResult'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'INVALID_STATE'],
+      limit: '60 per minute (all seat routes)',
+    }),
+  },
+  '/rooms/{id}/seats/{seat}/remove': {
+    post: op({ tag: T.rooms, summary: 'Take a speaker off a seat (room host)', description: 'They keep listening.', path: [pathId('room', 'Room'), { name: 'seat', description: 'Seat number', schema: { type: 'integer', minimum: 0, example: 0 } }], response: S('SeatsResult'), errors: ['NOT_FOUND', 'FORBIDDEN', 'ROOM_ENDED', 'INVALID_STATE'], limit: '60 per minute (all seat routes)' }),
+  },
+  '/rooms/{id}/seats/{seat}/lock': {
+    post: op({
+      tag: T.rooms,
+      summary: 'Lock or unlock a seat (room host)',
+      description: 'Only an empty seat can be locked (INVALID_STATE otherwise). Nobody can take a locked seat.',
+      path: [pathId('room', 'Room'), { name: 'seat', description: 'Seat number', schema: { type: 'integer', minimum: 0, example: 0 } }],
+      body: obj({ locked: bool(true) }),
+      response: S('SeatsResult'),
+      errors: ['VALIDATION', 'NOT_FOUND', 'FORBIDDEN', 'ROOM_ENDED', 'INVALID_STATE'],
+      limit: '60 per minute (all seat routes)',
+    }),
+  },
+  '/rooms/{id}/messages': {
+    get: op({
+      tag: T.rooms,
+      summary: 'Room chat history',
+      description: 'For the host and listeners inside (FORBIDDEN otherwise). Newest first, 50 a page; text, gift, join and system entries. Messages SJoy deleted are left out.',
+      path: [pathId('room', 'Room')],
+      query: paging(50, 50),
+      response: page(S('RoomMessage')),
+      errors: ['VALIDATION', 'NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN'],
+    }),
+    post: op({
+      tag: T.rooms,
+      summary: 'Send a chat message',
+      description:
+        'The host and listeners inside. At most 300 characters and one message a second (TOO_MANY_REQUESTS). Blocked words show as ***. ' +
+        'Phone numbers and links are refused (MESSAGE_BLOCKED). CHAT_MUTED when SJoy muted you in this room. Everyone in the room gets `room.message`.',
+      path: [pathId('room', 'Room')],
+      body: obj({ text: str('Hello everyone', { minLength: 1, maxLength: 300 }) }),
+      response: obj({ message: S('RoomMessage') }),
+      errors: ['VALIDATION', 'NOT_FOUND', 'ROOM_ENDED', 'FORBIDDEN', 'CHAT_MUTED', 'MESSAGE_BLOCKED'],
+      limit: '40 per minute, and one a second',
     }),
   },
   '/rooms/{id}/listeners/{userId}/remove': {
@@ -1619,6 +1936,17 @@ const paths = {
       errors: ['VALIDATION'],
     }),
   },
+  '/dev/jobs/ranking': {
+    post: op({
+      tag: T.dev,
+      summary: 'Recalculate popularity and levels',
+      description: 'The job (every 15 minutes) that updates every host\'s popularityScore and every account\'s level.',
+      auth: 'dev',
+      body: obj({ asOf: str('2027-01-02T00:00:00Z', { format: 'date-time' }) }, { optional: ['asOf'] }),
+      response: obj({ hosts: int(3, { description: 'Hosts whose score changed' }), levels: int(2, { description: 'Accounts whose level changed' }) }),
+      errors: ['VALIDATION'],
+    }),
+  },
   '/dev/jobs/cleanup-notifications': {
     post: op({
       tag: T.dev,
@@ -1672,9 +2000,19 @@ const paths = {
           roomEntryFeeCoins: intOrNull(20, { minimum: 1 }),
           roomListenerLimit: intOrNull(50, { minimum: 2, maximum: 10000 }),
           roomVipSeats: int(5, { minimum: 0, maximum: 10000 }),
+          newHostDays: int(5, { minimum: 1, maximum: 90 }),
+          ratingMinCallSeconds: int(60, { minimum: 0, maximum: 3600 }),
+          hostMaxPhotos: int(10, { minimum: 1, maximum: 20 }),
+          coverVideoMaxSeconds: int(15, { minimum: 5, maximum: 60 }),
+          roomStageSeats: int(15, { minimum: 1, maximum: 30 }),
         },
         {
           optional: [
+            'newHostDays',
+            'ratingMinCallSeconds',
+            'hostMaxPhotos',
+            'coverVideoMaxSeconds',
+            'roomStageSeats',
             'voiceCoinsPerMinute',
             'videoCoinsPerMinute',
             'hostSharePercent',
@@ -1716,6 +2054,7 @@ export const PUSH_TYPES = [
   ['support.reply', 'ticketId', 'SJoy Support replied in a Help & Support ticket (open the ticket)', 'general'],
   ['support.closed', 'ticketId', 'SJoy Support closed a ticket', 'general'],
   ['announcement', '', 'A message from the SJoy team, sent from the admin panel. The title and body are the message: open the notification list', 'general'],
+  ['media.rejected', 'mediaId, kind', 'Host: SJoy did not approve a photo or the cover video; the body is the reason (open My photos, GET /host/media)', 'general'],
   ['test', '', 'Test push from POST /dev/push/test', 'general'],
 ];
 
@@ -1727,11 +2066,17 @@ export const SOCKET_EVENTS = [
   ['call.ended', 'Call', 'Both: call ended, cancelled or missed (see status / endReason)'],
   ['call.low_balance', '{ callId, coinBalance, ratePerMinute, endsAt }', 'Caller: not enough coins for the next minute; the call ends at endsAt'],
   ['match.accepted', '{ call: Call, rtc: Rtc }', 'Host: a random-match user accepted you; the call is already active'],
-  ['room.listener_joined', '{ roomId, listener: Peer, listenerCount }', 'Room members'],
-  ['room.listener_left', '{ roomId, userId, listenerCount, removed }', 'Room members; removed = true when the host removed them'],
+  ['room.listener_joined', '{ roomId, user: Peer, listener: Peer, listenerCount }', 'Room members (user and listener are the same)'],
+  ['room.listener_left', '{ roomId, userId, user: Peer, listenerCount, removed }', 'Room members; removed = true when the host removed them. A seat they had is freed (room.seats follows)'],
   ['room.ended', '{ roomId, reason }', 'Room members; reason: "host_ended" (the host ended it or deleted the account), "admin_closed" (SJoy), "host_left" (host app offline), "empty" (nobody listened for 30 minutes). Treat an unknown reason like host_ended'],
-  ['room.updated', '{ roomId, isPaid, entryFee, listenerLimit, vipSeats }', 'Room members: an admin made the room free or paid, or changed the entry fee or seats in settings (only people who join later pay)'],
-  ['room.gift', '{ roomId, gift: Gift, sender: Peer, hostId }', 'Room members'],
+  ['room.updated', '{ roomId, isPaid, entryFee, listenerLimit, vipSeats, notice, seatCount }', 'Room members: the host changed the notice, an admin made the room free or paid, or settings changed the fee or seats (only people who join later pay)'],
+  ['room.gift', '{ roomId, id, gift: Gift, count, totalCoins, fullScreen, sender: Peer, recipient: Peer, hostId, recipientGiftCoins, topGifters: TopGifter[], seats: Seat[] }', 'Room members. id = the gift entry in the room chat; hostId = the recipient; fullScreen when totalCoins >= 99 or the gift has an animation'],
+  ['room.seats', '{ roomId, seats: Seat[] }', 'Room members: someone took, left or lost a seat, or a seat was muted or locked. Replace your seats; if you got or lost a seat, ask POST /rooms/{id}/rtc again'],
+  ['room.seat_request', '{ roomId, request: SeatRequest }', 'Room host: a listener asks for a seat'],
+  ['room.seat_request_cancelled', '{ roomId, userId }', 'Room host: a request went away (cancelled, or the listener left)'],
+  ['room.message', '{ roomId, message: RoomMessage }', 'Room members: a chat message (text or system; gifts and joins come as room.gift and room.listener_joined)'],
+  ['room.message_deleted', '{ roomId, messageId }', 'Room members: SJoy deleted a chat message; remove it'],
+  ['room.chat_muted', '{ roomId, muted }', 'You: SJoy muted (or unmuted) you in this room chat'],
   ['account.warning', '{ message }', 'You: a warning from SJoy after a report (show it to the user)'],
   ['notification.new', '{ notification: Notification, unreadCount }', 'You: a new row in your notification list (update the list and the badge)'],
   ['support.message', '{ ticketId, message: SupportMessage }', 'You: a new message in one of your support tickets (a reply from SJoy Support, or your own from another device)'],
@@ -1763,7 +2108,7 @@ show the Terms with an "I agree" button (\`POST /me/terms-acceptance\`). Hosts: 
 without the admin panel or a payment provider: approve a host, mark an order paid, settle a payout, change prices.
 While testing, new accounts may start with free coins (a \"Welcome bonus (test)\" wallet row); this is off in production.
 
-**Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`, \`ntf_41\`, \`tkt_8\`, \`tmsg_31\`.
+**Ids** are strings with a prefix: \`usr_12\`, \`cnv_3\`, \`msg_41\`, \`call_7\`, \`off_9\`, \`room_3\`, \`gft_1\`, \`pkg_2\`, \`ord_15\`, \`led_30\`, \`pay_2\`, \`rpt_4\`, \`ntf_41\`, \`tkt_8\`, \`tmsg_31\`, \`med_7\`, \`rmsg_51\`, \`bnr_1\`.
 **Times** are ISO-8601 UTC. **Coins** are whole numbers; **money** is whole rupees.
 
 **Lists** return \`{ items, nextCursor }\`, newest first. Pass \`nextCursor\` back as \`?cursor=\`; \`null\` means no more pages.

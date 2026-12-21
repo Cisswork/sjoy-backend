@@ -24,7 +24,8 @@ import { getSettings, rateFor } from './settings.js';
 import { lockUser, chargeCallMinute } from './wallet.js';
 import { recomputeAvailability } from './availability.js';
 import { isBlockedEitherWay } from './blocks.js';
-import { peer, iso, loadUsers } from './serializers.js';
+import { peer, iso, loadUsers, hostFields, NO_MEDIA } from './serializers.js';
+import { approvedMedia, mediaOf } from './hostMedia.js';
 import { emitToUser } from './realtime.js';
 import { pushToUser } from './push.js';
 import { notifyUser } from './notifications.js';
@@ -40,7 +41,14 @@ export async function hasOpenCall(q, userId) {
   return !!row;
 }
 
-export function serializeCall(c, viewerId, peerUser, now = new Date()) {
+// The other person. A host also carries the host fields (rating, level...) and, from callViews,
+// their approved photos and cover video.
+function peerView(u, media) {
+  if (!u) return null;
+  return u.host_verification === 'approved' ? { ...peer(u), ...hostFields(u), ...(media ?? NO_MEDIA) } : peer(u);
+}
+
+export function serializeCall(c, viewerId, peerUser, now = new Date(), media = null) {
   const started = c.started_at ? new Date(c.started_at) : null;
   const ended = c.ended_at ? new Date(c.ended_at) : null;
   const durationSeconds = started ? Math.max(0, Math.floor(((ended ?? now) - started) / 1000)) : 0;
@@ -52,7 +60,7 @@ export function serializeCall(c, viewerId, peerUser, now = new Date()) {
     callerId: toId('usr', c.caller_id),
     calleeId: toId('usr', c.callee_id),
     coinsCharged: c.coins_charged,
-    peer: peerUser ? peer(peerUser) : null,
+    peer: peerView(peerUser, media),
     durationSeconds,
     endReason: c.end_reason,
     startedAt: iso(c.started_at),
@@ -67,7 +75,11 @@ const otherParty = (c, viewerId) => (c.caller_id === viewerId ? c.callee_id : c.
 
 export async function callViews(calls, viewerId) {
   const users = await loadUsers(db, calls.map((c) => otherParty(c, viewerId)));
-  return calls.map((c) => serializeCall(c, viewerId, users.get(otherParty(c, viewerId))));
+  const media = await approvedMedia([...users.values()].filter((u) => u.host_verification === 'approved').map((u) => u.id));
+  return calls.map((c) => {
+    const other = otherParty(c, viewerId);
+    return serializeCall(c, viewerId, users.get(other), new Date(), mediaOf(media, other));
+  });
 }
 
 export async function callView(callId, viewerId) {

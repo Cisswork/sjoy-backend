@@ -121,6 +121,8 @@ export const env = Object.freeze({
   reportingUtcOffsetMinutes: int('REPORTING_UTC_OFFSET_MINUTES', 330),
   // Firebase service-account JSON for push. A relative path starts at the project folder.
   firebaseServiceAccountPath: str('FIREBASE_SERVICE_ACCOUNT_PATH') ? path.resolve(rootDir, str('FIREBASE_SERVICE_ACCOUNT_PATH')) : null,
+  // ffmpeg for host cover videos. Empty: the ffmpeg-static package, else ffmpeg on the PATH.
+  ffmpegPath: str('FFMPEG_PATH') || null,
   razorpay,
   agora: agoraAppId ? Object.freeze({ appId: agoraAppId, appCertificate: agoraAppCertificate }) : null,
   rootDir,

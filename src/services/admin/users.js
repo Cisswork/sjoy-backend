@@ -3,7 +3,7 @@ import { invalidState, notFound, validation } from '../../lib/errors.js';
 import { z, parse } from '../../lib/validate.js';
 import { parseId, PREFIX } from '../../lib/ids.js';
 import { withTx } from '../../lib/tx.js';
-import { loadUsers, isVipActive, iso } from '../serializers.js';
+import { loadUsers, isVipActive, iso, FRAMES } from '../serializers.js';
 import { getSettings } from '../settings.js';
 import { lockUser } from '../wallet.js';
 import { recomputeAvailability } from '../availability.js';
@@ -216,6 +216,28 @@ export async function setUserStatus(ctx, idParam, body) {
     await withTx((trx) => recomputeAvailability(trx, id));
   }
   await notifyUser(id, { ...STATUS_PUSH[status], data: { type: 'account.status', status } });
+  return getUser(idParam);
+}
+
+// ---------- Frame ----------
+
+const frameSchema = z.object({
+  // null takes the frame away (a VIP member then shows the vip frame while the membership runs).
+  frame: z.enum(FRAMES, `frame must be ${FRAMES.join(', ')} or null`).nullable(),
+});
+
+// POST /admin/users/:id/frame { frame }: the border around the user's picture in the app.
+export async function setUserFrame(ctx, idParam, body) {
+  const id = userIdParam(idParam);
+  const { frame } = parse(frameSchema, body);
+  await withTx(async (trx) => {
+    const u = await lockUser(trx, id);
+    if (!u) throw notFound('User not found');
+    if (u.status === 'deleted') throw invalidState('This account was deleted by its owner');
+    if ((u.frame ?? null) === frame) throw validation('Nothing changed');
+    await trx('users').where({ id }).update({ frame, updated_at: new Date() });
+    await audit(trx, ctx, 'user.frame', { targetType: 'user', targetId: id, details: { before: u.frame ?? null, after: frame } });
+  });
   return getUser(idParam);
 }
 

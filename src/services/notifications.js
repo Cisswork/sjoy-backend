@@ -28,6 +28,7 @@ export const LISTED_TYPES = Object.freeze([
   'support.reply',
   'support.closed',
   'announcement',
+  'media.rejected',
   'test',
 ]);
 const LISTED = new Set(LISTED_TYPES);

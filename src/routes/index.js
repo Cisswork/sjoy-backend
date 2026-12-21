@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { env } from '../config/env.js';
 import { getSettings, publicConfig } from '../services/settings.js';
+import { activeBanners } from '../services/banners.js';
 import { legalLinks, listPages, getPage } from '../services/legal.js';
 import supportRoutes from './support.js';
 import accountDeletionRoutes from './accountDeletion.js';
@@ -19,7 +20,10 @@ export function apiRouter() {
     res.json({ name: 'SJoy API', version: 'v1', docs: env.apiDocs ? `${env.publicBaseUrl}/docs` : null }),
   );
   r.get('/health', (req, res) => res.json({ ok: true }));
-  r.get('/config', async (req, res) => res.json(publicConfig(await getSettings(), legalLinks())));
+  r.get('/config', async (req, res) => {
+    const [settings, banners] = await Promise.all([getSettings(), activeBanners()]);
+    res.json(publicConfig(settings, legalLinks(), banners));
+  });
   // Legal pages as JSON (no login: the sign-up screen needs them). The web pages are /pages/<slug>.
   r.get('/pages', async (req, res) => res.json(await listPages()));
   r.get('/pages/:slug', async (req, res) => res.json(await getPage(req.params.slug)));

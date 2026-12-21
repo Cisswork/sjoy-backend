@@ -87,7 +87,13 @@ App:   socket host.verification + push (host.approved / host.rejected); refresh 
 ## 5. Finding hosts
 
 - `GET /hosts`: browse approved hosts. Online hosts come first, then busy, then offline. Filters: search by name, gender, availability. Hosts blocked either way are hidden.
-- `GET /hosts/{id}`: profile with bio, age, gender, country, availability, VIP badge, total calls, and whether you favorited them. Call rates come from `GET /config`.
+- **Home tabs** (`GET /hosts?feed=`): `live` (online now), `foryou` (online first, then boosted, then by popularity), `popular` (approved more than `newHostDays` ago, by popularity) and `new` (approved in the last `newHostDays` days, newest first).
+- Every host card has gallery `photos` (index 0 is the main photo), a `coverVideoUrl` and `coverThumbUrl`, `rating` (null = "New") and `ratingCount`, `level`, `languages`, `frame`, `isBoosted`, `popularityScore` and `hostApprovedAt`.
+- `GET /hosts/{id}`: the same card plus total calls and whether you favorited them. Call rates come from `GET /config`.
+- **Host photos and cover video** (`/host/media`): a host uploads up to `hostMaxPhotos` photos and one cover video (at most `coverVideoMaxSeconds`, made 720p MP4 with a poster frame by the server). Every upload waits for an admin (Host media page); a rejection sends a push with the reason. A new cover video replaces the old one once approved.
+- **Ratings:** after a call of at least `ratingMinCallSeconds`, the caller rates it once (`POST /calls/{id}/rating`, 1-5 stars and an optional comment).
+- **Popularity** (every 15 minutes, last 30 days): rating 30 (Bayesian, so a few ratings do not jump), paid minutes 25, repeat callers 15, answered calls 15, gift coins 10, accept rate 5, plus an admin boost of 0-20. Boosted hosts come first in For you and Popular.
+- **Levels:** every account has a level from lifetime coins spent plus earned (level n needs 50 x n x n coins), updated every 15 minutes. Admins can give a `king`, `queen` or `vip` frame; VIP members show the vip frame by themselves.
 - Favorites: `POST` / `DELETE /hosts/{id}/favorite`, list with `GET /hosts/favorites`.
 
 ---
@@ -173,17 +179,25 @@ User: POST /match/skip  → the next host     POST /match/decline / /match/cance
 ## 9. Voice rooms (group audio)
 
 ```
-Host:     POST /rooms { name } → live room, host shows busy. One live room per host.
+Host:     POST /rooms { name, notice? } → live room, host shows busy. One live room per host.
+          PATCH /rooms/{id} { notice } → pinned notice (room.updated)
 Users:    GET /rooms → live rooms (name, host, listener count, entry fee, seat limit)
           POST /rooms/{id}/join → paid room: the fee is charged on every join (returns coinsCharged, coinBalance)
-          POST /rooms/{id}/rtc → Agora: role "host" (speaks), listeners role "audience" (no mic)
+          POST /rooms/{id}/rtc → Agora: role "host" or "speaker" (on a stage seat) publish, others "audience" (no mic)
           POST /rooms/{id}/leave
+Stage:    POST /rooms/{id}/seats/request { seat? }   (listener)  → host gets room.seat_request
+          POST /rooms/{id}/seats/approve { userId, seat? } (host, also a direct invite) → room.seats
+          POST /rooms/{id}/seats/leave, /seats/{seat}/mute, /seats/{seat}/remove, /seats/{seat}/lock
+Chat:     GET /rooms/{id}/messages, POST /rooms/{id}/messages { text } → room.message
 Host:     POST /rooms/{id}/listeners/{userId}/remove → that user cannot rejoin this room
           POST /rooms/{id}/end → everyone gets room.ended
 ```
 
-- **Socket events:** `room.listener_joined`, `room.listener_left`, `room.gift`, `room.updated` (made free or paid, or the fee or seats changed in Settings), and `room.ended` (reason `host_ended`, `admin_closed`, `host_left` or `empty`).
-- **Gifts:** only listeners inside the room, to that room's host. The response says `hostEarningsCredited`.
+- **Stage seats:** `roomStageSeats` seats (15 by default). A listener asks for a seat and the host approves, or the host invites a listener straight onto one. Someone on a seat is a speaker and gets a publisher token. The host can mute a speaker (who then cannot unmute), take them off, and lock empty seats. Leaving the room, being removed or the room ending frees the seat.
+- **Room screen data:** `GET /rooms/{id}` has the notice, the seats (with the gift coins of each speaker), the host's waiting seat requests (only for the host), the top 3 gifters and the listeners.
+- **Room chat:** at most 300 characters, one message a second. Words from `chatBlockedWords` (Settings) show as ***; phone numbers and links are refused. Gifts and joins show in the history too. Admins can delete a message or mute someone in a room's chat (Live → room).
+- **Socket events:** `room.listener_joined`, `room.listener_left` (both with the full user), `room.gift`, `room.seats`, `room.seat_request` and `room.seat_request_cancelled` (host only), `room.message`, `room.message_deleted`, `room.chat_muted`, `room.updated` (notice, free or paid, fee or seats changed in Settings), and `room.ended` (reason `host_ended`, `admin_closed`, `host_left` or `empty`).
+- **Gifts:** listeners and the host send to the room host or to an approved host on a seat (who then earns the host share). 1-99 of a gift at once. The response says `hostEarningsCredited`.
 - **Paid entry:** the admin turns a live room paid or free, using one standard fee (Settings). The fee is charged only when the join succeeds, and the host earns their share.
 - **Seat limit and VIP seats:** the admin sets a listener limit. The last N seats are only for VIP members, and VIP listeners are shown first. A join gets `ROOM_FULL` when every seat is taken, and `VIP_SEATS_ONLY` when only VIP seats are free and the user is not VIP (the app offers VIP).
 - **Empty room:** a room with no listener for 30 minutes ends by itself, so a host is not left busy.
@@ -195,11 +209,12 @@ Host:     POST /rooms/{id}/listeners/{userId}/remove → that user cannot rejoin
 ## 10. Gifts
 
 ```
-GET  /gifts → fixed catalogue (name, icon, coin price), managed by admin
-POST /rooms/{id}/gifts { giftId } → coins taken once; host earns their share; everyone in the room gets room.gift
+GET  /gifts → catalogue (name, icon emoji or image, optional Lottie animationUrl, coin price), managed by admin
+POST /rooms/{id}/gifts { giftId, recipientId?, count? } → price x count taken once; the recipient earns their share;
+     everyone in the room gets room.gift (with the top gifters and seats)
 ```
 
-Gifts are sent to the room host by listeners who are inside that room.
+Gifts go to the room host (default) or to an approved host on a stage seat. A gift of 99 coins or more, or with an animation, plays full screen (`fullScreen`).
 
 ---
 
@@ -316,15 +331,16 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 | Page | What it does |
 | --- | --- |
 | Dashboard | Users, hosts (online/busy), live calls and rooms, revenue, earnings split, pending payouts, daily chart |
-| Users | Search and filter (status, role, VIP, deleted). Detail: profile, wallet ledger, calls, payments, reports. Actions: suspend/block/reactivate, add/remove coins (refund or correction), VIP on/off |
-| Hosts & KYC | Applications with documents, approve/reject, host stats (calls, minutes, rooms, gifts, earnings, payouts) |
-| Live | Calls and rooms happening now. End a call, end a room, make a room free/paid |
+| Users | Search and filter (status, role, VIP, deleted). Detail: profile, wallet ledger, calls, payments, reports. Actions: suspend/block/reactivate, add/remove coins (refund or correction), VIP on/off, frame (king, queen, vip) |
+| Hosts & KYC | Applications with documents, approve/reject, host stats (calls, minutes, rooms, gifts, earnings, payouts), rating, popularity score, level, boost (on/off and 0-20) |
+| Host media | Photos and cover videos waiting for review: approve, or reject with a reason (the host gets a push) |
+| Live | Calls and rooms happening now. End a call, end a room, make a room free/paid. Room chat: delete a message, mute someone in that room |
 | Payments | Coin and VIP orders, filter by status/type, search by order id, Razorpay order/payment id, or buyer. Paid total |
 | Payouts | Requests with UPI/bank details, mark paid or reject |
 | Reports | List with reason and status, detail with evidence, close with an outcome. "A problem with the app" filter shows reports sent from the app Settings |
 | Help & support | Tickets from users and hosts (waiting for a reply first), chat thread, reply, close/reopen, filter by topic, search |
 | Notifications | Send a subject and a message to chosen users/hosts (1 to 100) or to a group: all hosts, all users, everyone (Super Admin and Support). List of sent ones with push counts |
-| Settings | Voice/video rates, host share %, VIP name/price/days/benefits, room entry fee, listener limit, VIP seats, support email. Coin packages and gifts (add, edit, hide) |
+| Settings | Voice/video rates, host share %, VIP name/price/days/benefits, room entry fee, listener limit, VIP seats, stage seats, support email, New-tab days, rating minimum, photo and video limits, chat blocked words. Coin packages, gifts (icon, Lottie animation) and home banners (add, edit, hide) |
 | Legal pages | Edit Terms, Privacy Policy, Community Guidelines, Host Agreement and Delete account, with preview; publish a new Terms / Host Agreement version (Super Admin) |
 | Admins | Add admins, change role, disable, reset password (Super Admin only) |
 | Audit log | Every admin action, with before/after (Super Admin only) |
@@ -357,6 +373,7 @@ Login with email and password. The session lasts 12 hours, or until 2 hours with
 | `support.reply` | User / host | SJoy Support replied in a ticket (`ticketId`) | `general` |
 | `support.closed` | User / host | SJoy Support closed a ticket (`ticketId`) | `general` |
 | `announcement` | Chosen users/hosts, or a group | An admin sent a notification from the panel (the title and body are the message) | `general` |
+| `media.rejected` | Host | An admin did not approve a photo or the cover video (the body is the reason) | `general` |
 
 Push goes only to phones that are logged in and saved a token. Logout removes the token. iOS also needs an APNs key in Firebase.
 
@@ -379,6 +396,7 @@ Every push type above except `chat.message` and `call.incoming` is also saved in
 | 15 seconds | Ends calls and rooms of apps whose socket has been gone for 60 s |
 | 1 minute | Ends voice rooms with no listener for 30 minutes |
 | 5 minutes | Asks Razorpay about unpaid orders from the last 30 minutes |
+| 15 minutes | Host popularity scores (last 30 days) and every account's level |
 | 1 hour | Removes old logins and push tokens; fails orders unpaid for 24 h; 180 days after a deletion, erases the phone number, chats, voice notes, KYC files, payout details and support tickets; deletes notifications older than 90 days |
 
 ---

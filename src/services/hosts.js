@@ -24,6 +24,8 @@ import { notifyUser } from './notifications.js';
 import { emitToUser } from './realtime.js';
 import { GENDERS } from './genders.js';
 import { hostAgreementVersion } from './legal.js';
+import { getSettings } from './settings.js';
+import { approvedMedia, mediaOf } from './hostMedia.js';
 
 // ---------- Verification ----------
 
@@ -176,7 +178,13 @@ export async function reviewHost(userId, decision, reason = null, { inTx } = {})
     await trx('host_verifications').where({ id: v.id }).update({ status: decision, reject_reason: rejectReason, reviewed_at: now });
     await trx('users')
       .where({ id: userId })
-      .update({ host_verification: decision, host_online_pref: false, updated_at: now });
+      .update({
+        host_verification: decision,
+        host_online_pref: false,
+        // The app's New tab shows hosts approved in the last newHostDays days.
+        ...(decision === 'approved' ? { host_approved_at: now } : {}),
+        updated_at: now,
+      });
     await recomputeAvailability(trx, userId);
     if (inTx) await inTx(trx, { user: u, verification: v });
   });
@@ -252,19 +260,32 @@ async function hostAges(ids, now = new Date()) {
 
 async function hostItems(viewerId, rows) {
   const ids = rows.map((u) => u.id);
-  const [favorites, ages] = await Promise.all([
+  const [favorites, ages, media] = await Promise.all([
     ids.length
       ? db('host_favorites').where({ user_id: viewerId }).whereIn('host_id', ids).pluck('host_id').then((x) => new Set(x))
       : new Set(),
     hostAges(ids),
+    approvedMedia(ids),
   ]);
-  return rows.map((u) => hostItem(u, { isFavorite: favorites.has(u.id), age: ages.get(u.id) }));
+  return rows.map((u) => hostItem(u, { isFavorite: favorites.has(u.id), age: ages.get(u.id), media: mediaOf(media, u.id) }));
+}
+
+// A host object for match offers and similar single-host payloads (no favorite flag).
+export async function hostCard(u) {
+  const [ages, media] = await Promise.all([hostAges([u.id]), approvedMedia([u.id])]);
+  return hostItem(u, { age: ages.get(u.id), media: mediaOf(media, u.id) });
 }
 
 // Treats LIKE wildcards in a search as plain text.
 const likeText = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
+// The app's tabs. live: online now. foryou: online first, then boosted, then by popularity.
+// popular: approved more than newHostDays ago, boosted first, then by popularity.
+// new: approved in the last newHostDays days, newest first.
+export const FEEDS = Object.freeze(['live', 'foryou', 'popular', 'new']);
+
 const listQuerySchema = z.object({
+  feed: z.enum(FEEDS, `feed must be ${FEEDS.join(', ')}`).optional(),
   availability: z.enum(['online', 'offline', 'busy'], 'availability must be online, offline or busy').optional(),
   gender: z.enum(GENDERS, `gender must be ${GENDERS.join(', ')}`).optional(),
   q: z.string('q must be text').trim().max(32, 'q can be at most 32 characters').optional(),
@@ -272,22 +293,43 @@ const listQuerySchema = z.object({
 
 // Empty query values (?gender=) mean "no filter".
 const filledOnly = (query) =>
-  Object.fromEntries(['availability', 'gender', 'q'].filter((k) => query[k] !== undefined && query[k] !== '').map((k) => [k, query[k]]));
+  Object.fromEntries(['feed', 'availability', 'gender', 'q'].filter((k) => query[k] !== undefined && query[k] !== '').map((k) => [k, query[k]]));
 
 export async function listHosts(user, query) {
   const { limit, cursor } = pageParams(query, { defaultLimit: 20, maxLimit: 50 });
-  const { availability, gender, q: search } = parse(listQuerySchema, filledOnly(query));
+  const { feed, availability, gender, q: search } = parse(listQuerySchema, filledOnly(query));
 
   const q = visibleHosts(user.id).select('u.*', db.raw(`${RANK} as av_rank`));
   if (availability) q.where('u.availability', availability);
   if (gender) q.where('u.gender', gender);
   if (search) q.whereRaw('u.display_name LIKE ?', [`%${likeText(search)}%`]);
+  if (feed) return feedPage(user, q, feed, limit, cursor);
   if (cursor) {
     if (!Number.isInteger(cursor.r) || !Number.isSafeInteger(cursor.id)) throw validation('Invalid cursor');
     q.whereRaw(`((${RANK}) > ? OR ((${RANK}) = ? AND u.id < ?))`, [cursor.r, cursor.r, cursor.id]);
   }
   const rows = await q.orderByRaw(`${RANK} ASC, u.id DESC`).limit(limit + 1);
   const page = finishPage(rows, limit, (u) => ({ r: Number(u.av_rank), id: u.id }));
+  return { items: await hostItems(user.id, page.items), nextCursor: page.nextCursor };
+}
+
+// A feed is ordered by values that change every few minutes (popularity, online), so its cursor is
+// a position: { f: feed, o: offset }. A host may move between pages; the app sorts its copy too.
+async function feedPage(user, q, feed, limit, cursor) {
+  let offset = 0;
+  if (cursor) {
+    if (cursor.f !== feed || !Number.isSafeInteger(cursor.o) || cursor.o < 0) throw validation('Invalid cursor');
+    offset = cursor.o;
+  }
+  const { newHostDays } = await getSettings();
+  const since = new Date(Date.now() - newHostDays * 86_400_000);
+  if (feed === 'live') q.where('u.availability', 'online').orderByRaw('u.is_boosted DESC, u.popularity_score DESC, u.id DESC');
+  else if (feed === 'foryou') q.orderByRaw(`${RANK} ASC, u.is_boosted DESC, u.popularity_score DESC, u.id DESC`);
+  else if (feed === 'popular') {
+    q.where((w) => w.whereNull('u.host_approved_at').orWhere('u.host_approved_at', '<=', since)).orderByRaw('u.is_boosted DESC, u.popularity_score DESC, u.id DESC');
+  } else q.where('u.host_approved_at', '>', since).orderByRaw('u.host_approved_at DESC, u.id DESC');
+  const rows = await q.limit(limit + 1).offset(offset);
+  const page = finishPage(rows, limit, () => ({ f: feed, o: offset + limit }));
   return { items: await hostItems(user.id, page.items), nextCursor: page.nextCursor };
 }
 
@@ -298,9 +340,10 @@ export async function getHost(viewer, idParam) {
   const u = await db('users').where({ id, host_verification: 'approved', status: 'active' }).first();
   // Blocked either way looks the same as missing, like the host list.
   if (!u || (await isBlockedEitherWay(db, viewer.id, id))) throw notFound('Host not found');
-  const [favorite, ages, calls] = await Promise.all([
+  const [favorite, ages, media, calls] = await Promise.all([
     db('host_favorites').where({ user_id: viewer.id, host_id: id }).first('host_id'),
     hostAges([id]),
+    approvedMedia([id]),
     // Calls that were answered, as caller or callee (random matches included).
     db('calls')
       .where((w) => w.where('caller_id', id).orWhere('callee_id', id))
@@ -308,7 +351,7 @@ export async function getHost(viewer, idParam) {
       .count({ n: '*' })
       .first(),
   ]);
-  return { ...hostItem(u, { isFavorite: !!favorite, age: ages.get(id) }), totalCalls: Number(calls?.n ?? 0) };
+  return { ...hostItem(u, { isFavorite: !!favorite, age: ages.get(id), media: mediaOf(media, id) }), totalCalls: Number(calls?.n ?? 0) };
 }
 
 // ---------- Favorites ----------
