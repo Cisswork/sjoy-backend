@@ -215,9 +215,9 @@ Do these in this order. The backend runs as pm2 `sjoy-backend` and the panel as 
 **Backend**
 
 1. **Back up first:** the database, and the `uploads/` folder. `uploads/` now also holds host photos, host videos, banners and gift files.
-2. `git pull`, then `npm ci`. This installs the `ffmpeg-static` binary for cover videos.
-   - If that download is blocked, run `apt install ffmpeg`, or set `FFMPEG_PATH` in `.env`.
-   - Without ffmpeg, photos still work and video uploads give `VIDEO_PROCESSING_UNAVAILABLE`.
+2. `git pull`, then `npm ci`.
+   - ffmpeg for cover videos: newer npm skips install scripts, so `npm ci` can leave `ffmpeg-static` without its binary (video uploads then give `VIDEO_PROCESSING_UNAVAILABLE`). Once per server, copy it outside `node_modules` so later deploys keep it: `(cd node_modules/ffmpeg-static && node install.js) && mkdir -p ~/bin && cp node_modules/ffmpeg-static/ffmpeg ~/bin/ffmpeg`, then add `FFMPEG_PATH=/home/<site user>/bin/ffmpeg` to `.env`.
+   - Or `apt install ffmpeg` as root; then `FFMPEG_PATH` is not needed.
 3. `npm run db:migrate`. One migration, `20261221100000_wejoy`. It adds columns and tables, and fills `host_approved_at` for hosts who are already approved.
 4. `pm2 restart sjoy-backend`. The first ranking run starts 10 seconds after start, then runs every 15 minutes.
 5. **nginx on the API domain:** cover videos can be up to 100 MB, so `client_max_body_size` must be at least `110m`. Check this in the CloudPanel vhost.

@@ -125,8 +125,11 @@ and puts it back.
   PM2 cluster mode or several instances need a Socket.IO Redis adapter first.
 - Back up `storage/private` (KYC documents, voice notes) together with the database.
 - `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE` set (see below), or calls have no audio/video.
-- ffmpeg for host cover videos: `npm ci` installs the `ffmpeg-static` binary (an optional dependency). If that download is
-  blocked, `apt install ffmpeg` or set `FFMPEG_PATH`. Without it, photo uploads work and video uploads give `VIDEO_PROCESSING_UNAVAILABLE`.
+- ffmpeg for host cover videos. Without it, photo uploads work and video uploads give `VIDEO_PROCESSING_UNAVAILABLE` (503).
+  Newer npm versions skip install scripts ("not yet covered by allowScripts"), so `npm ci` may leave `ffmpeg-static` without
+  its binary. Set it up once, outside `node_modules` so later `npm ci` runs keep it, then restart:
+  `(cd node_modules/ffmpeg-static && node install.js) && mkdir -p ~/bin && cp node_modules/ffmpeg-static/ffmpeg ~/bin/ffmpeg`
+  and `FFMPEG_PATH=/home/<site user>/bin/ffmpeg` in `.env`. Or `apt install ffmpeg` (no `FFMPEG_PATH` needed).
 - Back up `uploads/` (avatars, host photos and videos, banner and gift files) together with the database.
 
 ## Voice and video (Agora)
