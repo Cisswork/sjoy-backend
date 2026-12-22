@@ -216,7 +216,7 @@ Do these in this order. The backend runs as pm2 `sjoy-backend` and the panel as 
 
 1. **Back up first:** the database, and the `uploads/` folder. `uploads/` now also holds host photos, host videos, banners and gift files.
 2. `git pull`, then `npm ci`.
-   - ffmpeg for cover videos: newer npm skips install scripts, so `npm ci` can leave `ffmpeg-static` without its binary (video uploads then give `VIDEO_PROCESSING_UNAVAILABLE`). Once per server, copy it outside `node_modules` so later deploys keep it: `(cd node_modules/ffmpeg-static && node install.js) && mkdir -p ~/bin && cp node_modules/ffmpeg-static/ffmpeg ~/bin/ffmpeg`, then add `FFMPEG_PATH=/home/<site user>/bin/ffmpeg` to `.env`.
+   - ffmpeg for cover videos: `npm ci` often leaves the optional `ffmpeg-static` without its binary (newer npm skips install scripts, or skips the package), and video uploads then give `VIDEO_PROCESSING_UNAVAILABLE`. Once per server, put ffmpeg outside `node_modules` so later deploys keep it: `mkdir -p ~/bin && curl -fL -o ~/bin/ffmpeg.gz https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz && gunzip -f ~/bin/ffmpeg.gz && chmod +x ~/bin/ffmpeg` (arm64 servers: `-arm64.gz`), then add `FFMPEG_PATH=/home/<site user>/bin/ffmpeg` to `.env`.
    - Or `apt install ffmpeg` as root; then `FFMPEG_PATH` is not needed.
 3. `npm run db:migrate`. One migration, `20261221100000_wejoy`. It adds columns and tables, and fills `host_approved_at` for hosts who are already approved.
 4. `pm2 restart sjoy-backend`. The first ranking run starts 10 seconds after start, then runs every 15 minutes.
